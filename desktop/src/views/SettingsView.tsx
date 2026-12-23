@@ -692,7 +692,7 @@ export function SettingsView({
     <Block title={t('关于', 'About')}><Card>
       <Row title={isRemoteTarget ? t('这台设备的版本', 'Version on this device') : 'hsocial'}><span className="font-mono-code">v{String((isRemoteTarget && (remotePeerInfo?.appVersion || activePeer?.version)) || displayVersion)}</span></Row>
       <Row title={t('数据目录', 'Data folder')} detail={isRemoteTarget ? String(remotePeerInfo?.osLabel || activePeer?.platform || '') : homePath ? displayValue(homePath) : '~/.hsocial/'} />
-      <Row title={t('开源许可', 'License')} detail={t('AGPL-3.0，供应商预设来自 CC Switch（MIT）', 'AGPL-3.0. Provider presets come from CC Switch (MIT)')}><button type="button" className={btn} onClick={() => void openExternalUrl('https://github.com/honestTai-studio/hsocial')}><ExternalLink size={13} />{t('打开仓库', 'Repository')}</button></Row>
+      <Row title={t('开源许可', 'License')} detail={t('AGPL-3.0，供应商预设来自 CC Switch（MIT）', 'AGPL-3.0. Provider presets come from CC Switch (MIT)')}><button type="button" className={btn} onClick={() => void openExternalUrl('https://github.com/honestTai/hsocial')}><ExternalLink size={13} />{t('打开仓库', 'Repository')}</button></Row>
     </Card></Block>
   </>
 

@@ -14,11 +14,11 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/honestTai-studio/hsocial.git"
+    "url": "git+https://github.com/honestTai/hsocial.git"
   },
-  "homepage": "https://github.com/honestTai-studio/hsocial#readme",
+  "homepage": "https://github.com/honestTai/hsocial#readme",
   "bugs": {
-    "url": "https://github.com/honestTai-studio/hsocial/issues"
+    "url": "https://github.com/honestTai/hsocial/issues"
   },
   "type": "module",
   "bin": {

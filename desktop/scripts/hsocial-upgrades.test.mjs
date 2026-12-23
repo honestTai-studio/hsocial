@@ -529,7 +529,7 @@ test('WorkbenchManager Unified MCP Orchestrator discovers MCPs across Claude, Co
 })
 
 test('Composer hyperlink utils classify local dev servers and web URLs accurately', () => {
-  const txt = '打开 http://127.0.0.1:18630/ 看看，再参考 https://github.com/honestTai-studio/hsocial。'
+  const txt = '打开 http://127.0.0.1:18630/ 看看，再参考 https://github.com/honestTai/hsocial。'
   const links = extractLinksFromText(txt)
   assert.equal(links.length, 2)
   assert.equal(links[0].isLocal, true)

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const BLOB = 'https://github.com/honestTai-studio/hsocial/blob/master/'
+const BLOB = 'https://github.com/honestTai/hsocial/blob/master/'
 
 const version = process.argv[2]
 if (!version) {

@@ -44,6 +44,7 @@ const esc = (s) =>
 const SITE_URL = (copy.siteUrl || 'https://hsocial.app').replace(/\/+$/, '')
 const REPO = copy.repo
 const GH = `https://github.com/${REPO}`
+const TESTFLIGHT = copy.iosTestFlightUrl || 'https://testflight.apple.com/join/FnP6fz5z'
 const TODAY = new Date().toISOString().slice(0, 10)
 const zh = copy.zh
 const en = copy.en
@@ -299,9 +300,9 @@ const html = `<!doctype html>
   <!-- Schema.org @graph Structured Data (SEO + GEO) -->
   <script type="application/ld+json">${safeJsonLd}</script>
 
-  <link rel="stylesheet" href="style.css?v=4k60v4" />
+  <link rel="stylesheet" href="style.css?v=4k60v5" />
   <script>window.__HSOCIAL_SITE__=${safeJson};</script>
-  <script src="app.js?v=4k60v4" defer></script>
+  <script src="app.js?v=4k60v5" defer></script>
 </head>
 <body>
   <!-- Optional Live Announcement Ribbon controlled from console.hsocial.app -->
@@ -888,10 +889,21 @@ hsocial mcp install --agent claude</pre>
           <div class="ios-thumb">
             <img src="media/ios-home.webp" width="720" height="1565" loading="lazy" alt="hsocial iPhone 伴侣端实拍" />
           </div>
-          <div>
-            <div class="eyebrow" style="margin-bottom:4px">iPhone Companion · iOS 26 Liquid Glass</div>
-            <h3 style="font-size:18px;font-weight:750;margin-bottom:6px" data-i18n="download.iosTitle">${esc(zh.download.iosTitle)}</h3>
+          <div class="ios-body">
+            <div class="ios-head">
+              <div class="eyebrow" style="margin-bottom:0">iPhone Companion · iOS 26 Liquid Glass</div>
+              <span class="pill-mini pill-green" data-i18n="download.iosBadge">${esc(zh.download.iosBadge)}</span>
+            </div>
+            <h3 style="font-size:18px;font-weight:750;margin:6px 0" data-i18n="download.iosTitle">${esc(zh.download.iosTitle)}</h3>
             <p style="font-size:14px;color:var(--ink-2)" data-i18n="download.iosNote">${esc(zh.download.iosNote)}</p>
+          </div>
+          <div class="ios-acts">
+            <a class="btn btn-dark btn-sm" id="dl-ios-tf" href="${esc(TESTFLIGHT)}" target="_blank" rel="noopener noreferrer">
+              <span aria-hidden="true">✈</span>
+              <span data-i18n="download.iosCta">${esc(zh.download.iosCta)}</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+            <span class="ios-meta" data-i18n="download.iosMeta">${esc(zh.download.iosMeta)}</span>
           </div>
         </div>
       </div>
@@ -1188,6 +1200,7 @@ const llmsTxt = `# hsocial
 - [Plugin SDK & Official Marketplace](${GH}/blob/master/docs/en/plugins.md)
 - [Headless Linux Node & Self-Hosted Relay](${GH}/blob/master/deploy/linux-node/README.md)
 - [Security Architecture](${GH}/blob/master/SECURITY.md)
+- [iPhone Companion (TestFlight Public Beta)](${TESTFLIGHT})
 - [Changelog & Releases](${GH}/releases)
 
 ## Premier Sponsor & Sponsorship

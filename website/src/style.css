@@ -942,8 +942,12 @@ html[data-theme="dark"] .orb-dial { background: #1e2536; border: 1px solid var(-
 .ios-banner {
   margin-top: 20px; padding: 22px 26px; border-radius: var(--radius-lg);
   background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
-  display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 22px; align-items: center;
+  display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 22px; align-items: center;
 }
+.ios-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ios-acts { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+.ios-acts .btn { white-space: nowrap; }
+.ios-meta { font-size: 12px; color: var(--ink-3); text-align: right; max-width: 240px; line-height: 1.45; }
 .ios-thumb {
   padding: 4px; border-radius: 20px; background: #141824;
   box-shadow: var(--shadow-sm);
@@ -1583,6 +1587,9 @@ html[data-theme="dark"] .footer-btm { color: var(--ink-2); }
   .orb-dial button { padding: 0 6px 0 26px; font-size: 12px; }
   .mkt-search { width: 100%; }
   .ios-banner { grid-template-columns: 1fr; text-align: center; justify-items: center; }
+  .ios-head { justify-content: center; }
+  .ios-acts { align-items: center; }
+  .ios-meta { text-align: center; }
   .gh-card { grid-template-columns: minmax(0, 1fr); padding: 22px 18px; }
   .sp-grid { grid-template-columns: minmax(0, 1fr); }
   .bento, .pillars, .scene-grid, .dl-grid, .faq-list, .form-row-2, .cl-item { grid-template-columns: minmax(0, 1fr); }

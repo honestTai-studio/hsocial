@@ -449,7 +449,7 @@ describe('hsocial MCP 服务与 Chrome 采集', () => {
 
       // 静默自动绑定内置 X 平台 + 在线校验失败时不覆盖已有有效凭证
       const xBrowser = fakeBrowser({
-        url: 'https://github.com/honestTai-studio/hsocial',
+        url: 'https://github.com/honestTai/hsocial',
         cookies: [
           { name: 'auth_token', value: 'X_AUTH_OK', domain: '.x.com', path: '/', expires: 1999999999, httpOnly: true, secure: true },
           { name: 'ct0', value: 'X_CT0_OK', domain: '.x.com', path: '/', expires: 1999999999, httpOnly: false, secure: true },

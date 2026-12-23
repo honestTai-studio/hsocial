@@ -51,7 +51,7 @@
 
   const state = {
     version: DATA.version || '0.6.0',
-    repo: DATA.repo || 'honestTai-studio/hsocial',
+    repo: DATA.repo || 'honestTai/hsocial',
     sponsorEmail: DATA.sponsorEmail || 'sponsor@hsocial.app',
     sponsors: Array.isArray(DATA.defaultSponsors) ? DATA.defaultSponsors.slice() : [],
     sponsorChannels: [],
@@ -274,6 +274,8 @@
     if (macArm) macArm.href = safeUrl(state.artifacts['darwin-arm64']?.installerUrl) || relFallback;
     if (macIntel) macIntel.href = safeUrl(state.artifacts['darwin-x64']?.installerUrl) || relFallback;
     if (winExe) winExe.href = safeUrl(state.artifacts['win32-x64']?.installerUrl) || relFallback;
+    const iosTf = $('#dl-ios-tf');
+    if (iosTf && DATA.iosTestFlightUrl) iosTf.href = safeUrl(DATA.iosTestFlightUrl) || iosTf.href;
 
     renderAnnouncement();
     renderPermissions();

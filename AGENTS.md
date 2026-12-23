@@ -1,6 +1,6 @@
 # AGENTS.md — Development Guidelines
 
-Core engineering rules for `honestTai-studio/hsocial`. Follow these before modifying code.
+Core engineering rules for `honestTai/hsocial`. Follow these before modifying code.
 
 ## 1. Architecture
 - **Open-source core**: Pure CLI + 26-tool stdio MCP runtime (`src/`), hot-loading external platform plugins from `~/.hsocial/plugins/`. Desktop workbench lives in `desktop/`; headless Linux node & private relay templates live in `deploy/linux-node/`.

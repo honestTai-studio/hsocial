@@ -1,7 +1,8 @@
 {
   "version": "0.6.0",
   "siteUrl": "https://hsocial.app",
-  "repo": "honestTai-studio/hsocial",
+  "repo": "honestTai/hsocial",
+  "iosTestFlightUrl": "https://testflight.apple.com/join/FnP6fz5z",
   "sponsorEmail": "sponsor@hsocial.app",
   "defaultSponsors": [
     {
@@ -213,7 +214,7 @@
       "ctaSubWin": "Windows x64",
       "ctaSubLinux": "Linux 节点",
       "ctaSecondary": "全平台下载与自建节点",
-      "copyCmd": "git clone https://github.com/honestTai-studio/hsocial.git && cd hsocial && npm ci && npm run build",
+      "copyCmd": "git clone https://github.com/honestTai/hsocial.git && cd hsocial && npm ci && npm run build",
       "copied": "已复制",
       "platforms": ["macOS 14+", "Windows x64", "Linux 无头节点", "iPhone 伴侣", "26 工具 MCP", "AGPL-3.0 开源"]
     },
@@ -401,8 +402,11 @@
       "linuxGuide": "查看 Docker / systemd 教程 →",
       "cliTitle": "核心 CLI & 26 工具 stdio MCP",
       "cliDesc": "独立 Node.js 运行时，一行命令接入 Claude Code / Codex / Cursor / Kimi Code。",
+      "iosBadge": "TestFlight 公开测试",
       "iosTitle": "随时在手机上审批命令、遥控 4K 桌面与查看产物",
-      "iosNote": "iPhone 伴侣端通过局域网 / Tailscale 或你的自建中继直连桌面端（无官方中继，无需登录账号）。"
+      "iosNote": "iPhone 伴侣端通过局域网 / Tailscale 或你的自建中继直连桌面端（无官方中继，无需登录账号）。",
+      "iosCta": "加入 TestFlight 公测",
+      "iosMeta": "需在 iPhone 安装 Apple TestFlight · 公开链接免费加入"
     },
     "github": {
       "eyebrow": "开源社区",
@@ -511,7 +515,7 @@
       "ctaSubWin": "Windows x64",
       "ctaSubLinux": "Linux Node",
       "ctaSecondary": "All Platforms & Self-Hosted Node",
-      "copyCmd": "git clone https://github.com/honestTai-studio/hsocial.git && cd hsocial && npm ci && npm run build",
+      "copyCmd": "git clone https://github.com/honestTai/hsocial.git && cd hsocial && npm ci && npm run build",
       "copied": "Copied",
       "platforms": ["macOS 14+", "Windows x64", "Headless Linux", "iPhone Companion", "26-Tool MCP", "AGPL-3.0"]
     },
@@ -699,8 +703,11 @@
       "linuxGuide": "Docker / systemd Guide →",
       "cliTitle": "Core CLI & 26-Tool stdio MCP",
       "cliDesc": "Standalone Node.js runtime with one-command MCP setup for Claude Code, Codex, Cursor & Kimi Code.",
+      "iosBadge": "TestFlight Public Beta",
       "iosTitle": "Approve commands, control 4K desktop & preview Artifacts from iPhone",
-      "iosNote": "Pair iPhone directly over LAN, Tailscale, or your self-hosted relay — zero official relay, zero account login."
+      "iosNote": "Pair iPhone directly over LAN, Tailscale, or your self-hosted relay — zero official relay, zero account login.",
+      "iosCta": "Join TestFlight Beta",
+      "iosMeta": "Requires Apple TestFlight on iOS · Open public link"
     },
     "github": {
       "eyebrow": "Open Source",

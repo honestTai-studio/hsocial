@@ -10,7 +10,7 @@
 ## 从源码安装
 
 ```bash
-git clone https://github.com/honestTai-studio/hsocial.git
+git clone https://github.com/honestTai/hsocial.git
 cd hsocial
 npm ci
 npm run build

@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability Report / 安全漏洞私密上报
-    url: https://github.com/honestTai-studio/hsocial/security/advisories/new
+    url: https://github.com/honestTai/hsocial/security/advisories/new
     about: Please report security vulnerabilities privately rather than in a public issue.
   - name: Documentation / 文档中心
-    url: https://github.com/honestTai-studio/hsocial/blob/master/docs/README.md
+    url: https://github.com/honestTai/hsocial/blob/master/docs/README.md
     about: Read English and Simplified Chinese guides before opening a question.

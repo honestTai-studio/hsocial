@@ -14,7 +14,7 @@
 
 <p>
   <a href="https://hsocial.app"><img src="https://img.shields.io/badge/Website-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
-  <a href="https://github.com/honestTai-studio/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai-studio/hsocial?style=for-the-badge&label=Latest%20Release&color=059669" alt="Latest Release" /></a>
+  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=Latest%20Release&color=059669" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="AGPL-3.0 License" /></a>
   <a href="desktop/README.md"><img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-06B6D4?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Crypto-Noise%20IK%20E2EE-7C3AED?style=for-the-badge" alt="Noise E2EE" /></a>
@@ -147,9 +147,10 @@ flowchart TB
 
 | Platform | Artifact | Download |
 | --- | --- | --- |
-| **macOS (Apple Silicon)** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
-| **macOS (Intel x64)** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
-| **Windows (x64)** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **macOS (Apple Silicon)** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **macOS (Intel x64)** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **Windows (x64)** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **iOS Companion (iPhone)** | TestFlight Public Beta (`0.2.0`) | [Join TestFlight Beta](https://testflight.apple.com/join/FnP6fz5z) · [Official Website](https://hsocial.app/#download) |
 | **Linux Server / NAS** | Docker Compose / bare-metal `systemd` | [Headless Node Guide](deploy/linux-node/README.md) |
 | **Core CLI & MCP** | Node.js `22 / 24 / 26` | Build from source (`npm ci && npm run build && npm link`) |
 
@@ -167,7 +168,7 @@ flowchart TB
 ### 1. Desktop Workbench (Fastest Way to Experience Everything)
 
 ```bash
-git clone https://github.com/honestTai-studio/hsocial.git
+git clone https://github.com/honestTai/hsocial.git
 cd hsocial
 
 # 1. Build the open-source core runtime

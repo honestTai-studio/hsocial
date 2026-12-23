@@ -1,11 +1,11 @@
 ---
 name: hsocial
-description: 使用 hsocial CLI（honestTai-studio/hsocial）统一管理与操作通过官方插件市场按需安装的社交与扩展平台插件：覆盖搜索、详情、评论、用户、推荐流、媒体下载、发布互动、直播弹幕并输出标准 JSON。每当需要查询、采集、导出、监听或操作已安装平台账号与内容时使用。
+description: 使用 hsocial CLI（honestTai/hsocial）统一管理与操作通过官方插件市场按需安装的社交与扩展平台插件：覆盖搜索、详情、评论、用户、推荐流、媒体下载、发布互动、直播弹幕并输出标准 JSON。每当需要查询、采集、导出、监听或操作已安装平台账号与内容时使用。
 ---
 
 # hsocial Agent 操作指南
 
-**hsocial**（`honestTai-studio/hsocial`）是一套开源跨平台个人 Agent 工作台、纯 CLI 与 26 工具 stdio MCP 运行时。开源核心不含内置闭源平台源码，社交与扩展平台适配器均通过官方插件市场（`~/.hsocial/plugins/`）按需热加载安装。
+**hsocial**（`honestTai/hsocial`）是一套开源跨平台个人 Agent 工作台、纯 CLI 与 26 工具 stdio MCP 运行时。开源核心不含内置闭源平台源码，社交与扩展平台适配器均通过官方插件市场（`~/.hsocial/plugins/`）按需热加载安装。
 
 `stdout` 严格只输出结构化 JSON（或 JSONL），进度提示、日志与登录引导全部输出到 `stderr`。
 

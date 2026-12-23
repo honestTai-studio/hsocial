@@ -14,7 +14,7 @@
 
 <p>
   <a href="https://hsocial.app"><img src="https://img.shields.io/badge/官网-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="官网" /></a>
-  <a href="https://github.com/honestTai-studio/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai-studio/hsocial?style=for-the-badge&label=最新版本&color=059669" alt="最新版本" /></a>
+  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=最新版本&color=059669" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="AGPL-3.0 许可证" /></a>
   <a href="desktop/README.zh-CN.md"><img src="https://img.shields.io/badge/桌面端-Tauri%20v2%20%2B%20React%2019-06B6D4?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" /></a>
   <a href="docs/zh-CN/security.md"><img src="https://img.shields.io/badge/安全-Noise%20IK%20端到端加密-7C3AED?style=for-the-badge" alt="Noise 端到端加密" /></a>
@@ -147,9 +147,10 @@ flowchart TB
 
 | 平台 | 安装包 / 部署方式 | 下载入口 |
 | --- | --- | --- |
-| **macOS（Apple Silicon M 系列）** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
-| **macOS（Intel x64）** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
-| **Windows（x64）** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai-studio/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Apple Silicon M 系列）** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Intel x64）** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **Windows（x64）** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **iOS 伴侣端（iPhone）** | TestFlight 公开测试版（`0.2.0`） | [加入 TestFlight 公测](https://testflight.apple.com/join/FnP6fz5z) · [官网下载](https://hsocial.app/#download) |
 | **Linux 服务器 / NAS** | Docker Compose / 裸机 `systemd` | [无头节点部署指南](deploy/linux-node/README.zh-CN.md) |
 | **核心 CLI 与 MCP** | Node.js `22 / 24 / 26` | 源码构建（`npm ci && npm run build && npm link`） |
 
@@ -167,7 +168,7 @@ flowchart TB
 ### 1. 启动桌面工作台（推荐，一步体验全部特性）
 
 ```bash
-git clone https://github.com/honestTai-studio/hsocial.git
+git clone https://github.com/honestTai/hsocial.git
 cd hsocial
 
 # 1. 构建开源核心运行时
