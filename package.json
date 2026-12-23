@@ -41,7 +41,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@napi-rs/canvas": "^1.0.9",
+    "@napi-rs/canvas": "^1.2.1",
     "@techstark/opencv-js": "^5.0.0-release.1",
     "astring": "^1.9.0",
     "bgutils-js": "^4.0.3",
