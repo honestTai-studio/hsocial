@@ -1,0 +1,49 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug in the hsocial CLI, MCP server, desktop workbench, or Linux execution node.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you for reporting a bug! **Never paste plaintext cookies, tokens, API keys, or private keys.**
+        For security vulnerabilities, please follow [SECURITY.md](../../SECURITY.md) instead of opening a public issue.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / 所属模块
+      options:
+        - Core CLI / stdio MCP
+        - Desktop Workbench (Tauri / React / Bridge)
+        - Headless Linux Node / Self-Hosted Relay
+        - Plugin SDK / Marketplace Loader
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug / 问题描述
+      placeholder: What happened, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Run `hsocial ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment / 环境信息
+      placeholder: |
+        - OS & Arch (e.g. macOS 15 arm64 / Windows 11 x64 / Ubuntu 24.04)
+        - Node.js version (`node -v`)
+        - hsocial version (`hsocial version`)
+        - Output of `hsocial doctor` (redacted)
+    validations:
+      required: true

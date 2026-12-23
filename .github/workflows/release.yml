@@ -1,0 +1,24 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # 不用等 CI 跑完就能发现的问题，先查
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: tag 与版本号一致
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME 与 package.json 的 $version 不一致"; exit 1; }
+      - name: CHANGELOG 有这个版本
+        run: node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > /dev/null
+
+  ci:
+    uses: ./.github/workflows/ci.yml

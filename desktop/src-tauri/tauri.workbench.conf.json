@@ -1,0 +1,9 @@
+{
+  "productName": "hsocial Workbench",
+  "identifier": "studio.honesttai.hsocial.workbench",
+  "bundle": {
+    "macOS": {
+      "signingIdentity": "Apple Development"
+    }
+  }
+}

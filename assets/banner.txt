@@ -1,0 +1,6 @@
+H   H  SSSS   OOO   CCCC  III   A   L
+H   H  S     O   O  C      I   A A  L
+HHHHH  SSSS  O   O  C      I  AAAAA L
+H   H     S  O   O  C      I  A   A L
+H   H  SSSS   OOO   CCCC  III A   A LLLL
+HSOCIAL | hsocial <platform> <resource> <action> [-e web|app|pc]

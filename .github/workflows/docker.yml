@@ -1,0 +1,42 @@
+name: docker
+
+on:
+  push:
+    branches: [master]
+    paths: ['Dockerfile', '.dockerignore', 'compose.yaml', 'package.json', 'package-lock.json', 'scripts/**', 'src/**', '.github/workflows/docker.yml']
+  pull_request:
+    paths: ['Dockerfile', '.dockerignore', 'compose.yaml', 'package.json', 'package-lock.json', 'scripts/**', 'src/**', '.github/workflows/docker.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        run: docker build -t hsocial:ci .
+      - name: version / doctor
+        run: |
+          docker run --rm hsocial:ci version
+          docker run --rm hsocial:ci doctor
+      - name: 登录态写进卷
+        run: |
+          docker volume create hsocial-ci
+          docker run --rm -v hsocial-ci:/data hsocial:ci config set timeout 45
+          docker run --rm -v hsocial-ci:/data hsocial:ci config get timeout | grep -q '"data":45'
+      - name: 以当前用户运行，登录态放在挂进来的目录（Linux 上文件归自己所有）
+        run: |
+          mkdir -m 700 data work
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" -v "$PWD/work:/work" hsocial:ci doctor
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" -v "$PWD/work:/work" hsocial:ci config set timeout 45
+          test "$(stat -c %u data/config.toml)" = "$(id -u)"
+      - name: compose 配置
+        run: docker compose config --quiet

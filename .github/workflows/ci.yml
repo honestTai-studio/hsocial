@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [22, 24, 26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            *.tgz
+            scripts/smoke.mjs
+          if-no-files-found: error
+
+  smoke:
+    name: smoke (${{ matrix.target }}, node ${{ matrix.node }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        target: [win32-x64, win32-arm64, darwin-arm64, darwin-x64, linux-x64-gnu, linux-arm64-gnu, linux-x64-musl, linux-arm64-musl]
+        include:
+          - { target: win32-x64, os: windows-latest }
+          - { target: win32-arm64, os: windows-11-arm }
+          - { target: darwin-arm64, os: macos-latest }
+          - { target: darwin-x64, os: macos-15-intel }
+          - { target: linux-x64-gnu, os: ubuntu-latest }
+          - { target: linux-arm64-gnu, os: ubuntu-24.04-arm }
+          - { target: linux-x64-musl, os: ubuntu-latest, alpine: true }
+          - { target: linux-arm64-musl, os: ubuntu-24.04-arm, alpine: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - uses: actions/setup-node@v7
+        if: ${{ !matrix.alpine }}
+        with:
+          node-version: ${{ matrix.node }}
+      - name: install & smoke
+        if: ${{ !matrix.alpine }}
+        shell: bash
+        run: |
+          npm install -g ./hsocial-cli-*.tgz
+          node scripts/smoke.mjs
+      - name: install & smoke (alpine)
+        if: ${{ matrix.alpine }}
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w node:${{ matrix.node }}-alpine
+          sh -c 'npm install -g ./hsocial-cli-*.tgz && node scripts/smoke.mjs'

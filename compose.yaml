@@ -1,0 +1,39 @@
+# 用 Docker Compose 运行 hsocial CLI：凭证、插件与配置保存在命名卷 hsocial-data 里，导出文件落在当前目录的 downloads/。
+#
+#   docker compose build
+#   docker compose run --rm hsocial doctor
+#   docker compose run --rm hsocial platforms
+#   docker compose run --rm hsocial <platform> item search "AI" --limit 20
+#   docker compose run --rm hsocial <platform> item download "<URL>"   # 文件写到 ./downloads
+#
+# 长时间监听流式事件，追加写到 ./downloads/live.jsonl（每行一个 Event）：
+#
+#   PLATFORM=<platform> ROOM=<房间号> docker compose --profile listen up live-listen
+#
+# 代理：优先使用 --proxy 或 config.toml（如 `docker compose run --rm hsocial config set proxy http://host.docker.internal:7890`）；
+# 未配置时自动跟随系统默认代理或 HTTP(S)_PROXY 环境变量。
+
+x-hsocial: &hsocial
+  build: .
+  image: hsocial:local
+  volumes:
+    - hsocial-data:/data
+    - ./downloads:/work
+
+services:
+  hsocial:
+    <<: *hsocial
+    stdin_open: true
+    tty: true
+
+  live-listen:
+    <<: *hsocial
+    profiles: [listen]
+    environment:
+      PLATFORM: ${PLATFORM:-}
+      ROOM: ${ROOM:-}
+      DURATION: ${DURATION:-1h}
+    entrypoint: ['sh', '-c', 'exec hsocial "$${PLATFORM:?请设置 PLATFORM=<平台ID>}" live listen "$${ROOM:?请设置 ROOM=<房间号>}" --duration "$$DURATION" -q >> /work/live.jsonl']
+
+volumes:
+  hsocial-data:

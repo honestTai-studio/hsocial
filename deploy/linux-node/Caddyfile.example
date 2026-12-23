@@ -1,0 +1,14 @@
+# Caddyfile 示例：为 Linux 节点的内置零知识中继提供自动 HTTPS + WebSocket 反向代理
+# 替换 relay.example.com 为你的域名，然后执行 `systemctl reload caddy`
+
+relay.example.com {
+    reverse_proxy 127.0.0.1:18640 {
+        flush_interval -1
+        # 显式覆盖客户端伪造的转发头，仅由可信本地反代提供真实来源信息
+        header_up -X-Forwarded-For
+        header_up -CF-Connecting-IP
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}

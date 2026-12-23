@@ -1,0 +1,24 @@
+name: Feature Request / 功能建议
+description: Propose a new feature, Agent integration, or Plugin SDK capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation / 使用场景与痛点
+      placeholder: Describe the workflow you want to improve or the problem you are trying to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      placeholder: Describe the desired CLI, MCP, desktop UI, or Plugin SDK behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 备选方案或补充说明
+      placeholder: Optional context, screenshots, or design notes.

@@ -1,0 +1,56 @@
+name: desktop-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload installers to (e.g. v0.6.0)'
+        required: true
+        default: 'v0.6.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows_x64
+            os: windows-latest
+            bundles: nsis,msi
+          - label: macos_arm64
+            os: macos-latest
+            bundles: app,dmg
+          - label: macos_x64
+            os: macos-15-intel
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+
+      - name: Build open-source core CLI
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri desktop installers
+        shell: bash
+        run: |
+          cd desktop
+          npm ci
+          npx tauri build --bundles "${{ matrix.bundles }}"

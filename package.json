@@ -1,0 +1,64 @@
+{
+  "name": "hsocial-cli",
+  "version": "0.6.0",
+  "private": true,
+  "description": "hsocial: Open-source personal AI Agent workbench, CLI, and 26-tool stdio MCP runtime with hot-loadable platform plugins.",
+  "keywords": [
+    "cli",
+    "mcp",
+    "agent-workbench",
+    "chrome-cdp",
+    "plugins"
+  ],
+  "author": "honestTai-studio",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/honestTai-studio/hsocial.git"
+  },
+  "homepage": "https://github.com/honestTai-studio/hsocial#readme",
+  "bugs": {
+    "url": "https://github.com/honestTai-studio/hsocial/issues"
+  },
+  "type": "module",
+  "bin": {
+    "hsocial": "dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "assets/banner.txt"
+  ],
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json && node -e \"import('node:fs').then(f=>process.platform!=='win32'&&f.chmodSync('dist/cli/main.js',0o755))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "gen:capabilities": "npm run build && node scripts/gen-capabilities.mjs",
+    "prepack": "npm run build",
+    "release:cf": "node scripts/publish-cf-release.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.0.9",
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "astring": "^1.9.0",
+    "bgutils-js": "^4.0.3",
+    "jsdom": "^30.1.1",
+    "meriyah": "^7.4.2",
+    "protobufjs": "^8.8.0",
+    "qrcode": "^1.5.4",
+    "smol-toml": "^1.9.0",
+    "wreq-js": "^3.2.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.20.4",
+    "@types/qrcode": "^1.5.6",
+    "fontkit": "^2.0.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.2"
+  }
+}

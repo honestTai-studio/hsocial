@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+*.log
+*.tmp
+*.mp4
+*.mov
+*.webm
+*.mkv
+.DS_Store

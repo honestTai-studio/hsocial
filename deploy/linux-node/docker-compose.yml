@@ -1,0 +1,58 @@
+# hsocial Linux 7x24 无头服务器节点 + 可选内置零知识中继
+# 使用方式：
+#   1. 仅作局域网 / Tailscale 节点：
+#        docker compose up -d --build
+#   2. 一机两用（节点 + 私人零知识中继，推荐）：
+#        配置 HSOCIAL_RELAY_PUBLIC_ORIGIN=https://relay.你的域名 与 HSOCIAL_RELAY_ACCESS_KEY=hrk_...
+#        docker compose up -d --build
+#   3. 生成配对二维码，核对并审批 6 位确认码
+#        docker exec -it hsocial-node node /app/dist-linux/daemon.js pair
+#        docker exec -it hsocial-node node /app/dist-linux/daemon.js approve <6位确认码> --grant confirm_writes
+
+services:
+  hsocial-node:
+    build:
+      context: ../..
+      dockerfile: deploy/linux-node/Dockerfile
+    image: hsocial-linux-node:latest
+    container_name: hsocial-node
+    restart: unless-stopped
+    environment:
+      HSOCIAL_HOME: /var/lib/hsocial
+      HSOCIAL_DAEMON_HOST_NAME: "${NODE_HOST_NAME:-${HSOCIAL_DAEMON_HOST_NAME:-hsocial-linux}}"
+      # 容器内部固定端口 18642 / 18640，通过宿主机映射变量调整外部端口（P1-12）
+      HSOCIAL_LAN_PORT: "18642"
+      HSOCIAL_RELAY_PORT: "18640"
+      HSOCIAL_RELAY_BIND: "0.0.0.0"
+      # 在 Docker bridge 网络下广播宿主机 LAN/Tailscale IP，避免广播不可达的容器内网 IP
+      HSOCIAL_LAN_ADVERTISE_HOST: "${NODE_LAN_ADVERTISE_HOST:-${HSOCIAL_LAN_ADVERTISE_HOST:-}}"
+      HSOCIAL_LAN_ADVERTISE_PORT: "${NODE_HOST_LAN_PORT:-${HSOCIAL_HOST_LAN_PORT:-18642}}"
+      # 开启内置零知识中继（1=同时作为你所有 Windows/Mac/iPhone 的私有中继；0=不开启）
+      HSOCIAL_DAEMON_WITH_RELAY: "${NODE_WITH_RELAY:-${HSOCIAL_DAEMON_WITH_RELAY:-1}}"
+      # 填公网 HTTPS 反代域名（如 https://relay.example.com）；不配公网域名时请留空并配置 NODE_LAN_ADVERTISE_HOST
+      HSOCIAL_RELAY_PUBLIC_ORIGIN: "${NODE_RELAY_PUBLIC_ORIGIN:-${HSOCIAL_RELAY_PUBLIC_ORIGIN:-}}"
+      # 建议用 `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` 生成 hrk_<43字符>
+      HSOCIAL_RELAY_ACCESS_KEY: "${NODE_RELAY_ACCESS_KEY:-${HSOCIAL_RELAY_ACCESS_KEY:-}}"
+      # 可选：限制允许注册到私有中继的 hostId 白名单（逗号分隔 26 位 Base32，即使 hrk 泄漏也不允许陌生主机接入）
+      HSOCIAL_RELAY_ALLOWED_HOSTS: "${NODE_RELAY_ALLOWED_HOSTS:-${HSOCIAL_RELAY_ALLOWED_HOSTS:-}}"
+      # 若禁用内置中继（NODE_WITH_RELAY=0）并希望改连外部自建中继，可取消下一行注释并填写：
+      # HSOCIAL_MOBILE_RELAY_URL: "https://relay.example.com#key=hrk_..."
+    ports:
+      # 私有中继仅绑定宿主机回环，交由 Caddy / Nginx 终结 TLS（不裸露明文 HTTP）
+      - "127.0.0.1:${NODE_HOST_RELAY_PORT:-${HSOCIAL_HOST_RELAY_PORT:-18640}}:18640"
+      # 局域网 / Tailscale 直连 TCP 端口
+      - "${NODE_HOST_LAN_PORT:-${HSOCIAL_HOST_LAN_PORT:-18642}}:18642"
+    volumes:
+      - hsocial_data:/var/lib/hsocial
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  hsocial_data:

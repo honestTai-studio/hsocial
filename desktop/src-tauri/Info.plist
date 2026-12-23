@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>读取你选择的项目、Git 分支和文件。允许写入时，Agent 可以在项目中修改代码和运行测试。</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>访问你在桌面上选择的项目或文件，用于项目浏览、任务附件和导出。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>读取你选择的附件，或将收到的文件保存到你指定的位置。</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <key>NSAppDataUsageDescription</key>
+  <string>hsocial 需要读取本机浏览器调试端口信息，以支持一键复用已登录平台账号。如不允许，将自动切换至内置持久化独立 Chrome 环境。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>使用麦克风进行语音输入与 Sky 免提实时语音对话。录音仅在您主动开启语音时采集，关闭后立即释放。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>将您的语音实时转写为文字指令，用于语音输入与免提对话。</string>
+</dict>
+</plist>

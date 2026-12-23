@@ -1,0 +1,29 @@
+# hsocial
+
+> Open-source personal AI Agent workbench, CLI, and 26-tool stdio MCP runtime with hot-loadable platform plugins.
+
+## Overview
+- [README (EN)](README.md)
+- [README (简体中文)](README.zh-CN.md)
+- [Desktop Workbench (EN)](desktop/README.md)
+- [Desktop Workbench (简体中文)](desktop/README.zh-CN.md)
+- [Linux Node & Self-Hosted Relay (EN)](deploy/linux-node/README.md)
+- [Linux Node & Self-Hosted Relay (简体中文)](deploy/linux-node/README.zh-CN.md)
+
+## Documentation
+- [Docs Index](docs/README.md)
+- [CLI Quick Start](docs/en/quick-start.md)
+- [MCP & Chrome CDP](docs/en/mcp.md)
+- [Plugin SDK & Marketplace](docs/en/plugins.md)
+- [Login, Isolation & Health](docs/en/login.md)
+- [Configuration & Proxy](docs/en/configuration.md)
+- [Output Formats & Paging](docs/en/output.md)
+- [Docker](docs/en/docker.md)
+- [FAQ](docs/en/faq.md)
+- [Capability Matrix](docs/capabilities.md)
+
+## Engineering & Security
+- [AGENTS.md](AGENTS.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md)
+- [SECURITY.md](SECURITY.md)
+- [CHANGELOG.md](CHANGELOG.md)
