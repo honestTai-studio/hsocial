@@ -4,9 +4,12 @@
 
 # hsocial
 
-### 你的私有跨设备 AI Agent 指挥中心
+### 让你的所有电脑，成为你的 AI 团队。
 
-**用一个工作台，把 Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 与 OpenCode 统一调度到你的 Mac、Windows、Linux 服务器和 iPhone —— 端到端加密，零云端锁定。**
+让 Codex 在 Mac 上写代码，让 Claude Code 在 Linux 服务器上查日志。<br />
+出门后，用 iPhone 查看进度、审批请求，必要时直接接管桌面。
+
+**hsocial 是开源的 AI Agent 工作台，支持 macOS、Windows 和 Linux，设备间通信采用端到端加密。**
 
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>

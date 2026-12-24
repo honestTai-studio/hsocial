@@ -121,7 +121,7 @@ const jsonLd = {
       description: en.metaDesc,
       thumbnailUrl: `${SITE_URL}/media/hero-film-poster.jpg`,
       contentUrl: `${SITE_URL}/media/hero-launch.mp4`,
-      uploadDate: TODAY,
+      uploadDate: '2026-12-23',
       duration: 'PT16S',
     },
     {
@@ -300,7 +300,7 @@ const html = `<!doctype html>
   <!-- Schema.org @graph Structured Data (SEO + GEO) -->
   <script type="application/ld+json">${safeJsonLd}</script>
 
-  <link rel="stylesheet" href="style.css?v=4k60v5" />
+  <link rel="stylesheet" href="style.css?v=4k60v6" />
   <script>window.__HSOCIAL_SITE__=${safeJson};</script>
   <script src="app.js?v=4k60v5" defer></script>
 </head>

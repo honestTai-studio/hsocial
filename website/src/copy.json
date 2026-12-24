@@ -189,8 +189,8 @@
     }
   ],
   "zh": {
-    "metaTitle": "hsocial · 开源私有跨设备 AI Agent 工作台（4K 远程桌面 / 本地语音 / 26 工具 MCP）",
-    "metaDesc": "hsocial 是一款 AGPL-3.0 开源个人 AI Agent 工作台：在一个原生窗口统一调度 Claude Code、Codex、Antigravity、Gemini 等 7 款引擎，内置 macOS 4K/60fps 硬件远程桌面、本地隐私语音输入、后台静默电脑操控与 26 工具 stdio MCP。无云账号、无卡密、Noise IK 端到端加密。",
+    "metaTitle": "hsocial · 让你的所有电脑，成为你的 AI 团队",
+    "metaDesc": "hsocial 是开源的 AI Agent 工作台。在 Mac、Windows 电脑和 Linux 服务器上运行 Codex、Claude Code 等智能体，用 iPhone 查看进度、审批请求或接管桌面。设备间通信采用端到端加密。",
     "keywords": "hsocial,AI Agent工作台,开源AI工作台,Claude Code客户端,Codex桌面端,Antigravity,Gemini CLI,MCP市场,4K远程桌面,本地语音输入,后台电脑操控,Noise IK加密,Linux无头节点,AGPL-3.0,HRouter",
     "nav": {
       "workflows": "场景",
@@ -205,9 +205,9 @@
     },
     "hero": {
       "pillText": "AGPL-3.0 开源首发 · 查看更新日志",
-      "h1a": "你的私有跨设备",
-      "h1b": "AI Agent 指挥中心",
-      "sub": "把 Claude Code、Codex、Antigravity、Gemini 等 7 款引擎装进一个本地窗口 —— 内置 4K 硬件远程桌面、本地语音输入、后台静默操控与官方插件市场，无云账号、端到端加密。",
+      "h1a": "让你的所有电脑，",
+      "h1b": "成为你的 AI 团队。",
+      "sub": "让 Codex 在 Mac 上写代码，让 Claude Code 在 Linux 服务器上查日志。\n出门后，用 iPhone 查看进度、审批请求，必要时直接接管桌面。",
       "ctaPrimary": "下载 macOS 版",
       "ctaSubMacArm": "Apple 芯片",
       "ctaSubMacIntel": "Intel 芯片",
@@ -490,8 +490,8 @@
     }
   },
   "en": {
-    "metaTitle": "hsocial · Open-Source Private Multi-Device AI Agent Workbench",
-    "metaDesc": "AGPL-3.0 open-source personal AI Agent workbench: orchestrate Claude Code, Codex, Antigravity, Gemini & 3 more engines across macOS, Windows, Linux & iPhone with 4K/60fps hardware Remote Desktop, local Voice Input, silent Computer Control & 26-tool stdio MCP.",
+    "metaTitle": "hsocial · Turn all your computers into one AI team",
+    "metaDesc": "Run Codex and Claude Code across macOS, Windows, and Linux with hsocial, an open-source AI agent workspace. Check progress and take control from your iPhone.",
     "keywords": "hsocial,AI Agent workbench,open source AI workbench,Claude Code GUI,Codex desktop,Antigravity,Gemini CLI,MCP marketplace,4K remote desktop,local voice input,silent computer control,Noise IK E2EE,headless Linux node,AGPL-3.0,HRouter",
     "nav": {
       "workflows": "Workflows",
@@ -506,9 +506,9 @@
     },
     "hero": {
       "pillText": "AGPL-3.0 open-source release · See what's new",
-      "h1a": "Your Private Multi-Device",
-      "h1b": "AI Agent Command Center",
-      "sub": "Orchestrate Claude Code, Codex, Antigravity, Gemini, and 3 more engines in one calm native workspace — with 4K/60fps hardware Remote Desktop, local Voice Input, silent Computer Control, and zero cloud lock-in.",
+      "h1a": "Turn all your computers",
+      "h1b": "into one AI team.",
+      "sub": "Let Codex write code on your Mac while Claude Code checks logs on your Linux server.\nCheck progress, approve actions, or take over the desktop from your iPhone.",
       "ctaPrimary": "Download for macOS",
       "ctaSubMacArm": "Apple Silicon",
       "ctaSubMacIntel": "Intel x64",

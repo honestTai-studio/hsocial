@@ -4,9 +4,12 @@
 
 # hsocial
 
-### Your Private Multi-Device AI Agent Command Center
+### Turn all your computers into one AI team.
 
-**Control Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code & OpenCode across every Mac, Windows PC, Linux VPS, and iPhone — end-to-end encrypted, zero cloud lock-in.**
+Let Codex write code on your Mac while Claude Code checks logs on your Linux server.<br />
+Check progress, approve actions, or take over the desktop from your iPhone.
+
+**hsocial is an open-source AI agent workspace for macOS, Windows, and Linux with end-to-end encryption between devices.**
 
 <p>
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>

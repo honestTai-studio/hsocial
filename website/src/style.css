@@ -368,7 +368,11 @@ html[data-theme="dark"] .cinema-hero {
 .hero h1 span { display: block; }
 .hero-sub {
   margin: 12px auto 0; max-width: 720px;
+  text-wrap: balance;
   font-size: clamp(15px, 1.3vw, 17.5px); line-height: 1.65; color: var(--ink-2);
+}
+@media (min-width: 721px) {
+  .hero-sub { white-space: pre-line; }
 }
 .hero-cta { margin-top: 20px; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
 .hero-cta .btn { height: 46px; padding: 0 24px; font-size: 14.5px; }
@@ -1551,6 +1555,7 @@ html[data-theme="dark"] .footer-btm { color: var(--ink-2); }
   .footer-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 720px) {
+  .hero h1:lang(en) { font-size: clamp(26px, 8vw, 34px); }
   .nav-links, .nav-right .hide-sm { display: none; }
   .menu-btn { display: inline-flex; }
   .nav { transform: translateY(0); opacity: 1; pointer-events: auto; }
