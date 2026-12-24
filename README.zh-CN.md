@@ -69,7 +69,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>📱 去中心化多端互联（无云账号 / 无卡密）</h3>
-      扫码 + 6 位 <b>Noise IK / IKpsk1</b> 确认码将 Mac、Windows、7×24 Linux VPS 与 iPhone 组网。优先 <b>局域网 / Tailscale 直连</b>，跨网可接入你自己的零知识 WebSocket 中继。<b>无官方账号体系、无订阅限制、无卡密授权。</b>
+      扫码 + 6 位 <b>Noise IK / IKpsk1</b> 确认码将 Mac、Windows、7×24 Linux VPS 与 iPhone 组网。优先 <b>局域网 / Tailscale 直连</b>，跨网自动改用你自己的零知识 WebSocket 中继，有多个时选最快的，断了自动换。<b>无官方账号体系、无订阅限制、无卡密授权。</b>
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Artifact 实时预览与端到端文件互传</h3>
@@ -309,6 +309,7 @@ hsocial 完全免费开源，无云端会员墙与卡密限制。**品牌方与�
 | **文档中心** | [docs/README.md](docs/README.md) | [docs/zh-CN/README.md](docs/zh-CN/README.md) |
 | **桌面端与执行节点** | [desktop/README.md](desktop/README.md) | [desktop/README.zh-CN.md](desktop/README.zh-CN.md) |
 | **Linux 节点与自建中继** | [deploy/linux-node/README.md](deploy/linux-node/README.md) | [deploy/linux-node/README.zh-CN.md](deploy/linux-node/README.zh-CN.md) |
+| **Google 登录（Gmail、日历等）** | [docs/en/google-sign-in.md](docs/en/google-sign-in.md) | [docs/zh-CN/google-sign-in.md](docs/zh-CN/google-sign-in.md) |
 | **CLI 快速上手** | [docs/en/quick-start.md](docs/en/quick-start.md) | [docs/zh-CN/quick-start.md](docs/zh-CN/quick-start.md) |
 | **MCP 与 Chrome CDP** | [docs/en/mcp.md](docs/en/mcp.md) | [docs/zh-CN/mcp.md](docs/zh-CN/mcp.md) |
 | **插件 SDK 与官方市场** | [docs/en/plugins.md](docs/en/plugins.md) | [docs/zh-CN/plugins.md](docs/zh-CN/plugins.md) |

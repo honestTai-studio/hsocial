@@ -69,7 +69,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>📱 Zero-Cloud Multi-Device Mesh</h3>
-      Pair your Mac, Windows PC, 24/7 headless Linux VPS, and iPhone using QR codes &amp; 6-digit <b>Noise IK / IKpsk1</b> handshake verification. Connects directly over <b>LAN or Tailscale</b> first, with optional self-hosted zero-knowledge WebSocket relay. <b>No cloud accounts, no subscriptions, no license keys.</b>
+      Pair your Mac, Windows PC, 24/7 headless Linux VPS, and iPhone using QR codes &amp; 6-digit <b>Noise IK / IKpsk1</b> handshake verification. Connects directly over <b>LAN or Tailscale</b> first, and switches to your own zero-knowledge WebSocket relays when you are away, picking the fastest one. <b>No cloud accounts, no subscriptions, no license keys.</b>
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Live Artifacts, Previews &amp; Encrypted File Transfer</h3>
@@ -309,6 +309,7 @@ hsocial is free, open-source software maintained independently with no cloud pay
 | **Docs Hub** | [docs/README.md](docs/README.md) | [docs/zh-CN/README.md](docs/zh-CN/README.md) |
 | **Desktop Workbench & Nodes** | [desktop/README.md](desktop/README.md) | [desktop/README.zh-CN.md](desktop/README.zh-CN.md) |
 | **Linux Node & Private Relay** | [deploy/linux-node/README.md](deploy/linux-node/README.md) | [deploy/linux-node/README.zh-CN.md](deploy/linux-node/README.zh-CN.md) |
+| **Google sign-in (Gmail, Calendar and more)** | [docs/en/google-sign-in.md](docs/en/google-sign-in.md) | [docs/zh-CN/google-sign-in.md](docs/zh-CN/google-sign-in.md) |
 | **CLI Quick Start** | [docs/en/quick-start.md](docs/en/quick-start.md) | [docs/zh-CN/quick-start.md](docs/zh-CN/quick-start.md) |
 | **MCP & Chrome CDP** | [docs/en/mcp.md](docs/en/mcp.md) | [docs/zh-CN/mcp.md](docs/zh-CN/mcp.md) |
 | **Plugin SDK & Marketplace** | [docs/en/plugins.md](docs/en/plugins.md) | [docs/zh-CN/plugins.md](docs/zh-CN/plugins.md) |

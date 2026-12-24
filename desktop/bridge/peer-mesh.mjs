@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { withFileTransaction, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { digestSession, ensureSecurePrivateDir, projectChangeNotice, readPrivateJsonStrict, remoteSessionResult, resolveFriendlyHostName } from './mobile-link.mjs'
 import { decodePairingLink, deviceIdFor } from './mobile-noise.mjs'
-import { PeerConnection, redeemShortCode } from './peer-client.mjs'
+import { PeerConnection, publicRelayOrigins, redeemShortCode } from './peer-client.mjs'
 
 function sanitizeRemoteSystem(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -91,7 +91,7 @@ function normalizePeerRecord(item) {
     headless: Boolean(item.headless),
     grant: ['readonly', 'confirm_writes', 'full'].includes(item.grant) ? item.grant : 'confirm_writes',
     addresses: Array.isArray(item.addresses) ? item.addresses.filter((a) => typeof a === 'string' && a.trim()).slice(0, 8) : [],
-    relays: Array.isArray(item.relays) ? item.relays.filter((r) => typeof r === 'string' && r.trim()).slice(0, 4) : [],
+    relays: publicRelayOrigins(item.relays),
     pairedAt: item.pairedAt || new Date().toISOString(),
     lastConnectedAt: item.lastConnectedAt || null,
     revoked: Boolean(item.revoked),
@@ -274,6 +274,7 @@ export class PeerMesh {
       onReverseRequest: this.onReverseRequest,
       WebSocketImpl: this.WebSocketImpl,
       onState: () => this.emitStatus(),
+      onRoutes: (relays) => this._updateRoutes(conn, relays),
       onWelcome: async (snap, rawWelcome) => {
         await this.mutatePeers((map) => {
           const cur = map.get(rec.hostId)
@@ -422,8 +423,14 @@ export class PeerMesh {
     this.reverseLastDigestState.delete(sid)
   }
 
+  /** Paired servers among the devices that may reach this computer. */
+  serversWithAccess(devices) {
+    return devices.filter((d) => d.role === 'peer' && d.hostId && this.saved.get(d.hostId)?.headless === true)
+  }
+
   async _completeInBandReciprocation(conn, remoteHostStatic, snap, identity, requestedGrant = 'confirm_writes', expectedConnGen = conn?.generation) {
-    if (!this.authorizeInboundPeer || !identity || this.disposed) return
+    // Control goes one way: this computer reaches the server, the server never reaches back.
+    if (!this.authorizeInboundPeer || !identity || this.disposed || snap.headless) return
     const safeGrant = ['readonly', 'confirm_writes', 'full'].includes(requestedGrant) ? requestedGrant : 'confirm_writes'
     const ownsConnection = () =>
       !this.disposed &&
@@ -530,7 +537,7 @@ export class PeerMesh {
           })
         }
         const mergedAddrs = [...new Set([...(norm.addresses || []), ...(existing?.addresses || [])])].slice(0, 8)
-        const mergedRelays = [...new Set([...(norm.relays || []), ...(existing?.relays || [])])].slice(0, 4)
+        const mergedRelays = Array.isArray(hostSpec.relays) ? norm.relays : existing?.relays || []
         map.set(norm.hostId, {
           ...norm,
           addresses: mergedAddrs,
@@ -577,14 +584,22 @@ export class PeerMesh {
   }
 
   /** 发现同节点的新局域网地址或中继地址时在锁内重算路由并校验代际与静态公钥归属后再更新连接（P1-03）。 */
-  async refreshPeerRoutes(hostId, { addresses = [], relays = [], expectedHostStatic = null, shouldCommit = null } = {}) {
+  _updateRoutes(conn, relays) {
+    const { hostId, hostStatic } = conn.host
+    return this.refreshPeerRoutes(hostId, {
+      relays, expectedHostStatic: b64u(hostStatic),
+      shouldCommit: () => this.connections.get(hostId) === conn && this._isHostEligible(hostId),
+    })
+  }
+
+  async refreshPeerRoutes(hostId, { addresses = [], relays, expectedHostStatic = null, shouldCommit = null } = {}) {
     if (this.disposed) return false
     if (shouldCommit && !shouldCommit()) return false
     const id = String(hostId || '').trim().toLowerCase()
     if (!id || this.runtimeRevokedIds.has(id)) return false
     const cleanAddrs = Array.isArray(addresses) ? addresses.filter((a) => typeof a === 'string' && a.trim()).map((a) => a.trim()).slice(0, 6) : []
-    const cleanRelays = Array.isArray(relays) ? relays.filter((r) => typeof r === 'string' && r.trim()).map((r) => r.trim().split('#')[0]).filter(Boolean).slice(0, 4) : []
-    if (cleanAddrs.length === 0 && cleanRelays.length === 0) return false
+    const cleanRelays = Array.isArray(relays) ? publicRelayOrigins(relays) : null
+    if (cleanAddrs.length === 0 && !cleanRelays) return false
     const expStatic = typeof expectedHostStatic === 'string' && expectedHostStatic.trim() ? expectedHostStatic.trim() : null
     const checkCommit = (prevMap) => {
       if (this.disposed || this.runtimeRevokedIds.has(id)) return false
@@ -604,7 +619,7 @@ export class PeerMesh {
           if (!cur || cur.revoked) return { changed: false }
           if (expStatic && cur.hostStatic !== expStatic) return { changed: false }
           const nextAddrs = cleanAddrs.length > 0 ? [...new Set([...cleanAddrs, ...(cur.addresses || [])])].slice(0, 8) : cur.addresses || []
-          const nextRelays = cleanRelays.length > 0 ? [...new Set([...cleanRelays, ...(cur.relays || [])])].slice(0, 4) : cur.relays || []
+          const nextRelays = cleanRelays ?? cur.relays ?? []
           if (nextAddrs.join(',') === (cur.addresses || []).join(',') && nextRelays.join(',') === (cur.relays || []).join(',')) {
             return { changed: false }
           }
@@ -746,6 +761,7 @@ export class PeerMesh {
       event.channel === 'acp:session:digest' ||
       event.channel === 'dashboard:updated' ||
       event.channel === 'routines:updated' ||
+      event.channel === 'bots:updated' ||
       event.channel === 'host:updated'
     ) {
       for (const conn of authorized) {
@@ -789,9 +805,17 @@ export class PeerMesh {
           accounts: sanitizeRemoteAccounts(raw.accounts),
           dashboard: sanitizeRemoteDashboard(raw.dashboard),
           lanAddresses: Array.isArray(raw.lanAddresses) ? raw.lanAddresses.filter((x) => typeof x === 'string').slice(0, 6) : [],
-          relays: Array.isArray(raw.relays) ? raw.relays.filter((x) => typeof x === 'string').slice(0, 4) : [],
+          relays: publicRelayOrigins(raw.relays),
         }
         this.peerInfoCache.set(hostId, sanitized)
+        if (inbound && Array.isArray(raw.relays)) {
+          await this.refreshPeerRoutes(hostId, {
+            relays: sanitized.relays,
+            expectedHostStatic: rec.hostStatic,
+            shouldCommit: () => this._isHostEligible(hostId) && this.getInboundPeer?.(hostId, expectedDevId) === inbound &&
+              this.connections.get(hostId)?.state !== 'connected',
+          })
+        }
         const remoteFriendlyName = typeof raw.hostName === 'string' ? raw.hostName.trim().slice(0, 64) : ''
         const curRec = this.saved.get(hostId)
         if (remoteFriendlyName && curRec && curRec.name !== remoteFriendlyName) {
@@ -993,6 +1017,7 @@ export class PeerMesh {
       pairing: parsed,
       WebSocketImpl: this.WebSocketImpl,
       onState: () => this.emitStatus(),
+      onRoutes: (relays) => this._updateRoutes(conn, relays),
       onWelcome: async (snap, rawWelcome) => {
         if (attached) {
           if (this.connections.get(snap.hostId) !== conn || !this._isHostEligible(snap.hostId)) return
@@ -1129,7 +1154,18 @@ export class PeerMesh {
     if (this.disposed) throw Object.assign(new Error('节点网格已关闭'), { code: 'DISPOSED' })
     const revokeGen = this.revocationGeneration
     this._assertPeerMeshAllowed()
-    const { link } = await redeemShortCode(code, relayUrl)
+    const origins = publicRelayOrigins(String(relayUrl || '').split(','))
+    if (!origins.length) throw Object.assign(new Error('请提供有效的中继地址'), { code: 'USAGE' })
+    let link
+    for (const origin of origins) {
+      if (this.disposed || this.suspendedByLicense || revokeGen !== this.revocationGeneration) break
+      try {
+        link = (await redeemShortCode(code, origin)).link
+        break
+      } catch (error) {
+        if (error?.code === 'USAGE' || origin === origins.at(-1)) throw error
+      }
+    }
     if (this.disposed) throw Object.assign(new Error('节点网格已关闭'), { code: 'DISPOSED' })
     if (this.suspendedByLicense || revokeGen !== this.revocationGeneration) {
       throw Object.assign(new Error('当前授权状态已变更，配对已中止'), { code: 'LICENSE_REQUIRED' })
@@ -1286,7 +1322,7 @@ export class PeerMesh {
         headless: snap ? snap.headless : rec.headless,
         grant: snap?.grant || rec.grant,
         addresses: (cached?.lanAddresses?.length ? cached.lanAddresses : null) || snap?.addresses || rec.addresses,
-        relays: (cached?.relays?.length ? cached.relays : null) || snap?.relays || rec.relays,
+        relays: snap?.relays ?? rec.relays,
         pairedAt: rec.pairedAt,
         lastConnectedAt: rec.lastConnectedAt,
         revoked: isRevoked,

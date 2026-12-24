@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderPlus,
+  LayoutGrid,
+  Sparkles,
   Bot,
   MoreHorizontal,
   PanelLeftClose,
@@ -206,7 +208,7 @@ export function Sidebar({
   onPickProjectFolder,
 }: SidebarProps) {
   const { isEn, toggleLang, t } = useDesktopI18n()
-  const [expandedHosts, setExpandedHosts] = useState<Set<string>>(() => new Set(['local']))
+  const [expandedHosts, setExpandedHosts] = useState<Set<string>>(() => new Set((localStorage.getItem('hsocial-folded-devices') ?? '').includes('"local"') ? [] : ['local']))
   const [internalPanel, setInternalPanel] = useState<SidebarPanel>('sessions')
   const panel = activePanel ?? internalPanel
   const setPanel = (next: SidebarPanel) => {
@@ -227,14 +229,27 @@ export function Sidebar({
   })
 
   const visiblePeers = remotePeers.filter((p) => !p.revoked)
-  const [showAllPref, setShowAllPref] = useState(() => localStorage.getItem('hsocial-device-scope') === 'all')
+  const [showAllPref, setShowAllPref] = useState(() => localStorage.getItem('hsocial-device-scope-v2') !== 'one')
   const showAll = showAllPref && visiblePeers.length > 0
   const scopeHost = resolveScopeHost(selectedHostId, visiblePeers.map((p) => p.hostId))
   const contextHost = showAll && activeTab === 'session' ? activeSessionHostId : scopeHost
   const setShowAll = (next: boolean) => {
     setShowAllPref(next)
-    localStorage.setItem('hsocial-device-scope', next ? 'all' : 'one')
+    localStorage.setItem('hsocial-device-scope-v2', next ? 'all' : 'one')
   }
+  // Devices are open when they first show up online; folding one is remembered.
+  const [foldedHosts, setFoldedHosts] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('hsocial-folded-devices') || '[]') as string[]) } catch { return new Set() }
+  })
+  const openedHosts = useRef(new Set<string>())
+  const onlineHosts = visiblePeers.filter((p) => p.online).map((p) => p.hostId).join()
+  useEffect(() => {
+    if (!showAll) return
+    const fresh = onlineHosts.split(',').filter((id) => id && !openedHosts.current.has(id) && !foldedHosts.has(id))
+    if (!fresh.length) return
+    for (const id of fresh) { openedHosts.current.add(id); onExpandPeerHost?.(id) }
+    setExpandedHosts((prev) => new Set([...prev, ...fresh]))
+  }, [showAll, onlineHosts, foldedHosts, onExpandPeerHost])
   // One menu for every session action: opened from the row's ⋯ button or by right-click.
   const [rowMenu, setRowMenu] = useState<{
     hostId: string
@@ -336,6 +351,13 @@ export function Sidebar({
   }
 
   const toggleHostExpanded = (hostId: string) => {
+    setFoldedHosts((prev) => {
+      const next = new Set(prev)
+      if (expandedHosts.has(hostId)) next.add(hostId)
+      else next.delete(hostId)
+      localStorage.setItem('hsocial-folded-devices', JSON.stringify([...next]))
+      return next
+    })
     setExpandedHosts((prev) => {
       const next = new Set(prev)
       if (next.has(hostId)) {
@@ -463,6 +485,28 @@ export function Sidebar({
           </div>
         </div>
       )}
+
+      <div className="shrink-0 space-y-0.5 px-2 pb-1">
+        {([
+          { id: 'bots', label: t('助理', 'Assistant'), Icon: Sparkles },
+          { id: 'artifacts', label: 'Artifact', Icon: LayoutGrid },
+        ] as const).map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            aria-current={activeTab === id ? 'page' : undefined}
+            onClick={() => {
+              onSelectTab(id)
+              autoHideIfOverlay()
+            }}
+            className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+            style={{ background: activeTab === id ? 'var(--bg-selected)' : undefined, color: activeTab === id ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+          >
+            <Icon size={14} style={{ color: activeTab === id ? 'var(--fox)' : 'var(--icon-default)' }} />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
 
       {/* Main Scroll Area */}
       {panel === 'devices' ? (

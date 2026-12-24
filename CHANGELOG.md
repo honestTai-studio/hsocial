@@ -3,6 +3,33 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Personal assistant on a server**: Assistants live only on a cloud server and keep working while your computer is off. Their base, the agent and model they run on, is chosen automatically or by you, on the desktop and the phone. They handle mail, calendar, research and documents, run scheduled tasks, and show every mail as a card before it is sent.
+- **Google sign-in**: One sign-in gives the assistant and all agents Google's official MCP servers for Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts and Chat. Builds need their own Google client, see [docs/en/google-sign-in.md](docs/en/google-sign-in.md).
+- **Add a server in one step**: Enter an address and password; hsocial installs the version it ships with, including the relay, sets up HTTPS and pairs.
+
+- **Connect a relay with an address and a key**: hsocial finds the right path and a model and switches at once. A provider can be copied to another of your devices, or an agent sets it up for you; the key goes into a separate box and never into the chat.
+- **Official sign-in for agents**: Sign in to Claude Code, Codex, Kimi Code and Antigravity from the settings, also for a server. The agent's own command does the sign-in and keeps the account.
+- **Settings per agent**: Choose the model new sessions start with, and whether a message sent while the agent works steers it or waits in the queue. Codex can be steered now.
+- **Memory**: Tell any agent to remember something and all agents on that device know it. Secrets are refused.
+- **Terminal on servers**: Open a terminal of a paired server in the side panel. Kimi Code can be installed there with one click.
+
+### Changed
+- **Usage page**: Shows the quota left first, then what was used and by whom, for each device.
+- **Pair once, reach every device**: A computer you paired introduces your devices to each other, so a phone or another computer reaches a server directly, also while that computer is off. Access is never higher than it was through that computer, and removing a device there removes it everywhere.
+- **All devices in the sidebar**: Sessions of every device are listed together.
+- **Servers never control your computer**: Access goes one way. Access that servers got from earlier versions is removed.
+- **Automatic connection**: Devices use the local network when they share one and otherwise the fastest of up to four relays. They switch by themselves when a relay fails or the local network returns. The manual relay choice is gone; details are under Advanced.
+- **Shared MCP servers**: A server added to any agent is available to all of them and runs once per machine. Duplicates are merged.
+
+### Fixed
+- Adding an MCP server from the market failed with "not found".
+- Automatic pairing after a server installation never completed.
+- A server installation reported success although the service did not start, and the service could not find the installed agents.
+- A server installed from the desktop no longer gets full access to that desktop by default.
+
 ## [0.6.0] - 2026-12-23
 
 First public open-source release of **hsocial** (AGPL-3.0).

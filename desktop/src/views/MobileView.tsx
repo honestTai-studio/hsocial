@@ -4,6 +4,7 @@ import {
   Activity,
   AlertCircle,
   ArrowLeftRight,
+  Bot,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -40,8 +41,11 @@ import {
 } from 'lucide-react'
 import { AgentMark } from '../components/AgentMark'
 import type { ConfirmRequest } from '../components/ConfirmModal'
+import { AddDeviceDialog, AddServerDialog, type NearbyDevice } from '../components/AddDeviceDialogs'
 import { RelayManagerPanel } from '../components/DeviceRelayAndAccountHub'
+import { VpsDeployModal, type VpsDeployRole } from '../components/VpsDeployModal'
 import { BridgeError, rpc, subscribeEvents } from '../lib/api'
+import { routeText, summarizeLink } from '../lib/device-link'
 import { useDesktopI18n } from '../lib/i18n'
 import { displayValue, getPlatformVisual } from '../lib/platform-meta'
 import type {
@@ -69,7 +73,7 @@ interface Props {
 }
 
 type RemoteLoadState = 'idle' | 'loading' | 'ready' | 'empty' | 'offline' | 'forbidden' | 'error'
-type DevicesHubTab = 'remote' | 'inbound' | 'relays' | 'guide'
+type AdvancedTab = 'relays' | 'access' | 'manual' | 'guide'
 
 interface RemoteSectionState<T> {
   status: RemoteLoadState
@@ -163,67 +167,6 @@ function classifyRemoteError(err: unknown, isEn: boolean): { status: 'offline' |
     return { status: 'forbidden', message: msg }
   }
   return { status: 'error', message: msg }
-}
-
-function summarizeStatus(status: MobileLinkStatus | null, isEn: boolean): { text: string; color: string; isOnline: boolean } {
-  if (!status || !status.enabled) {
-    return { text: isEn ? 'Off' : '未开启', color: 'var(--text-tertiary)', isOnline: false }
-  }
-  const lan = Boolean(status.lanListening)
-  const hasRelay = Boolean(status.relayUrl)
-  const relayConn = status.relayConnection ?? (hasRelay ? status.connection : 'off')
-
-  if (!hasRelay) {
-    if (lan) {
-      return {
-        text: isEn ? 'LAN / Tailscale Direct Ready' : '局域网 / Tailscale 直连就绪',
-        color: 'var(--success)',
-        isOnline: true,
-      }
-    }
-    return {
-      text: isEn ? 'LAN listener error' : '局域网直连监听异常',
-      color: 'var(--danger)',
-      isOnline: false,
-    }
-  }
-  if (relayConn === 'online') {
-    return {
-      text: lan
-        ? isEn
-          ? 'LAN Direct + Private Relay Online'
-          : '局域网直连 + 私有中继在线'
-        : isEn
-          ? 'Private Relay Online'
-          : '私有中继在线',
-      color: 'var(--success)',
-      isOnline: true,
-    }
-  }
-  if (relayConn === 'connecting') {
-    return {
-      text: lan
-        ? isEn
-          ? 'LAN Ready · Connecting Relay…'
-          : '局域网就绪 · 正在连接中继…'
-        : isEn
-          ? 'Connecting to relay…'
-          : '正在连接中继…',
-      color: 'var(--warning)',
-      isOnline: lan,
-    }
-  }
-  return {
-    text: lan
-      ? isEn
-        ? 'LAN Ready · Relay Retrying…'
-        : '局域网就绪 · 中继重试中'
-      : isEn
-        ? 'Relay error, retrying…'
-        : '中继异常，自动重试中',
-    color: lan ? 'var(--warning)' : 'var(--danger)',
-    isOnline: lan,
-  }
 }
 
 function formatTime(iso: string | null, neverText: string): string {
@@ -324,19 +267,15 @@ export function MobileView({
   const [editingHostName, setEditingHostName] = useState(false)
   const [hostNameDraft, setHostNameDraft] = useState('')
   const [savingHostName, setSavingHostName] = useState(false)
-  const [hubTab, setHubTab] = useState<DevicesHubTab>('remote')
+  const [hubTab, setHubTab] = useState<AdvancedTab>('relays')
+  const [dialog, setDialog] = useState<'device' | 'server' | null>(null)
+  const [managedDeviceId, setManagedDeviceId] = useState<string | null>(null)
+  const [vpsModal, setVpsModal] = useState<{ open: boolean; role: VpsDeployRole }>({ open: false, role: 'both' })
+  const openVpsDeploy = useCallback((role: VpsDeployRole = 'both') => setVpsModal({ open: true, role }), [])
   // Linking is two actions; relay/Linux/diagnostics tooling stays behind "Advanced".
   const [advanced, setAdvanced] = useState<boolean>(() => {
     try { return localStorage.getItem('hsocial.devices.advanced') === '1' } catch { return false }
   })
-  const [quickInput, setQuickInput] = useState('')
-  const [quickConnecting, setQuickConnecting] = useState(false)
-  const [connectMode, setConnectMode] = useState<'lan' | 'relay'>('lan')
-  const [relayDraft, setRelayDraft] = useState('')
-  const [showRelayConfig, setShowRelayConfig] = useState(false)
-  const [customRelayMode, setCustomRelayMode] = useState(false)
-  const [showRelaySecret, setShowRelaySecret] = useState(false)
-  const [draftSynced, setDraftSynced] = useState(false)
   const [busy, setBusy] = useState(false)
   const [generatingPairing, setGeneratingPairing] = useState(false)
   const [pairing, setPairing] = useState<{ pairingId?: string; link: string; shortCode: string | null; expiresAt: number; qr: string } | null>(null)
@@ -437,14 +376,7 @@ export function MobileView({
       if (statusEventSeqRef.current === seqAtStart) {
         latestStatusPairingIdRef.current = next.pairing?.pairingId ?? null
         setStatus(next)
-        setDraftSynced((already) => {
-          if (!already) {
-            setRelayDraft(next.relayUrl || '')
-            setConnectMode(next.relayUrl ? 'relay' : 'lan')
-            if (next.relayUrl) setPeerRelayInput((prev) => prev || next.relayUrl)
-          }
-          return true
-        })
+        if (next.relayUrl) setPeerRelayInput((prev) => prev || next.relayUrl)
       }
     } else {
       onToast(
@@ -583,14 +515,7 @@ export function MobileView({
             pairingGenRef.current += 1
           }
           setStatus(ev.status)
-          setDraftSynced((already) => {
-            if (!already) {
-              setRelayDraft(ev.status.relayUrl || '')
-              setConnectMode(ev.status.relayUrl ? 'relay' : 'lan')
-              if (ev.status.relayUrl) setPeerRelayInput((prev) => prev || ev.status.relayUrl)
-            }
-            return true
-          })
+          if (ev.status.relayUrl) setPeerRelayInput((prev) => prev || ev.status.relayUrl)
         } else if (ev.channel === 'peers:status') {
           setMesh(ev.status)
         } else if (ev.channel === 'peers:discovery') {
@@ -902,7 +827,6 @@ export function MobileView({
 
   // 单一权威订阅生命周期（严格绑定实际抽屉可见性，覆盖标签切换、主机切换、收起、删除、断线重连与卸载，P2-04）
   const drawerVisible = Boolean(
-    hubTab === 'remote' &&
     inspectTab === 'sessions' &&
     openRemoteSession &&
     inspectHostId === openRemoteSession.hostId,
@@ -922,24 +846,13 @@ export function MobileView({
 
   const remaining = pairing ? Math.max(0, Math.round((pairing.expiresAt - now) / 1000)) : 0
 
-  const toggle = async (enabled: boolean, overrideRelay?: string) => {
+  // The bridge keeps every saved relay and picks the route; the page never sends one.
+  const toggle = async (enabled: boolean) => {
     setBusy(true)
     try {
-      const relayUrl = overrideRelay !== undefined ? overrideRelay : connectMode === 'lan' ? '' : relayDraft.trim()
-      const next = await rpc<MobileLinkStatus>('mobile.setEnabled', { enabled, relayUrl })
-      setStatus(next)
-      setRelayDraft(next.relayUrl || '')
-      setConnectMode(next.relayUrl ? 'relay' : 'lan')
-      setCustomRelayMode(Boolean(next.relayUrl))
-      if (next.relayUrl) setPeerRelayInput((prev) => prev || next.relayUrl)
+      setStatus(await rpc<MobileLinkStatus>('mobile.setEnabled', { enabled }))
       if (!enabled) setPairing(null)
-      if (!enabled) {
-        onToast('info', t('已关闭设备互联', 'Device link turned off'))
-      } else if (!next.relayUrl) {
-        onToast('success', t('已切换为纯局域网直连', 'Switched to LAN Direct'), t('同一 Wi-Fi / Tailscale 下自动加密直连', 'Direct E2E over LAN or Tailscale'))
-      } else {
-        onToast('success', t('自建中继已保存并生效', 'Private relay saved & active'), next.relayUrl)
-      }
+      onToast(enabled ? 'success' : 'info', enabled ? t('已开启设备互联', 'Device link turned on') : t('已关闭设备互联', 'Device link turned off'))
     } catch (err) {
       onToast(
         'error',
@@ -959,13 +872,10 @@ export function MobileView({
     setBusy(true)
     setGeneratingPairing(true)
     try {
-      const useRelay = connectMode === 'relay' && relayDraft.trim().length > 0
       const res = await rpc<{
         status: MobileLinkStatus
         pairing: { pairingId?: string; link: string; shortCode: string | null; expiresAt: number } | null
       }>('mobile.quickSetup', {
-        mode: useRelay ? 'relay' : 'lan',
-        relayUrl: useRelay ? relayDraft.trim() : '',
         createPairing: true,
       })
       if (!mountedRef.current) return
@@ -981,7 +891,6 @@ export function MobileView({
         setStatus(res.status)
         latestStatusPairingIdRef.current = returnedPid
       }
-      setRelayDraft(res.status.relayUrl || '')
 
       const nextPairing = res.pairing
         ? {
@@ -1003,14 +912,9 @@ export function MobileView({
         setPairing(nextPairing)
         setNow(Date.now())
       }
-      onToast(
-        'success',
-        t('一键配置完成，已生成配对二维码', 'One-click setup complete — QR code ready'),
-        res.status.lanAddresses?.[0] ? `${t('局域网直连', 'LAN')}: ${res.status.lanAddresses[0]}` : undefined,
-      )
     } catch (err) {
       if (!mountedRef.current) return
-      onToast('error', t('一键配置失败', 'One-click setup failed'), err instanceof Error ? err.message : String(err))
+      onToast('error', t('开启失败', 'Could not turn on'), err instanceof Error ? err.message : String(err))
     } finally {
       if (mountedRef.current) {
         setBusy(false)
@@ -1189,7 +1093,6 @@ export function MobileView({
         setPeerCodeInput('')
       }
       setShowAddPeer(false)
-      setHubTab('remote')
     } catch (err) {
       onToast('error', t('发起节点配对失败', 'Failed to start node pairing'), err instanceof Error ? err.message : String(err))
     } finally {
@@ -1198,34 +1101,40 @@ export function MobileView({
   }
 
   /** One field for both a pairing link and an 8-character short code. */
-  const quickConnect = async () => {
-    const raw = quickInput.trim()
-    if (!raw || quickConnecting) return
-    setQuickConnecting(true)
+  const quickConnect = async (raw: string): Promise<boolean> => {
     try {
       const pairOpts = { bidirectional: true, reciprocalGrant: meshInviteGrant }
       const compact = raw.replace(/[\s-]/g, '')
-      let next: PeerMeshStatus
       if (raw.includes('://') || raw.length > 20) {
-        next = await rpc<PeerMeshStatus>('peers.pairLink', { link: raw, ...pairOpts })
+        setMesh(await rpc<PeerMeshStatus>('peers.pairLink', { link: raw, ...pairOpts }))
       } else if (/^[A-Za-z0-9]{6,10}$/.test(compact)) {
-        const relayUrl = (status?.relayUrl || peerRelayInput || '').trim()
+        const relayUrl = status?.relays?.map((relay) => relay.url).join(',') || status?.relayUrl || peerRelayInput.trim()
         if (!relayUrl) {
-          throw new Error(t('短码需要经过中继。请在对方设备复制「配对链接」粘贴到这里，或在高级设置中配置中继。', 'Short codes need a relay. Paste the pairing link instead, or configure a relay under Advanced.'))
+          throw new Error(t('短码需要中继。请改用对方的链接。', "Short codes need a relay. Use the other computer's link instead."))
         }
-        next = await rpc<PeerMeshStatus>('peers.pairCode', { code: compact, relayUrl, ...pairOpts })
+        setMesh(await rpc<PeerMeshStatus>('peers.pairCode', { code: compact, relayUrl, ...pairOpts }))
       } else {
         throw new Error(t('无法识别：请粘贴对方的配对链接，或输入 8 位短码', 'Not recognised: paste a pairing link or an 8-character code'))
       }
-      setMesh(next)
-      setQuickInput('')
-      setHubTab('remote')
+      return true
     } catch (err) {
       onToast('error', t('连接失败', 'Could not connect'), err instanceof Error ? err.message : String(err))
-    } finally {
-      setQuickConnecting(false)
+      return false
     }
   }
+
+  const openAddDevice = () => {
+    setDialog('device')
+    if (!pairing && !generatingPairing) void (status?.enabled ? startPairing() : oneClickEnableAndPair())
+  }
+
+  // The dialog has done its job as soon as something new is paired.
+  const pairedCount = (status?.devices.length ?? 0) + mesh.peers.length
+  const pairedBeforeRef = useRef(pairedCount)
+  useEffect(() => {
+    if (pairedCount > pairedBeforeRef.current) setDialog((open) => (open === 'device' ? null : open))
+    pairedBeforeRef.current = pairedCount
+  }, [pairedCount])
 
   const cancelOutgoingPairing = async () => {
     try {
@@ -1467,77 +1376,171 @@ export function MobileView({
     }
   }
 
-  const conn = summarizeStatus(status, isEn)
   const lanPort = status?.lanPort ?? 18642
   const firewallCmd =
     diag?.firewallCommand ||
     `netsh advfirewall firewall add rule name="Desktop Mobile LAN" dir=in action=allow protocol=TCP localport=${lanPort} profile=any`
-  const activeRelayUrl = status?.relayUrl || ''
-  const relayNeedsAttention = Boolean(status?.enabled && activeRelayUrl && status.relayConnection === 'error')
-  const relayPanelOpen = showRelayConfig || relayNeedsAttention || customRelayMode
-  const selectedPreset: 'lan' | 'custom' =
-    customRelayMode || connectMode === 'relay' || Boolean(activeRelayUrl) ? 'custom' : 'lan'
-  const draftHasSecret = relayDraft.includes('#') || relayDraft.includes('hrk_')
-  const relayChanged = useMemo(
-    () =>
-      Boolean(
-        draftSynced &&
-          status &&
-          (connectMode === 'lan' ? '' : relayDraft.trim()) !== (status.relayUrl || ''),
-      ),
-    [draftSynced, status, connectMode, relayDraft],
-  )
-  const canPair = Boolean(status?.enabled && (status.lanListening || status.relayConnection === 'online' || status.connection === 'online'))
+  const link = summarizeLink(status, mesh.peers, status?.devices ?? [], t)
+  const relays = relayData?.relays ?? []
   const neverText = t('从未连接', 'Never connected')
-  const onlinePeerCount = mesh.peers.filter((p) => p.online && !p.revoked).length
-  const onlineInboundCount = (status?.devices || []).filter((d) => d.online).length
+  // A computer linked both ways is one device in the list, not two.
+  const listedDevices = (status?.devices ?? []).filter((d) => !mesh.peers.some((peer) => peer.deviceId && peer.deviceId === d.deviceId))
+  const nearby: NearbyDevice[] = (discovery?.sameCardPeers ?? [])
+    .filter((d) => !d.paired && d.online)
+    .map((d) => ({ hostId: d.hostId, name: d.name, server: d.platform === 'linux' || d.headless, inviteId: d.outgoingStatus === 'pending' ? d.outgoingInviteId ?? null : null }))
+  const openLinuxWizard = () => {
+    setHubTab('manual')
+    setShowLinuxWizard(true)
+    if (!linuxSpec) void generateLinuxConfig()
+  }
 
+  const renderInboundDevice = (d: MobileLinkStatus['devices'][number], full: boolean) => {
+    const isPeer = d.role === 'peer'
+    const isLinux = (d.platform || '').toLowerCase().includes('linux')
+    const isEditingName = renamingDeviceId === d.deviceId
+    const showControls = full || managedDeviceId === d.deviceId
+    return (
+      <div
+        key={d.deviceId}
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <div
+            className="relative flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-[10px]"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
+            {isPeer ? (
+              isLinux ? <Server size={17} style={{ color: 'var(--text-primary)' }} /> : <Monitor size={17} style={{ color: 'var(--text-primary)' }} />
+            ) : (
+              <Smartphone size={17} style={{ color: 'var(--text-primary)' }} />
+            )}
+            <span
+              className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
+              style={{
+                borderColor: 'var(--bg-card)',
+                background: d.online ? 'var(--success)' : 'var(--text-disabled)',
+              }}
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+              {isEditingName ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void saveDeviceRename(d.deviceId)
+                      if (e.key === 'Escape') setRenamingDeviceId(null)
+                    }}
+                    autoFocus
+                    className="hs-input h-7 w-40 px-2 text-[12px]"
+                  />
+                  <button type="button" onClick={() => void saveDeviceRename(d.deviceId)} className="hs-btn-primary h-7 px-2 text-[11px]">
+                    {t('保存', 'Save')}
+                  </button>
+                </div>
+              ) : (
+                <span className="truncate font-semibold">{d.name}</span>
+              )}
+              {d.introducedBy !== undefined && <span className="text-[11.5px] font-normal" style={{ color: 'var(--text-tertiary)' }}>{t(`由「${d.introducedBy}」自动互联`, `Linked by ${d.introducedBy}`)}</span>}
+              {isPeer && (
+                <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
+                  {platformLabel(d.platform, false, isEn)}
+                </span>
+              )}
+              <span
+                className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                style={{ background: d.online ? 'var(--success-tint)' : 'var(--bg-subtle)', color: d.online ? 'var(--success)' : 'var(--text-tertiary)' }}
+              >
+                {routeText(d, relays, t)}
+              </span>
+            </div>
+            <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              {d.model ? `${d.model} · ` : ''}{t('最近在线', 'Last seen')} {formatTime(d.lastSeenAt, neverText)}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showControls ? (
+            <>
+              <select
+            value={d.grant || 'confirm_writes'}
+            onChange={(e) => updateInboundGrant(d.deviceId, d.name, e.target.value as PeerGrantMode)}
+            className="hs-input h-7.5 px-2 text-[11.5px]"
+            aria-label={t('设备权限', 'Device permission')}
+          >
+            <option value="readonly">{t('只读', 'Read-only')}</option>
+            <option value="confirm_writes">{t('写入确认', 'Confirm Writes')}</option>
+            <option value="full">{t('完全访问', 'Full Access')}</option>
+          </select>
+          <label
+            className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-[11.5px]"
+            style={{ color: 'var(--text-secondary)' }}
+            title={d.grant === 'readonly'
+              ? t('只读设备不能遥控', 'Read-only devices cannot remote control')
+              : t('允许使用这台电脑的整个桌面、终端和浏览器', "Allow use of this computer's desktop, terminal and browser")}
+          >
+            <input
+              type="checkbox"
+              checked={d.remoteControl === true}
+              disabled={d.grant === 'readonly' && !d.remoteControl}
+              onChange={(e) => setRemoteControl(d.deviceId, d.name, e.target.checked)}
+            />
+            <span>{t('允许遥控', 'Remote control')}</span>
+          </label>
+            </>
+          ) : (
+            <button type="button" onClick={() => setManagedDeviceId(d.deviceId)} className="hs-btn-surface h-7.5 px-2.5 text-[11.5px]">{t('权限', 'Access')}</button>
+          )}
+          {!isEditingName && (
+            <button
+              type="button"
+              onClick={() => {
+                setRenamingDeviceId(d.deviceId)
+                setRenameDraft(d.name)
+              }}
+              className="hs-icon-btn"
+              title={t('重命名设备', 'Rename device')}
+            >
+              <Edit3 size={13} />
+            </button>
+          )}
+          <button type="button" onClick={() => void revokeInbound(d.deviceId, d.name)} className="hs-icon-btn" title={t('移除这台设备', 'Remove this device')}>
+            <Trash2 size={13.5} />
+          </button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="mx-auto w-full max-w-[1160px] space-y-4 px-4 py-4 sm:px-6 sm:py-6">
-      {/* Header: clean studio heading + quick actions */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-[21px] font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {t('设备互联', 'Device Mesh')}
+              {t('设备互联', 'Devices')}
             </h1>
             <span
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+              role="status"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
               style={{
-                background: conn.isOnline ? 'var(--success-tint)' : 'var(--bg-subtle)',
-                color: conn.color,
+                background: link.tone === 'ok' ? 'var(--success-tint)' : link.tone === 'bad' ? 'var(--danger-tint)' : 'var(--bg-subtle)',
+                color: link.tone === 'ok' ? 'var(--success)' : link.tone === 'bad' ? 'var(--danger)' : 'var(--text-secondary)',
               }}
             >
-              {conn.isOnline ? <Wifi size={11} /> : <WifiOff size={11} />}
-              <span>{conn.text}</span>
+              {link.tone === 'wait' ? <Loader2 size={11} className="animate-spin" /> : link.tone === 'ok' ? <Wifi size={11} /> : <WifiOff size={11} />}
+              <span>{link.label}</span>
             </span>
           </div>
-          <p className="mt-1 text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>
-            {t('把另一台电脑、Linux 服务器或手机连到这台电脑，支持纯局域网直连与自建私有中继，全程端到端加密。', 'Link Macs, Windows, Linux servers or phones over LAN direct or your own self-hosted relay with E2EE.')}
-          </p>
+          <p className="mt-1 min-h-[19px] text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>{link.hint}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setHubTab('relays')}
-            className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]"
-            style={hubTab === 'relays' ? { background: 'var(--bg-selected)', color: 'var(--text-primary)' } : undefined}
-          >
-            <Server size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>{t('中继服务器', 'Relays')}</span>
-            {relayData && relayData.relays.length > 0 && (
-              <span className="tabular rounded-full px-1.5 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                {relayData.relays.length}
-              </span>
-            )}
-          </button>
-          <button type="button" disabled={diagLoading} onClick={() => void runDiagnostics()} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
-            <Activity size={12.5} className={diagLoading ? 'animate-pulse' : ''} />
-            <span>{diagLoading ? t('诊断中…', 'Checking…') : t('诊断', 'Diagnose')}</span>
-          </button>
-          <button type="button" onClick={() => void refresh()} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
-            <RefreshCw size={12.5} />
-            <span>{t('刷新', 'Refresh')}</span>
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={openAddDevice} className="hs-btn-primary flex h-8 items-center gap-1.5 px-3.5 text-[12.5px]">
+            <Plus size={13.5} />
+            <span>{t('添加设备', 'Add device')}</span>
           </button>
           <button
             type="button"
@@ -1546,262 +1549,788 @@ export function MobileView({
               try { localStorage.setItem('hsocial.devices.advanced', v ? '0' : '1') } catch {}
               return !v
             })}
-            className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]"
+            className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12.5px]"
             style={advanced ? { background: 'var(--bg-selected)' } : undefined}
           >
             <Wrench size={12.5} />
-            <span>{advanced ? t('收起高级', 'Less') : t('高级', 'Advanced')}</span>
+            <span>{t('高级', 'Advanced')}</span>
           </button>
         </div>
       </div>
 
-      {/* Always-visible Active Transport & Custom Relay Quick Strip */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-3 rounded-[13px] border px-4 py-2.5 text-[12px]"
-        style={{ background: 'var(--bg-card-soft)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="flex items-center gap-1.5">
-            <Monitor size={13.5} style={{ color: 'var(--text-secondary)' }} />
-            {editingHostName ? (
-              <div className="flex items-center gap-1">
-                <input
-                  value={hostNameDraft}
-                  onChange={(e) => setHostNameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void saveLocalHostName()
-                    if (e.key === 'Escape') setEditingHostName(false)
-                  }}
-                  autoFocus
-                  maxLength={64}
-                  className="hs-input h-6.5 w-40 px-2 text-[12px]"
-                />
-                <button type="button" disabled={savingHostName} onClick={() => void saveLocalHostName()} className="hs-btn-primary h-6.5 px-2 text-[11px]">
-                  {t('保存', 'Save')}
-                </button>
-                <button type="button" onClick={() => setEditingHostName(false)} className="hs-icon-btn !h-6 !w-6">
-                  <X size={11} />
-                </button>
-              </div>
-            ) : (
-              <>
-                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{status?.hostName || t('本机', 'This computer')}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHostNameDraft(status?.hostName || '')
-                    setEditingHostName(true)
-                  }}
-                  title={t('修改本机显示名称', 'Rename this computer')}
-                  className="hs-icon-btn !h-5.5 !w-5.5 opacity-60 hover:opacity-100"
-                >
-                  <Edit3 size={11} />
-                </button>
-              </>
-            )}
-          </div>
-          <span style={{ color: 'var(--border-strong)' }}>|</span>
-          <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-            {t('当前中继：', 'Active relay: ')}
-            <strong className="font-mono-code font-medium" style={{ color: 'var(--text-primary)' }}>
-              {!status?.enabled
-                ? t('未开启', 'Off')
-                : !activeRelayUrl
-                  ? t('纯局域网直连', 'LAN Direct Only')
-                  : activeRelayUrl}
-            </strong>
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setHubTab('relays')}
-          className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline"
-          style={{ color: 'var(--accent)' }}
-        >
-          <Plus size={12} />
-          <span>{t('添加 / 切换自建中继', 'Add / Switch Custom Relay')}</span>
-        </button>
-      </div>
-
-      {/* Live Diagnostics Strip (shown whenever user runs diagnostics) */}
-      {diag && !advanced && (
-        <div className="hs-card space-y-2 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-              <Activity size={13.5} style={{ color: 'var(--accent)' }} />
-              <span>{t('实时连通性诊断', 'Connectivity Diagnostics')}</span>
+      {link.needsServer && (
+        <div className="hs-card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
+              <WifiOff size={18} />
+            </span>
+            <div>
+              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('现在不能远程', 'Remote unavailable')}</div>
+              <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('添加一台服务器，出门也能连。', 'Add a server to connect when you are out.')}</div>
             </div>
-            <button type="button" onClick={() => setDiag(null)} className="hs-icon-btn !h-6 !w-6">
-              <X size={12} />
-            </button>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {diag.checks.map((c) => (
-              <div key={c.id} className="flex items-start gap-2 rounded-[9px] border px-2.5 py-2 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                {c.status === 'ok' ? (
-                  <CheckCircle2 size={13.5} className="mt-0.5 shrink-0" style={{ color: 'var(--success)' }} />
-                ) : (
-                  <AlertCircle size={13.5} className="mt-0.5 shrink-0" style={{ color: c.status === 'warn' ? 'var(--warning)' : 'var(--danger)' }} />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium" style={{ color: 'var(--text-primary)' }}>{c.label}</div>
-                  <div className="mt-0.5" style={{ color: 'var(--text-tertiary)' }}>{c.detail}</div>
-                </div>
-              </div>
-            ))}
-          </div>
+          <button type="button" onClick={() => setDialog('server')} className="hs-btn-primary flex h-8 items-center gap-1.5 px-3.5 text-[12.5px]">
+            <Server size={13} />
+            <span>{t('添加服务器', 'Add server')}</span>
+          </button>
         </div>
       )}
 
-      <div className="grid gap-3 md:grid-cols-2">
-        {/* A. Let another device connect to this one */}
-        <div className="hs-card flex flex-col gap-3 p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-[8px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-              <QrCode size={14} />
-            </span>
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('让其他设备连接这台电脑', 'Let another device connect here')}</div>
-              <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>{status?.hostName || t('本机', 'This computer')}</div>
+      {mesh.pairing && (
+        <div className="hs-card flex flex-wrap items-center justify-between gap-4 p-4">
+          <div className="space-y-1">
+            <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {mesh.pairing.state === 'confirming'
+                ? t(`正在等待「${mesh.pairing.hostName}」核对 6 位确认码`, `Waiting for "${mesh.pairing.hostName}" to approve 6-digit code`)
+                : mesh.pairing.state === 'closing'
+                  ? t(`配对「${mesh.pairing.hostName}」未完成`, `Pairing with "${mesh.pairing.hostName}" failed`)
+                  : t(`正在连接「${mesh.pairing.hostName}」…`, `Connecting to "${mesh.pairing.hostName}"…`)}
             </div>
-          </div>
-          {pairing ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <img src={pairing.qr} alt={t('配对二维码', 'Pairing QR code')} className="h-[112px] w-[112px] rounded-[10px] border bg-white p-1.5" style={{ borderColor: 'var(--border-subtle)' }} />
-              <div className="min-w-[160px] flex-1 space-y-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                <div>{t('在对方设备点「连接到另一台设备」，粘贴链接；手机扫码即可。', 'On the other device choose "Connect to another device" and paste the link; phones scan the code.')}</div>
-                {pairing.shortCode && (
-                  <div className="font-mono-code inline-block rounded-[7px] px-2.5 py-0.5 text-[17px] font-semibold tracking-[0.14em]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                    {pairing.shortCode}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void copyText(pairing.link, t('已复制配对链接', 'Pairing link copied'), t('粘贴到另一台设备的「连接到另一台设备」', 'Paste it under "Connect to another device"'))}
-                    className="hs-btn-primary flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]"
-                  >
-                    <Copy size={11} />
-                    <span>{t('复制配对链接', 'Copy link')}</span>
-                  </button>
-                  <button type="button" onClick={() => void cancelPairing()} className="hs-btn-ghost flex h-7.5 items-center gap-1 px-2 text-[11.5px]">
-                    <X size={11} />
-                    <span>{t('取消', 'Cancel')}</span>
-                  </button>
-                </div>
-                <div className="text-[11px]" style={{ color: remaining < 30 ? 'var(--danger)' : 'var(--text-tertiary)' }}>
-                  {remaining > 0
-                    ? t(`${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} 后失效 · 对方连接后需在此核对确认码`, `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} · confirm the code here when they connect`)
-                    : t('已失效，请重新生成', 'Expired, generate a new one')}
-                </div>
+            {mesh.pairing.code && (
+              <div className="font-mono-code text-[28px] font-semibold tracking-[0.14em]" style={{ color: 'var(--text-primary)' }}>
+                {mesh.pairing.code.slice(0, 3)} {mesh.pairing.code.slice(3)}
               </div>
-            </div>
-          ) : (
-            <>
-              <p className="text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                {t('生成一次性配对链接（含二维码），发给另一台设备即可。', 'Generate a one-time pairing link (with QR code) and open it on the other device.')}
-              </p>
-              <button
-                type="button"
-                disabled={busy || generatingPairing}
-                onClick={() => void (status?.enabled ? startPairing() : oneClickEnableAndPair())}
-                className="hs-btn-primary flex h-9 items-center justify-center gap-1.5 px-3 text-[12.5px]"
-              >
-                {generatingPairing ? <Loader2 size={13} className="animate-spin" /> : <QrCode size={13} />}
-                <span>{t('生成配对链接', 'Generate pairing link')}</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* B. Connect this computer to another device */}
-        <div className="hs-card flex flex-col gap-3 p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-[8px]" style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}>
-              <Link2 size={14} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('连接到另一台设备', 'Connect to another device')}</div>
-              <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('粘贴对方的配对链接或短码，或直接选附近的设备', "Paste the other device's link or code, or pick a nearby device")}</div>
-            </div>
-            <button type="button" disabled={scanningMesh} onClick={() => void scanMeshDiscovery()} title={t('重新扫描附近设备', 'Rescan nearby devices')} className="hs-btn-ghost flex h-7 w-7 items-center justify-center">
-              <RefreshCw size={12} className={scanningMesh ? 'animate-spin' : ''} />
-            </button>
+            )}
+            {mesh.pairing.error ? (
+              <div className="text-[11.5px]" style={{ color: 'var(--danger)' }}>
+                {mesh.pairing.error}
+              </div>
+            ) : (
+              <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                {mesh.pairing.code
+                  ? t('在目标桌面端点击「允许」，或在 Linux 终端执行配对放行命令。', 'Click Allow on the remote desktop or approve the 6-digit code on Linux.')
+                  : mesh.pairing.routeLabel || t('正在尝试局域网与中继连接…', 'Trying LAN and relay routes…')}
+              </div>
+            )}
           </div>
-          <form
-            className="flex items-center gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void quickConnect()
-            }}
-          >
-            <input
-              value={quickInput}
-              onChange={(e) => setQuickInput(e.target.value)}
-              placeholder={t('粘贴配对链接 或 输入 8 位短码', 'Paste pairing link or 8-char code')}
-              className="hs-input h-9 min-w-0 flex-1 px-3 text-[12.5px]"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <button type="submit" disabled={!quickInput.trim() || quickConnecting} className="hs-btn-primary flex h-9 shrink-0 items-center gap-1.5 px-3 text-[12.5px]">
-              {quickConnecting ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
-              <span>{t('连接', 'Connect')}</span>
-            </button>
-          </form>
-          {mesh.pairing && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-[12px]" style={{ background: 'var(--bg-card-soft)', color: 'var(--text-secondary)' }}>
-              <span className="flex items-center gap-1.5">
-                <Loader2 size={12} className="animate-spin" />
-                {t(`正在连接「${mesh.pairing.hostName || mesh.pairing.hostId}」`, `Connecting to "${mesh.pairing.hostName || mesh.pairing.hostId}"`)}
-                {mesh.pairing.code && <b className="font-mono-code tracking-[0.12em]" style={{ color: 'var(--text-primary)' }}>{mesh.pairing.code}</b>}
-                {mesh.pairing.code && <span>{t('· 请在对方确认相同的码', '· confirm the same code there')}</span>}
-              </span>
-              <button type="button" onClick={() => void cancelOutgoingPairing()} className="hs-btn-ghost h-6.5 px-2 text-[11px]">{t('取消', 'Cancel')}</button>
-            </div>
-          )}
-          {(() => {
-            const nearby = [
-              ...(discovery?.sameCardPeers ?? []).map((p) => ({ hostId: p.hostId, name: p.name, platform: p.platform, headless: p.headless, online: p.online, paired: p.paired, pending: p.outgoingStatus === 'pending' ? p.outgoingInviteId ?? null : null, invitable: true })),
-              ...(discovery?.lanOnlyPeers ?? []).map((p) => ({ hostId: p.hostId, name: p.name, platform: p.platform, headless: false, online: true, paired: p.paired, pending: null as string | null, invitable: false })),
-            ]
-            if (nearby.length === 0) {
-              return (
-                <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                  {scanningMesh ? t('正在查找附近的设备…', 'Looking for nearby devices…') : t('附近暂未发现其他设备。对方打开 hsocial 后会自动出现在这里。', 'No nearby devices yet. They appear here once hsocial is open on them.')}
-                </div>
-              )
-            }
+          <button type="button" onClick={() => void cancelOutgoingPairing()} className="hs-btn-surface flex h-8 items-center gap-1 px-3 text-[12px]">
+            <X size={12} />
+            <span>{t('取消', 'Dismiss')}</span>
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-2.5">
+        <h2 className="text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('我的设备', 'My devices')}</h2>
+          {mesh.peers.map((peer) => {
+            const isLinux = peer.platform === 'linux' || peer.headless
+            const isRevoked = Boolean(peer.revoked)
+            const isInspecting = inspectHostId === peer.hostId && !isRevoked
+            const panel = remotePanels[peer.hostId] || createEmptyPanelState()
+            const promptDraft = remotePromptDrafts[peer.hostId] || ''
+            const promptBusy = Boolean(remotePromptBusyByHost[peer.hostId])
+            const selectedRemoteAgent = remoteAgentByHost[peer.hostId] || peer.agents[0]?.id || ''
+            const canAct = peer.online && !isRevoked && !panel.loading
+            const hasInboundRec = Boolean(
+              peer.deviceId && status?.devices?.some((d) => d.role === 'peer' && d.deviceId === peer.deviceId),
+            )
+            const isBidirectional = Boolean(status?.enabled && hasInboundRec)
+            const activeDrawerForPeer = openRemoteSession?.hostId === peer.hostId ? openRemoteSession : null
+            const activeDrawerKey = activeDrawerForPeer ? `${activeDrawerForPeer.hostId}:${activeDrawerForPeer.sessionId}` : ''
+            const activeFollowUpDraft = activeDrawerKey ? remoteFollowUpDrafts[activeDrawerKey] || '' : ''
+            const activeFollowUpBusy = activeDrawerKey ? Boolean(remoteFollowUpBusy[activeDrawerKey]) : false
             return (
-              <div className="divide-y rounded-[9px] border" style={{ borderColor: 'var(--border-subtle)' }}>
-                {nearby.map((d) => (
-                  <div key={d.hostId} className="flex items-center justify-between gap-2 px-2.5 py-2 text-[12.5px]">
-                    <span className="flex min-w-0 items-center gap-2">
-                      {d.platform === 'linux' || d.headless ? <Server size={13} /> : <Monitor size={13} />}
-                      <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>{d.name}</span>
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: d.online ? 'var(--success)' : 'var(--text-disabled)' }} />
-                    </span>
-                    {d.paired ? (
-                      <span className="flex items-center gap-1 text-[11.5px]" style={{ color: 'var(--success)' }}><CheckCircle2 size={12} />{t('已连接', 'Linked')}</span>
-                    ) : d.pending ? (
-                      <button type="button" onClick={() => void cancelMeshInvite(d.pending!, d.hostId)} className="hs-btn-ghost h-7 px-2 text-[11.5px]">{t('等待对方确认 · 取消', 'Waiting · Cancel')}</button>
-                    ) : d.invitable ? (
-                      <button type="button" disabled={invitingHostId === d.hostId || !d.online} onClick={() => void sendMeshInvite(d.hostId, d.name)} className="hs-btn-surface flex h-7 items-center gap-1 px-2.5 text-[11.5px]">
-                        {invitingHostId === d.hostId ? <Loader2 size={11} className="animate-spin" /> : <Link2 size={11} />}
-                        {t('连接', 'Connect')}
+              <div key={peer.hostId} className="hs-card overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div
+                      className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
+                      style={{ background: 'var(--bg-subtle)' }}
+                    >
+                      {isLinux ? <Server size={18} style={{ color: 'var(--text-primary)' }} /> : <Monitor size={18} style={{ color: 'var(--text-primary)' }} />}
+                      <span
+                        className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
+                        style={{
+                          borderColor: 'var(--bg-card)',
+                          background: isRevoked ? 'var(--danger)' : peer.online ? 'var(--success)' : 'var(--text-disabled)',
+                        }}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        <span className="truncate">{peer.name}</span>
+                        <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
+                          {peer.system?.osLabel || platformLabel(peer.platform, peer.headless, isEn)}
+                        </span>
+                        {advanced && hasInboundRec && !isRevoked && (
+                          <span
+                            className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              background: isBidirectional ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                              color: isBidirectional ? 'var(--accent)' : 'var(--text-tertiary)',
+                            }}
+                            title={
+                              isBidirectional
+                                ? t('两端已互相授权，可双向查看和调度', 'Authorized in both directions')
+                                : t('已保存互相授权，但本机连入共享当前已关闭', 'Mutual authorization saved, but inbound sharing is currently disabled')
+                            }
+                          >
+                            <ArrowLeftRight size={9.5} />
+                            <span>{isBidirectional ? t('双向', '2-Way') : t('单向（连入已关）', '1-Way (Off)')}</span>
+                          </span>
+                        )}
+                        <span
+                            className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            style={{
+                              background: isRevoked ? 'var(--danger-tint)' : peer.online ? 'var(--success-tint)' : 'var(--bg-subtle)',
+                              color: isRevoked ? 'var(--danger)' : peer.online ? 'var(--success)' : 'var(--text-tertiary)',
+                            }}
+                          >
+                            {isRevoked ? t('已被对方移除', 'Removed by the other side') : routeText(peer, relays, t)}
+                          </span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                        {advanced && <span>{t('授权', 'Grant')}: {grantLabel(peer.grant, isEn)} ·</span>}
+                        {peer.system?.cpuCores != null && peer.system?.totalMemMB != null && (
+                          <span>{peer.system.cpuCores}C / {formatMemoryGB(peer.system.totalMemMB)} ·</span>
+                        )}
+                        {peer.accounts != null && (
+                          <span>{t(`账号 ${peer.accounts.healthy}/${peer.accounts.total}`, `Accounts ${peer.accounts.healthy}/${peer.accounts.total}`)} ·</span>
+                        )}
+                        <span>{t('最近在线', 'Last seen')} {formatTime(peer.lastConnectedAt, neverText)}</span>
+                            {!peer.online && !isRevoked && peer.error && <span>· {peer.error}</span>}
+                      </div>
+                      {peer.agents.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {peer.agents.slice(0, 6).map((ag) => (
+                            <span
+                              key={ag.id}
+                              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]"
+                              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-secondary)' }}
+                            >
+                              <AgentMark agentId={ag.id} size={11} />
+                              <span>{ag.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {advanced && onStartRemoteHealthCheck && peer.online && !isRevoked && (
+                      <button
+                        type="button"
+                        onClick={() => onStartRemoteHealthCheck(peer.hostId)}
+                        className="hs-btn-surface flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]"
+                      >
+                        <Sparkles size={11.5} />
+                        <span>{t('只读巡检', 'Inspect')}</span>
                       </button>
-                    ) : (
-                      <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{t('请粘贴对方的配对链接', 'Paste its pairing link')}</span>
+                    )}
+                    {onOpenDesktop && peer.platform === 'darwin' && (
+                      <button
+                        type="button"
+                        disabled={!peer.online || isRevoked}
+                        onClick={() => onOpenDesktop(peer.hostId, peer.name)}
+                        className="hs-btn-primary flex h-7.5 items-center gap-1 px-2.5 text-[11.5px] disabled:opacity-45"
+                      >
+                        <Monitor size={11.5} />
+                        <span>{t('远程桌面', 'Desktop')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!peer.online || isRevoked}
+                      onClick={() => setInspectHostId(isInspecting ? null : peer.hostId)}
+                      className={`${isInspecting ? 'hs-btn-primary' : 'hs-btn-surface'} flex h-7.5 items-center gap-1 px-2.5 text-[11.5px] disabled:opacity-45`}
+                    >
+                      <Terminal size={11.5} />
+                      <span>{isInspecting ? t('收起', 'Close') : t('会话与任务', 'Sessions')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRevoked}
+                      onClick={() => void reconnectRemotePeer(peer)}
+                      className="hs-icon-btn disabled:opacity-35"
+                      title={isRevoked ? t('节点已被撤销，请先移除并重新配对', 'Node revoked; remove and re-pair') : t('立即重连', 'Reconnect')}
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeRemotePeer(peer)}
+                      className="hs-icon-btn"
+                      title={t('移除此节点', 'Remove node')}
+                    >
+                      <Trash2 size={13.5} />
+                    </button>
+                  </div>
+                </div>
+
+                {isInspecting && (
+                  <div className="space-y-3 border-t px-4 py-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="hs-seg inline-flex">
+                        {(['sessions', 'overview'] as const).map((tab) => (
+                          <button
+                            key={tab}
+                            type="button"
+                            onClick={() => setInspectTab(tab)}
+                            className={`hs-seg-btn !px-2.5 !py-1 !text-[11.5px] ${inspectTab === tab ? 'hs-seg-btn-active' : ''}`}
+                          >
+                            {tab === 'sessions'
+                              ? t(`会话与审批 (${panel.sessions.data.length})`, `Sessions (${panel.sessions.data.length})`)
+                              : t('节点概览', 'Overview')}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={panel.loading}
+                        onClick={() => void loadRemoteNodeData(peer.hostId)}
+                        className="hs-btn-surface flex h-7 items-center gap-1 px-2.5 text-[11px]"
+                      >
+                        <RefreshCw size={11} className={panel.loading ? 'animate-spin' : ''} />
+                        <span>{t('刷新远端', 'Refresh')}</span>
+                      </button>
+                    </div>
+
+                    {inspectTab === 'sessions' && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap gap-2">
+                          {peer.agents.length > 0 && (
+                            <select
+                              value={selectedRemoteAgent}
+                              onChange={(e) => setRemoteAgentByHost((prev) => ({ ...prev, [peer.hostId]: e.target.value }))}
+                              className="hs-input h-8.5 max-w-[165px] shrink-0 px-2 text-[11.5px]"
+                              aria-label={t('选择远端智能体', 'Select remote agent')}
+                            >
+                              {peer.agents.map((ag) => (
+                                <option key={ag.id} value={ag.id}>
+                                  {ag.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            value={promptDraft}
+                            onChange={(e) => {
+                              promptDraftRevRef.current.set(peer.hostId, (promptDraftRevRef.current.get(peer.hostId) || 0) + 1)
+                              setRemotePromptDrafts((prev) => ({ ...prev, [peer.hostId]: e.target.value }))
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && canAct && !promptBusy && promptDraft.trim()) {
+                                void dispatchRemotePrompt(peer.hostId, selectedRemoteAgent)
+                              }
+                            }}
+                            placeholder={t(`向「${peer.name}」派发一条新指令…`, `Send a new task to "${peer.name}"…`)}
+                            className="hs-input h-8.5 min-w-[180px] flex-1 px-2.5 text-[12px]"
+                          />
+                          <button
+                            type="button"
+                            disabled={!canAct || promptBusy || !promptDraft.trim()}
+                            onClick={() => void dispatchRemotePrompt(peer.hostId, selectedRemoteAgent)}
+                            className="hs-btn-primary flex h-8.5 shrink-0 items-center gap-1 px-3 text-[11.5px] disabled:opacity-45"
+                          >
+                            {promptBusy ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                            <span>{t('远端执行', 'Run')}</span>
+                          </button>
+                        </div>
+
+                        {/* Inline Live Remote Session Conversation Drawer */}
+                        {activeDrawerForPeer && (
+                          <div
+                            className="space-y-2.5 rounded-[11px] border p-3"
+                            style={{ borderColor: 'var(--border-default)', background: 'var(--bg-surface)' }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <div className="flex min-w-0 items-center gap-2">
+                                <MessageSquare size={13.5} style={{ color: 'var(--accent)' }} />
+                                <span className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  {activeDrawerForPeer.detail?.title || activeDrawerForPeer.sessionId}
+                                </span>
+                                {activeDrawerForPeer.detail?.agentId && (
+                                  <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
+                                    {activeDrawerForPeer.detail.agentId}
+                                  </span>
+                                )}
+                                {activeDrawerForPeer.running && (
+                                  <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                    <Loader2 size={10} className="animate-spin" />
+                                    <span>{t('实时流式输出中', 'Streaming live')}</span>
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {activeDrawerForPeer.running && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void cancelRemoteSessionRun(peer.hostId, activeDrawerForPeer.sessionId)}
+                                    className="hs-btn-surface flex h-6.5 items-center gap-1 px-2 text-[11px]"
+                                    style={{ color: 'var(--danger)' }}
+                                  >
+                                    <Square size={10} />
+                                    <span>{t('停止', 'Stop')}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void openRemoteSessionDetail(peer.hostId, activeDrawerForPeer.sessionId)}
+                                  className="hs-icon-btn !h-6.5 !w-6.5"
+                                  title={t('刷新会话内容', 'Refresh conversation')}
+                                >
+                                  <RefreshCw size={11.5} className={activeDrawerForPeer.loading ? 'animate-spin' : ''} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={closeRemoteSessionDetail}
+                                  className="hs-icon-btn !h-6.5 !w-6.5"
+                                  title={t('关闭详情', 'Close drawer')}
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            </div>
+
+                            {activeDrawerForPeer.loading && !activeDrawerForPeer.detail ? (
+                              <div className="flex items-center gap-2 py-4 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                                <Loader2 size={13} className="animate-spin" />
+                                <span>{t('正在加载远端会话详情…', 'Loading remote conversation…')}</span>
+                              </div>
+                            ) : activeDrawerForPeer.error && !activeDrawerForPeer.detail ? (
+                              <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
+                                {activeDrawerForPeer.error}
+                              </div>
+                            ) : (
+                              <>
+                                <div className="max-h-[340px] space-y-2 overflow-y-auto pr-1 text-[12px]">
+                                  {(activeDrawerForPeer.detail?.entries || []).length === 0 ? (
+                                    <div className="py-3 text-center text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                                      {t('会话已建立，等待远端智能体响应…', 'Session created, waiting for remote agent output…')}
+                                    </div>
+                                  ) : (
+                                    (activeDrawerForPeer.detail?.entries || []).map((entry) => {
+                                      if (entry.kind === 'user') {
+                                        return (
+                                          <div key={entry.id} className="flex justify-end">
+                                            <div
+                                              className="max-w-[85%] rounded-[10px] px-3 py-2 text-[12px] whitespace-pre-wrap"
+                                              style={{ background: 'var(--bg-selected)', color: 'var(--text-primary)' }}
+                                            >
+                                              {entry.text}
+                                            </div>
+                                          </div>
+                                        )
+                                      }
+                                      if (entry.kind === 'thought') {
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="rounded-[8px] border px-2.5 py-1.5 text-[11px] whitespace-pre-wrap"
+                                            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-tertiary)' }}
+                                          >
+                                            {entry.text}
+                                          </div>
+                                        )
+                                      }
+                                      if (entry.kind === 'assistant') {
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="rounded-[10px] border px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap"
+                                            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)', color: 'var(--text-primary)' }}
+                                          >
+                                            {entry.text}
+                                          </div>
+                                        )
+                                      }
+                                      if (entry.kind === 'tool') {
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1 text-[11px]"
+                                            style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                                          >
+                                            <span className="truncate font-medium">{entry.title || '工具调用'}</span>
+                                            <span className="shrink-0 text-[10px]" style={{ color: entry.status === 'error' ? 'var(--danger)' : 'var(--text-tertiary)' }}>
+                                              {entry.status}
+                                            </span>
+                                          </div>
+                                        )
+                                      }
+                                      if (entry.kind === 'permission') {
+                                        const busyKey = `perm:${peer.hostId}:${activeDrawerForPeer.sessionId}:${entry.id}`
+                                        const permDisabled = !canAct || Boolean(remoteActionBusy[busyKey])
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
+                                            style={{ borderColor: 'var(--border-default)', background: 'var(--bg-card-soft)' }}
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <div className="font-medium" style={{ color: 'var(--text-primary)' }}>{t('请求执行写入操作', 'Permission Request')}</div>
+                                              {entry.command && (
+                                                <div className="font-mono-code mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                                                  {entry.command}
+                                                </div>
+                                              )}
+                                            </div>
+                                            {entry.status === 'pending' ? (
+                                              <div className="flex shrink-0 items-center gap-1">
+                                                <button
+                                                  type="button"
+                                                  disabled={permDisabled}
+                                                  onClick={() => void answerRemotePermission(peer.hostId, activeDrawerForPeer.sessionId, entry.id, 'allow_once')}
+                                                  className="hs-btn-primary h-6.5 px-2.5 text-[11px]"
+                                                >
+                                                  {t('允许', 'Allow')}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  disabled={permDisabled}
+                                                  onClick={() => void answerRemotePermission(peer.hostId, activeDrawerForPeer.sessionId, entry.id, 'reject')}
+                                                  className="hs-btn-surface h-6.5 px-2.5 text-[11px]"
+                                                >
+                                                  {t('拒绝', 'Reject')}
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <span className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                                                {entry.status === 'approved' ? t('已允许', 'Approved') : t('已拒绝', 'Rejected')}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )
+                                      }
+                                      if (entry.kind === 'error') {
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="rounded-[8px] border px-2.5 py-1.5 text-[11.5px]"
+                                            style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
+                                          >
+                                            {entry.text}
+                                          </div>
+                                        )
+                                      }
+                                      return null
+                                    })
+                                  )}
+                                </div>
+
+                                <div className="flex gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                                  <input
+                                    value={activeFollowUpDraft}
+                                    onChange={(e) => {
+                                      if (!activeDrawerKey) return
+                                      const val = e.target.value
+                                      followUpDraftRevRef.current.set(
+                                        activeDrawerKey,
+                                        (followUpDraftRevRef.current.get(activeDrawerKey) || 0) + 1,
+                                      )
+                                      setRemoteFollowUpDrafts((prev) => ({ ...prev, [activeDrawerKey]: val }))
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !activeFollowUpBusy && activeFollowUpDraft.trim()) {
+                                        void sendRemoteFollowUp()
+                                      }
+                                    }}
+                                    placeholder={t('在此会话继续追问远端智能体…', 'Send a follow-up message to this remote session…')}
+                                    className="hs-input h-8 min-w-0 flex-1 px-2.5 text-[12px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={!peer.online || activeFollowUpBusy || !activeFollowUpDraft.trim()}
+                                    onClick={() => void sendRemoteFollowUp()}
+                                    className="hs-btn-primary flex h-8 shrink-0 items-center gap-1 px-3 text-[11.5px] disabled:opacity-45"
+                                  >
+                                    {activeFollowUpBusy ? <Loader2 size={11.5} className="animate-spin" /> : <Send size={11.5} />}
+                                    <span>{t('发送', 'Send')}</span>
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {panel.sessions.error && (
+                          <div
+                            className="flex items-center gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
+                            style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
+                          >
+                            <AlertCircle size={13} className="shrink-0" />
+                            <span className="min-w-0 flex-1">
+                              {panel.sessions.status === 'forbidden'
+                                ? t(`权限不足：${panel.sessions.error}`, `Forbidden: ${panel.sessions.error}`)
+                                : panel.sessions.status === 'offline'
+                                  ? t(`连接中断：${panel.sessions.error}`, `Disconnected: ${panel.sessions.error}`)
+                                  : panel.sessions.error}
+                              {panel.sessions.updatedAt
+                                ? ` · ${t('保留上次成功数据', 'Showing last synced')} (${formatTime(panel.sessions.updatedAt, '—')})`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+
+                        {panel.sessions.status === 'loading' && panel.sessions.data.length === 0 ? (
+                          <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                            <Loader2 size={12} className="animate-spin" />
+                            <span>{t('正在加载远端会话…', 'Loading remote sessions…')}</span>
+                          </div>
+                        ) : panel.sessions.data.length === 0 ? (
+                          !panel.sessions.error && (
+                            <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                              {t('远端节点暂无会话记录。', 'No sessions on this remote node yet.')}
+                            </div>
+                          )
+                        ) : (
+                          <div className="space-y-1.5">
+                            {panel.sessions.data.slice(0, 12).map((s) => {
+                              const isSelectedSess = activeDrawerForPeer?.sessionId === s.id
+                              return (
+                                <div
+                                  key={s.id}
+                                  onClick={() => {
+                                    if (onOpenRemoteSession) onOpenRemoteSession(peer.hostId, s.id)
+                                    else void openRemoteSessionDetail(peer.hostId, s.id)
+                                  }}
+                                  role="button"
+                                  tabIndex={0}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault()
+                                      if (onOpenRemoteSession) onOpenRemoteSession(peer.hostId, s.id)
+                                      else void openRemoteSessionDetail(peer.hostId, s.id)
+                                    }
+                                  }}
+                                  className="cursor-pointer rounded-[9px] border px-3 py-2 transition hover:border-[var(--border-strong)]"
+                                  style={{
+                                    borderColor: isSelectedSess ? 'var(--accent)' : 'var(--border-subtle)',
+                                    background: isSelectedSess ? 'var(--bg-selected)' : 'var(--bg-surface)',
+                                  }}
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                                    <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                      {s.title || s.id}
+                                    </span>
+                                    <span className="flex shrink-0 items-center gap-1.5 text-[10.5px]" style={{ color: s.running ? 'var(--attention)' : 'var(--text-tertiary)' }}>
+                                      <span>{s.agentId} · {s.running ? t('运行中', 'Running') : s.tone}</span>
+                                      <ChevronRight size={12} />
+                                    </span>
+                                  </div>
+                                  {s.line && (
+                                    <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                                      {s.line}
+                                    </div>
+                                  )}
+                                  {s.pending && s.pending.length > 0 && (
+                                    <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                      {s.pending.map((perm) => {
+                                        const busyKey = `perm:${peer.hostId}:${s.id}:${perm.id}`
+                                        const permDisabled = !canAct || Boolean(remoteActionBusy[busyKey])
+                                        return (
+                                          <div
+                                            key={perm.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border px-2.5 py-1.5 text-[11px]"
+                                            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}
+                                          >
+                                            <span className="font-mono-code min-w-0 flex-1 truncate" style={{ color: 'var(--text-primary)' }}>
+                                              {perm.command}
+                                            </span>
+                                            <div className="flex shrink-0 items-center gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={permDisabled}
+                                                onClick={() => void answerRemotePermission(peer.hostId, s.id, perm.id, 'allow_once')}
+                                                className="hs-btn-primary flex h-6 items-center gap-1 px-2 text-[10.5px] disabled:opacity-45"
+                                              >
+                                                <Check size={10.5} />
+                                                <span>{t('允许', 'Allow')}</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={permDisabled}
+                                                onClick={() => void answerRemotePermission(peer.hostId, s.id, perm.id, 'reject')}
+                                                className="hs-btn-surface flex h-6 items-center px-2 text-[10.5px] disabled:opacity-45"
+                                              >
+                                                {t('拒绝', 'Reject')}
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {inspectTab === 'overview' && (
+                      <div className="space-y-3">
+                        {panel.overview.error && (
+                          <div
+                            className="flex items-center gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
+                            style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
+                          >
+                            <AlertCircle size={13} className="shrink-0" />
+                            <span className="min-w-0 flex-1">{panel.overview.error}</span>
+                          </div>
+                        )}
+
+                        {/* Summary KPI Row */}
+                        <div className={`grid grid-cols-2 gap-2 text-[11.5px] ${peer.accounts && peer.accounts.total > 0 ? 'sm:grid-cols-3' : ''}`}>
+                          <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                            <div style={{ color: 'var(--text-tertiary)' }}>{t('远端会话', 'Sessions')}</div>
+                            <div className="mt-0.5 text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              {panel.sessions.data.length}
+                            </div>
+                          </div>
+                          {peer.accounts && peer.accounts.total > 0 && (
+                            <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                              <div style={{ color: 'var(--text-tertiary)' }}>{t('已绑平台账号', 'Accounts')}</div>
+                              <div className="mt-0.5 text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                {`${peer.accounts.healthy}/${peer.accounts.total}`}
+                              </div>
+                            </div>
+                          )}
+                          <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                            <div style={{ color: 'var(--text-tertiary)' }}>{t('当前连接通道', 'Route')}</div>
+                            <div className="font-mono-code mt-0.5 truncate text-[11.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {peer.routeLabel || '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Hardware & System Telemetry Card */}
+                        <div className={`grid grid-cols-1 gap-2.5 ${(peer.accounts && peer.accounts.total > 0) || (peer.dashboard && peer.dashboard.recentDatasets.length > 0) ? 'md:grid-cols-2' : ''}`}>
+                          <div className="space-y-2 rounded-[9px] border p-3 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                            <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              <Cpu size={13} style={{ color: 'var(--accent)' }} />
+                              <span>{t('主机系统与硬件信息', 'Host System & Hardware')}</span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                              <div>
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('操作系统', 'OS')}</div>
+                                <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {peer.system?.osLabel || platformLabel(peer.platform, peer.headless, isEn)} {peer.arch ? `(${peer.arch})` : ''}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('客户端版本', 'Version')}</div>
+                                <div className="font-mono-code font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {peer.version ? `v${peer.version}` : '—'}
+                                </div>
+                              </div>
+                              <div className="col-span-2">
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('处理器', 'Processor')}</div>
+                                <div className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {peer.system?.cpuModel || '—'}{peer.system?.cpuCores ? ` · ${peer.system.cpuCores} ${t('核', 'cores')}` : ''}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('内存使用', 'Memory')}</div>
+                                <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {peer.system?.totalMemMB
+                                    ? `${formatMemoryGB(Math.max(0, peer.system.totalMemMB - (peer.system.freeMemMB ?? 0)))} / ${formatMemoryGB(peer.system.totalMemMB)}`
+                                    : '—'}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('运行时长', 'Uptime')}</div>
+                                <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {t('系统', 'OS')} {formatDurationShort(peer.system?.osUptimeSec, isEn)} · {t('服务', 'App')} {formatDurationShort(peer.system?.appUptimeSec, isEn)}
+                                </div>
+                              </div>
+                              <div className="col-span-2">
+                                <div style={{ color: 'var(--text-tertiary)' }}>{t('局域网地址 / 节点标识', 'LAN Addresses & Host ID')}</div>
+                                <div className="font-mono-code truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                                  {peer.addresses.length > 0 ? peer.addresses.join(', ') : '—'} · {peer.hostId.slice(0, 12)}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Accounts & Datasets Breakdown Card (only when remote host has bound plugin accounts or datasets) */}
+                          {((peer.accounts && peer.accounts.total > 0) || (peer.dashboard && peer.dashboard.recentDatasets.length > 0)) && (
+                          <div className="space-y-2.5 rounded-[9px] border p-3 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                            {peer.accounts && peer.accounts.platforms.length > 0 && (
+                              <>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    <Users size={13} style={{ color: 'var(--accent)' }} />
+                                    <span>{t('远端插件账号状态', 'Remote Plugin Accounts')}</span>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {peer.accounts.platforms.map((pf) => (
+                                    <span
+                                      key={pf.id}
+                                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]"
+                                      style={{
+                                        borderColor: 'var(--border-subtle)',
+                                        background: pf.healthy === pf.count ? 'var(--success-tint)' : 'var(--bg-card-soft)',
+                                        color: pf.healthy === pf.count ? 'var(--success)' : 'var(--text-secondary)',
+                                      }}
+                                    >
+                                      <span>{getPlatformVisual(pf.id).short}</span>
+                                      <span className="font-mono-code">{pf.healthy}/{pf.count}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </>
+                            )}
+
+                            {peer.dashboard && peer.dashboard.recentDatasets.length > 0 && (
+                              <div className="space-y-1 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                                <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  <Database size={11.5} />
+                                  <span>{t('近期采集数据集', 'Recent Datasets')}</span>
+                                </div>
+                                <div className="space-y-1">
+                                  {peer.dashboard.recentDatasets.slice(0, 4).map((ds) => (
+                                    <div key={ds.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                                        [{getPlatformVisual(ds.platformId).short}] {ds.title}
+                                      </span>
+                                      <span className="shrink-0 font-mono-code text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                                        {ds.count} {t('条', 'items')}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          )}
+                        </div>
+
+                        {panel.overview.updatedAt && (
+                          <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                            <HardDrive size={11} />
+                            <span>
+                              {t('数据更新时间：', 'Last updated: ')}
+                              {formatTime(panel.overview.updatedAt, '—')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                ))}
+                )}
               </div>
             )
-          })()}
-        </div>
+          })}
+          {listedDevices.length > 0 && <div className="hs-card divide-y overflow-hidden">{listedDevices.map((d) => renderInboundDevice(d, false))}</div>}
+          {status && mesh.peers.length + listedDevices.length === 0 && (
+            <div className="hs-card flex flex-col items-center px-4 py-8 text-center">
+              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('还没有设备', 'No devices yet')}</div>
+              <p className="mt-1 text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('手机扫一扫，或把另一台电脑、服务器连过来。', 'Scan with your phone, or link another computer or a server.')}</p>
+              <button type="button" onClick={openAddDevice} className="hs-btn-primary mt-3.5 flex h-8 items-center gap-1.5 px-3.5 text-[12.5px]">
+                <Plus size={13} />
+                <span>{t('添加设备', 'Add device')}</span>
+              </button>
+            </div>
+          )}
       </div>
 
-      {/* 1. This-computer link settings (LAN / relay); the pairing link itself lives in card A above */}
-      {advanced && <div className="hs-card overflow-hidden">
+      {advanced && (
+      <div className="space-y-4 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+      {/* This computer: name, on/off, diagnostics */}
+      <div className="hs-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-4 p-4">
           <div className="flex min-w-0 items-center gap-3">
             <div
@@ -1813,7 +2342,7 @@ export function MobileView({
                 className="absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2"
                 style={{
                   borderColor: 'var(--bg-card)',
-                  background: conn.isOnline ? 'var(--success)' : 'var(--text-disabled)',
+                  background: status?.enabled ? 'var(--success)' : 'var(--text-disabled)',
                 }}
               />
             </div>
@@ -1867,16 +2396,6 @@ export function MobileView({
                     </button>
                   </div>
                 )}
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{
-                    background: conn.isOnline ? 'var(--success-tint)' : 'var(--bg-subtle)',
-                    color: conn.color,
-                  }}
-                >
-                  {conn.isOnline ? <Wifi size={10.5} /> : <WifiOff size={10.5} />}
-                  <span>{conn.text}</span>
-                </span>
                 {status?.hostId && (
                   <span
                     className="font-mono-code rounded px-1.5 py-0.5 text-[10.5px]"
@@ -1904,170 +2423,24 @@ export function MobileView({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {!status?.enabled ? (
-              <button
-                type="button"
-                disabled={busy || generatingPairing || !status}
-                onClick={() => void oneClickEnableAndPair()}
-                className="hs-btn-primary flex h-8.5 items-center gap-1.5 px-3.5 text-[12.5px]"
-              >
-                {busy || generatingPairing ? <Loader2 size={13} className="animate-spin" /> : <QrCode size={13} />}
-                <span>{t('一键开启并生成配对码', '1-Click Enable & Pair')}</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={generatingPairing || !canPair}
-                  onClick={() => void startPairing()}
-                  className="hs-btn-primary flex h-8.5 items-center gap-1.5 px-3.5 text-[12.5px]"
-                >
-                  {generatingPairing ? <Loader2 size={13} className="animate-spin" /> : <QrCode size={13} />}
-                  <span>{t('配对手机 / 其他电脑', 'Pair Device')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowRelayConfig((v) => !v)}
-                  className="hs-btn-surface flex h-8.5 items-center gap-1.5 px-3 text-[12px]"
-                  style={
-                    relayPanelOpen
-                      ? { background: 'var(--bg-selected)', color: 'var(--text-primary)' }
-                      : undefined
-                  }
-                >
-                  <Wrench size={12.5} />
-                  <span>{t('中继设置', 'Relay')}</span>
-                  {relayNeedsAttention && (
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--danger)' }} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void toggle(false)}
-                  className="hs-btn-surface flex h-8.5 items-center gap-1 px-3 text-[12px]"
-                >
-                  {busy && <Loader2 size={12} className="animate-spin" />}
-                  <span>{t('关闭', 'Turn Off')}</span>
-                </button>
-              </>
-            )}
+            <button type="button" disabled={diagLoading} onClick={() => void runDiagnostics()} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              <Activity size={12.5} className={diagLoading ? 'animate-pulse' : ''} />
+              <span>{diagLoading ? t('诊断中…', 'Checking…') : t('诊断', 'Diagnose')}</span>
+            </button>
+            <button type="button" onClick={() => void refresh()} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              <RefreshCw size={12.5} />
+              <span>{t('刷新', 'Refresh')}</span>
+            </button>
+            <button type="button" onClick={() => openVpsDeploy('both')} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              <Server size={12.5} />
+              <span>{t('服务器安装选项', 'Server install options')}</span>
+            </button>
+            <button type="button" disabled={busy || !status} onClick={() => void toggle(!status?.enabled)} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              {busy && <Loader2 size={12} className="animate-spin" />}
+              <span>{status?.enabled ? t('关闭互联', 'Turn off') : t('开启互联', 'Turn on')}</span>
+            </button>
           </div>
         </div>
-
-        {/* Collapsible Relay & Transport Settings (quiet by default once healthy) */}
-        {relayPanelOpen && (
-          <>
-            <div
-              className="flex flex-col gap-2.5 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}
-            >
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {t('互联模式', 'Connection Mode')}
-                </span>
-                <div className="hs-seg inline-flex">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setCustomRelayMode(false)
-                      setConnectMode('lan')
-                      setRelayDraft('')
-                      if (!status?.enabled || activeRelayUrl) {
-                        void toggle(true, '')
-                      }
-                    }}
-                    className={`hs-seg-btn !px-2.5 !py-1 !text-[11.5px] ${selectedPreset === 'lan' ? 'hs-seg-btn-active' : ''}`}
-                  >
-                    {t('纯局域网直连', 'LAN Direct')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setCustomRelayMode(true)
-                      setConnectMode('relay')
-                    }}
-                    className={`hs-seg-btn !px-2.5 !py-1 !text-[11.5px] ${selectedPreset === 'custom' ? 'hs-seg-btn-active' : ''}`}
-                  >
-                    {t('自建私有中继', 'Custom Relay')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                {selectedPreset === 'lan' && status?.enabled && !activeRelayUrl && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
-                    style={{ background: 'var(--success-tint)', color: 'var(--success)' }}
-                  >
-                    <Check size={11} />
-                    <span>{t('已生效', 'Active')}</span>
-                  </span>
-                )}
-                <span>
-                  {t('远端节点', 'Remote')} <strong style={{ color: 'var(--text-primary)' }}>{onlinePeerCount}/{mesh.peers.length}</strong>
-                </span>
-                <span>·</span>
-                <span>
-                  {t('连入设备', 'Inbound')} <strong style={{ color: 'var(--text-primary)' }}>{onlineInboundCount}/{status?.devices.length ?? 0}</strong>
-                </span>
-              </div>
-            </div>
-
-            {selectedPreset === 'custom' && (
-              <div
-                className="flex flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="relative flex min-w-0 flex-1 items-center">
-                  <input
-                    type={draftHasSecret && !showRelaySecret ? 'password' : 'text'}
-                    autoComplete="off"
-                    value={relayDraft}
-                    onChange={(e) => setRelayDraft(e.target.value)}
-                    placeholder={t('填写自建中继地址：https://域名#key=hrk_…', 'Enter private relay URL: https://domain#key=hrk_…')}
-                    className="hs-input font-mono-code h-8.5 w-full min-w-0 pr-8 pl-2.5 text-[12px]"
-                    spellCheck={false}
-                  />
-                  {draftHasSecret && (
-                    <button
-                      type="button"
-                      onClick={() => setShowRelaySecret((v) => !v)}
-                      className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[5px] transition hover:bg-[var(--bg-hover)]"
-                      style={{ color: 'var(--text-tertiary)' }}
-                      title={showRelaySecret ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key')}
-                    >
-                      {showRelaySecret ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {relayChanged || !status?.enabled ? (
-                    <button
-                      type="button"
-                      disabled={busy || !relayDraft.trim()}
-                      onClick={() => void toggle(true, relayDraft.trim())}
-                      className="hs-btn-primary flex h-8.5 items-center gap-1 px-3 text-[12px] disabled:opacity-45"
-                    >
-                      {busy && <Loader2 size={12} className="animate-spin" />}
-                      <span>{t('保存并应用', 'Save & Apply')}</span>
-                    </button>
-                  ) : (
-                    <span
-                      className="inline-flex h-8.5 items-center gap-1 rounded-[8px] px-2.5 text-[12px] font-medium"
-                      style={{ background: 'var(--success-tint)', color: 'var(--success)' }}
-                    >
-                      <Check size={12} />
-                      <span>{t('已保存并生效', 'Saved & Active')}</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </>
-        )}
 
         {/* Live Diagnostics Strip */}
         {diag && (
@@ -2163,176 +2536,42 @@ export function MobileView({
           </div>
         )}
 
-        {/* Active Pairing QR Drawer */}
-        {pairing && (
-          <div className="flex flex-wrap items-center gap-5 border-t p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-            <img
-              src={pairing.qr}
-              alt={t('配对二维码', 'Pairing QR code')}
-              className="h-[176px] w-[176px] rounded-[12px] border bg-white p-2"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            />
-            <div className="min-w-[240px] flex-1 space-y-2 text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
-              <div className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('用 iPhone 扫码，或复制配对链接到另一台电脑 / Linux 节点', 'Scan on iPhone, or copy link to another computer / Linux node')}
-              </div>
-              <ol className="list-decimal space-y-1 pl-4 text-[12px]">
-                <li>{t('iPhone 打开配套客户端点击「扫码添加电脑」；另一台电脑在「设备管理 → 添加电脑」粘贴链接', 'Scan in iPhone companion app, or paste the pairing link on another computer')}</li>
-                <li>
-                  {pairing.shortCode
-                    ? t('扫描左侧二维码，或通过你的私有中继输入下方 8 位短码', 'Scan the QR code on the left, or enter the 8-char code below via your relay')
-                    : t('保持与本机处于同一 Wi-Fi / Tailscale，扫描左侧二维码即可秒连', 'Stay on the same Wi-Fi / Tailscale and scan the QR code to connect instantly')}
-                </li>
-                <li>{t('核对双方显示的 6 位确认码一致后点击「允许」', 'Verify the matching 6-digit code and approve')}</li>
-              </ol>
-              {pairing.shortCode && (
-                <div className="font-mono-code inline-block rounded-[8px] px-3 py-1 text-[19px] font-semibold tracking-[0.14em]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                  {pairing.shortCode}
-                </div>
-              )}
-              <div className="text-[11.5px]" style={{ color: remaining < 30 ? 'var(--danger)' : 'var(--text-tertiary)' }}>
-                {remaining > 0
-                  ? isEn
-                    ? `One-time code expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`
-                    : `一次性配对码 ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} 后失效`
-                  : t('配对码已失效，请重新生成', 'Code expired — regenerate')}
-              </div>
-              <div className="flex flex-wrap gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyText(
-                      pairing.link,
-                      t('已复制配对链接', 'Pairing link copied'),
-                      t('可粘贴到手机端或另一台电脑的「添加电脑」中', 'Paste in companion app or another computer'),
-                    )
-                  }
-                  className="hs-btn-surface flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]"
-                >
-                  <Copy size={11} />
-                  <span>{t('复制配对链接', 'Copy Link')}</span>
-                </button>
-                <button type="button" disabled={generatingPairing} onClick={() => void startPairing()} className="hs-btn-surface flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]">
-                  <RefreshCw size={11} className={generatingPairing ? 'animate-spin' : ''} />
-                  <span>{t('重新生成', 'Regenerate')}</span>
-                </button>
-                <button type="button" onClick={() => void cancelPairing()} className="hs-btn-ghost flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]">
-                  <X size={11} />
-                  <span>{t('取消', 'Cancel')}</span>
-                </button>
-              </div>
-              {status?.recentInboundEvents && status.recentInboundEvents.length > 0 && (
-                <div
-                  className="mt-2 rounded-[9px] border px-2.5 py-2"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}
-                >
-                  <div className="mb-1 text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('实时入站信号（扫码后立刻可见是否抵达本机）', 'Live inbound trace')}
-                  </div>
-                  <div className="font-mono-code max-h-20 space-y-0.5 overflow-y-auto text-[10px]">
-                    {status.recentInboundEvents.slice(0, 4).map((ev, idx) => (
-                      <div key={`${ev.at}-${idx}`} className="flex flex-wrap items-center gap-x-1.5" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{new Date(ev.at).toLocaleTimeString()}</span>
-                        <span style={{ color: 'var(--text-primary)' }}>{ev.remote}</span>
-                        <span
-                          style={{
-                            color:
-                              ev.stage === 'open' || ev.stage === 'approval'
-                                ? 'var(--success)'
-                                : ev.detail.includes('fail') || ev.detail.includes('error')
-                                  ? 'var(--danger)'
-                                  : 'var(--text-secondary)',
-                          }}
-                        >
-                          [{ev.stage}]
-                        </span>
-                        <span className="truncate">{ev.detail}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {(!status?.recentInboundEvents || status.recentInboundEvents.length === 0) && (
-                <div className="mt-1.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                  {t(
-                    '提示：若扫码后仍停在「正在连接…」，请检查 iPhone「设置 → 隐私与安全性 → 本地网络」、关闭手机代理/TUN，或确认路由器未开启 AP 隔离（也可在下方配置私有中继跨网直连）。',
-                    'Tip: If pairing stays on Connecting, check iOS Local Network permission, disable mobile VPN/TUN, or configure a private relay.',
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>}
-
-      {/* 2. Segmented Hub Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="hs-seg inline-flex flex-wrap">
-          <button
-            type="button"
-            onClick={() => setHubTab('remote')}
-            className={`hs-seg-btn flex items-center gap-1.5 !px-3 !py-1.5 !text-[12px] ${hubTab === 'remote' ? 'hs-seg-btn-active' : ''}`}
-          >
-            <Server size={12.5} />
-            <span>{t(`我连接的设备 (${mesh.peers.length})`, `Devices I use (${mesh.peers.length})`)}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setHubTab('inbound')}
-            className={`hs-seg-btn flex items-center gap-1.5 !px-3 !py-1.5 !text-[12px] ${hubTab === 'inbound' ? 'hs-seg-btn-active' : ''}`}
-          >
-            <Smartphone size={12.5} />
-            <span>{t(`连接到我的设备 (${status?.devices.length ?? 0})`, `Devices using me (${status?.devices.length ?? 0})`)}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setHubTab('relays')}
-            className={`hs-seg-btn flex items-center gap-1.5 !px-3 !py-1.5 !text-[12px] ${hubTab === 'relays' ? 'hs-seg-btn-active' : ''}`}
-          >
-            <Wifi size={12.5} />
-            <span>{t(`中继服务器 (${relayData?.relays.length ?? 0})`, `Relays (${relayData?.relays.length ?? 0})`)}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setHubTab('guide')}
-            className={`hs-seg-btn flex items-center gap-1.5 !px-3 !py-1.5 !text-[12px] ${hubTab === 'guide' ? 'hs-seg-btn-active' : ''}`}
-          >
-            <Wrench size={12.5} />
-            <span>{t('部署引导与排查', 'Setup Guide')}</span>
-          </button>
-        </div>
-
-        {hubTab === 'remote' && advanced && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showLinuxWizard
-                setShowLinuxWizard(next)
-                if (next && !linuxSpec) void generateLinuxConfig()
-              }}
-              className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]"
-            >
-              <Server size={12.5} />
-              <span>{t('Linux 一键配置向导', 'Linux Setup Wizard')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddPeer((v) => !v)}
-              className="hs-btn-primary flex h-8 items-center gap-1.5 px-3 text-[12px]"
-            >
-              <Plus size={12.5} />
-              <span>{t('添加电脑 / Linux', 'Add Host')}</span>
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Tab 1: Remote Computers & Linux Servers */}
-      {hubTab === 'remote' && (
+      <div className="hs-seg inline-flex flex-wrap" role="tablist">
+        {([
+          ['relays', t(`中继 (${relays.length})`, `Relays (${relays.length})`)],
+          ['access', t(`谁能用这台电脑 (${status?.devices.length ?? 0})`, `Access to this computer (${status?.devices.length ?? 0})`)],
+          ['manual', t('手动连接', 'Manual')],
+          ['guide', t('帮助', 'Help')],
+        ] as [AdvancedTab, string][]).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={hubTab === id}
+            onClick={() => setHubTab(id)}
+            className={`hs-seg-btn !px-3 !py-1.5 !text-[12px] ${hubTab === id ? 'hs-seg-btn-active' : ''}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {hubTab === 'manual' && (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" onClick={() => setShowAddPeer((v) => !v)} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              <Plus size={12.5} />
+              <span>{t('用链接或短码添加', 'Add by link or code')}</span>
+            </button>
+            <button type="button" onClick={() => (showLinuxWizard ? setShowLinuxWizard(false) : openLinuxWizard())} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+              <Server size={12.5} />
+              <span>{t('服务器安装配置', 'Server config files')}</span>
+            </button>
+          </div>
+
           {/* Local LAN & Peer Auto Discovery (1-Click Bidirectional Mesh) */}
-          {advanced && (
           <div className="hs-card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                 <div className="flex items-center gap-2">
@@ -2529,7 +2768,6 @@ export function MobileView({
                 </div>
               )}
             </div>
-          )}
 
           {/* Interactive Linux One-Click Deployment Config Generator */}
           {showLinuxWizard && (
@@ -2792,929 +3030,15 @@ export function MobileView({
             </div>
           )}
 
-          {/* Outgoing Pairing Confirmation Banner */}
-          {mesh.pairing && (
-            <div className="hs-card flex flex-wrap items-center justify-between gap-4 p-4">
-              <div className="space-y-1">
-                <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {mesh.pairing.state === 'confirming'
-                    ? t(`正在等待「${mesh.pairing.hostName}」核对 6 位确认码`, `Waiting for "${mesh.pairing.hostName}" to approve 6-digit code`)
-                    : mesh.pairing.state === 'closing'
-                      ? t(`配对「${mesh.pairing.hostName}」未完成`, `Pairing with "${mesh.pairing.hostName}" failed`)
-                      : t(`正在连接「${mesh.pairing.hostName}」…`, `Connecting to "${mesh.pairing.hostName}"…`)}
-                </div>
-                {mesh.pairing.code && (
-                  <div className="font-mono-code text-[28px] font-semibold tracking-[0.14em]" style={{ color: 'var(--text-primary)' }}>
-                    {mesh.pairing.code.slice(0, 3)} {mesh.pairing.code.slice(3)}
-                  </div>
-                )}
-                {mesh.pairing.error ? (
-                  <div className="text-[11.5px]" style={{ color: 'var(--danger)' }}>
-                    {mesh.pairing.error}
-                  </div>
-                ) : (
-                  <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                    {mesh.pairing.code
-                      ? t('在目标桌面端点击「允许」，或在 Linux 终端执行配对放行命令。', 'Click Allow on the remote desktop or approve the 6-digit code on Linux.')
-                      : mesh.pairing.routeLabel || t('正在尝试局域网与中继连接…', 'Trying LAN and relay routes…')}
-                  </div>
-                )}
-              </div>
-              <button type="button" onClick={() => void cancelOutgoingPairing()} className="hs-btn-surface flex h-8 items-center gap-1 px-3 text-[12px]">
-                <X size={12} />
-                <span>{t('取消', 'Dismiss')}</span>
-              </button>
-            </div>
-          )}
-
-          {/* Empty Remote Nodes State */}
-          {mesh.peers.length === 0 && !mesh.pairing && (
-            <div className="hs-card flex flex-col items-center justify-center px-4 py-6 text-center">
-              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('还没有连接的设备', 'No linked devices yet')}
-              </div>
-              <p className="mt-1 max-w-[460px] text-[12px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-                {t(
-                  '在另一台设备上点「生成配对链接」，把链接粘贴到上方「连接到另一台设备」。连接后可在这里打开它的会话，本机 Agent 也能把任务派给它。',
-                  'On the other device click "Generate pairing link", then paste it above under "Connect to another device". Once linked you can open its sessions here and local agents can hand tasks to it.',
-                )}
-              </p>
-              {advanced && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLinuxWizard(true)
-                    if (!linuxSpec) void generateLinuxConfig()
-                  }}
-                  className="hs-btn-surface mt-3 flex h-8 items-center gap-1.5 px-3 text-[12px]"
-                >
-                  <Server size={12.5} />
-                  <span>{t('生成 Linux 无头节点部署配置', 'Linux headless node config')}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Remote Host Cards */}
-          <div className="space-y-2.5">
-            {mesh.peers.map((peer) => {
-              const isLinux = peer.platform === 'linux' || peer.headless
-              const isRevoked = Boolean(peer.revoked)
-              const isInspecting = inspectHostId === peer.hostId && !isRevoked
-              const panel = remotePanels[peer.hostId] || createEmptyPanelState()
-              const promptDraft = remotePromptDrafts[peer.hostId] || ''
-              const promptBusy = Boolean(remotePromptBusyByHost[peer.hostId])
-              const selectedRemoteAgent = remoteAgentByHost[peer.hostId] || peer.agents[0]?.id || ''
-              const canAct = peer.online && !isRevoked && !panel.loading
-              const hasInboundRec = Boolean(
-                peer.deviceId && status?.devices?.some((d) => d.role === 'peer' && d.deviceId === peer.deviceId),
-              )
-              const isBidirectional = Boolean(status?.enabled && hasInboundRec)
-              const activeDrawerForPeer = openRemoteSession?.hostId === peer.hostId ? openRemoteSession : null
-              const activeDrawerKey = activeDrawerForPeer ? `${activeDrawerForPeer.hostId}:${activeDrawerForPeer.sessionId}` : ''
-              const activeFollowUpDraft = activeDrawerKey ? remoteFollowUpDrafts[activeDrawerKey] || '' : ''
-              const activeFollowUpBusy = activeDrawerKey ? Boolean(remoteFollowUpBusy[activeDrawerKey]) : false
-              return (
-                <div key={peer.hostId} className="hs-card overflow-hidden">
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div
-                        className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
-                        style={{ background: 'var(--bg-subtle)' }}
-                      >
-                        {isLinux ? <Server size={18} style={{ color: 'var(--text-primary)' }} /> : <Monitor size={18} style={{ color: 'var(--text-primary)' }} />}
-                        <span
-                          className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
-                          style={{
-                            borderColor: 'var(--bg-card)',
-                            background: isRevoked ? 'var(--danger)' : peer.online ? 'var(--success)' : 'var(--text-disabled)',
-                          }}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          <span className="truncate">{peer.name}</span>
-                          <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                            {peer.system?.osLabel || platformLabel(peer.platform, peer.headless, isEn)}
-                          </span>
-                          {hasInboundRec && !isRevoked && (
-                            <span
-                              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                              style={{
-                                background: isBidirectional ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                                color: isBidirectional ? 'var(--accent)' : 'var(--text-tertiary)',
-                              }}
-                              title={
-                                isBidirectional
-                                  ? t('两端已互相授权，可双向查看和调度', 'Authorized in both directions')
-                                  : t('已保存互相授权，但本机连入共享当前已关闭', 'Mutual authorization saved, but inbound sharing is currently disabled')
-                              }
-                            >
-                              <ArrowLeftRight size={9.5} />
-                              <span>{isBidirectional ? t('双向', '2-Way') : t('单向（连入已关）', '1-Way (Off)')}</span>
-                            </span>
-                          )}
-                          {isRevoked ? (
-                            <span className="rounded-full px-2 py-0.5 text-[10.5px] font-medium" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
-                              {t('已撤销', 'Revoked')}
-                            </span>
-                          ) : peer.online ? (
-                            <span className="rounded-full px-2 py-0.5 text-[10.5px] font-medium" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
-                              {peer.viaReverseTunnel
-                                ? t('双向隧道在线', 'Reverse Tunnel')
-                                : peer.transport === 'lan'
-                                  ? t('局域网直连', 'LAN')
-                                  : t('中继在线', 'Relay')}
-                              {peer.latencyMs ? ` · ${peer.latencyMs}ms` : ''}
-                            </span>
-                          ) : (
-                            <span className="rounded-full px-2 py-0.5 text-[10.5px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-tertiary)' }}>
-                              {peer.error || t('离线', 'Offline')}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                          <span>{t('授权', 'Grant')}: {grantLabel(peer.grant, isEn)}</span>
-                          {peer.system?.cpuCores != null && peer.system?.totalMemMB != null && (
-                            <span>· {peer.system.cpuCores}C / {formatMemoryGB(peer.system.totalMemMB)}</span>
-                          )}
-                          {peer.accounts != null && (
-                            <span>· {t(`账号 ${peer.accounts.healthy}/${peer.accounts.total}`, `Accounts ${peer.accounts.healthy}/${peer.accounts.total}`)}</span>
-                          )}
-                          <span>· {t('最近在线', 'Last seen')} {formatTime(peer.lastConnectedAt, neverText)}</span>
-                        </div>
-                        {peer.agents.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {peer.agents.slice(0, 6).map((ag) => (
-                              <span
-                                key={ag.id}
-                                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]"
-                                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-secondary)' }}
-                              >
-                                <AgentMark agentId={ag.id} size={11} />
-                                <span>{ag.name}</span>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {onStartRemoteHealthCheck && peer.online && !isRevoked && (
-                        <button
-                          type="button"
-                          onClick={() => onStartRemoteHealthCheck(peer.hostId)}
-                          className="hs-btn-surface flex h-7.5 items-center gap-1 px-2.5 text-[11.5px]"
-                        >
-                          <Sparkles size={11.5} />
-                          <span>{t('只读巡检', 'Inspect')}</span>
-                        </button>
-                      )}
-                      {onOpenDesktop && peer.platform === 'darwin' && (
-                        <button
-                          type="button"
-                          disabled={!peer.online || isRevoked}
-                          onClick={() => onOpenDesktop(peer.hostId, peer.name)}
-                          className="hs-btn-primary flex h-7.5 items-center gap-1 px-2.5 text-[11.5px] disabled:opacity-45"
-                        >
-                          <Monitor size={11.5} />
-                          <span>{t('远程桌面', 'Desktop')}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!peer.online || isRevoked}
-                        onClick={() => setInspectHostId(isInspecting ? null : peer.hostId)}
-                        className={`${isInspecting ? 'hs-btn-primary' : 'hs-btn-surface'} flex h-7.5 items-center gap-1 px-2.5 text-[11.5px] disabled:opacity-45`}
-                      >
-                        <Terminal size={11.5} />
-                        <span>{isInspecting ? t('收起', 'Close') : t('会话与任务', 'Sessions')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isRevoked}
-                        onClick={() => void reconnectRemotePeer(peer)}
-                        className="hs-icon-btn disabled:opacity-35"
-                        title={isRevoked ? t('节点已被撤销，请先移除并重新配对', 'Node revoked; remove and re-pair') : t('立即重连', 'Reconnect')}
-                      >
-                        <RefreshCw size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void removeRemotePeer(peer)}
-                        className="hs-icon-btn"
-                        title={t('移除此节点', 'Remove node')}
-                      >
-                        <Trash2 size={13.5} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {isInspecting && (
-                    <div className="space-y-3 border-t px-4 py-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="hs-seg inline-flex">
-                          {(['sessions', 'overview'] as const).map((tab) => (
-                            <button
-                              key={tab}
-                              type="button"
-                              onClick={() => setInspectTab(tab)}
-                              className={`hs-seg-btn !px-2.5 !py-1 !text-[11.5px] ${inspectTab === tab ? 'hs-seg-btn-active' : ''}`}
-                            >
-                              {tab === 'sessions'
-                                ? t(`会话与审批 (${panel.sessions.data.length})`, `Sessions (${panel.sessions.data.length})`)
-                                : t('节点概览', 'Overview')}
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          disabled={panel.loading}
-                          onClick={() => void loadRemoteNodeData(peer.hostId)}
-                          className="hs-btn-surface flex h-7 items-center gap-1 px-2.5 text-[11px]"
-                        >
-                          <RefreshCw size={11} className={panel.loading ? 'animate-spin' : ''} />
-                          <span>{t('刷新远端', 'Refresh')}</span>
-                        </button>
-                      </div>
-
-                      {inspectTab === 'sessions' && (
-                        <div className="space-y-2.5">
-                          <div className="flex flex-wrap gap-2">
-                            {peer.agents.length > 0 && (
-                              <select
-                                value={selectedRemoteAgent}
-                                onChange={(e) => setRemoteAgentByHost((prev) => ({ ...prev, [peer.hostId]: e.target.value }))}
-                                className="hs-input h-8.5 max-w-[165px] shrink-0 px-2 text-[11.5px]"
-                                aria-label={t('选择远端智能体', 'Select remote agent')}
-                              >
-                                {peer.agents.map((ag) => (
-                                  <option key={ag.id} value={ag.id}>
-                                    {ag.name}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                            <input
-                              value={promptDraft}
-                              onChange={(e) => {
-                                promptDraftRevRef.current.set(peer.hostId, (promptDraftRevRef.current.get(peer.hostId) || 0) + 1)
-                                setRemotePromptDrafts((prev) => ({ ...prev, [peer.hostId]: e.target.value }))
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && canAct && !promptBusy && promptDraft.trim()) {
-                                  void dispatchRemotePrompt(peer.hostId, selectedRemoteAgent)
-                                }
-                              }}
-                              placeholder={t(`向「${peer.name}」派发一条新指令…`, `Send a new task to "${peer.name}"…`)}
-                              className="hs-input h-8.5 min-w-[180px] flex-1 px-2.5 text-[12px]"
-                            />
-                            <button
-                              type="button"
-                              disabled={!canAct || promptBusy || !promptDraft.trim()}
-                              onClick={() => void dispatchRemotePrompt(peer.hostId, selectedRemoteAgent)}
-                              className="hs-btn-primary flex h-8.5 shrink-0 items-center gap-1 px-3 text-[11.5px] disabled:opacity-45"
-                            >
-                              {promptBusy ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-                              <span>{t('远端执行', 'Run')}</span>
-                            </button>
-                          </div>
-
-                          {/* Inline Live Remote Session Conversation Drawer */}
-                          {activeDrawerForPeer && (
-                            <div
-                              className="space-y-2.5 rounded-[11px] border p-3"
-                              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-surface)' }}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <MessageSquare size={13.5} style={{ color: 'var(--accent)' }} />
-                                  <span className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                    {activeDrawerForPeer.detail?.title || activeDrawerForPeer.sessionId}
-                                  </span>
-                                  {activeDrawerForPeer.detail?.agentId && (
-                                    <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                                      {activeDrawerForPeer.detail.agentId}
-                                    </span>
-                                  )}
-                                  {activeDrawerForPeer.running && (
-                                    <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                                      <Loader2 size={10} className="animate-spin" />
-                                      <span>{t('实时流式输出中', 'Streaming live')}</span>
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  {activeDrawerForPeer.running && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void cancelRemoteSessionRun(peer.hostId, activeDrawerForPeer.sessionId)}
-                                      className="hs-btn-surface flex h-6.5 items-center gap-1 px-2 text-[11px]"
-                                      style={{ color: 'var(--danger)' }}
-                                    >
-                                      <Square size={10} />
-                                      <span>{t('停止', 'Stop')}</span>
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => void openRemoteSessionDetail(peer.hostId, activeDrawerForPeer.sessionId)}
-                                    className="hs-icon-btn !h-6.5 !w-6.5"
-                                    title={t('刷新会话内容', 'Refresh conversation')}
-                                  >
-                                    <RefreshCw size={11.5} className={activeDrawerForPeer.loading ? 'animate-spin' : ''} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={closeRemoteSessionDetail}
-                                    className="hs-icon-btn !h-6.5 !w-6.5"
-                                    title={t('关闭详情', 'Close drawer')}
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {activeDrawerForPeer.loading && !activeDrawerForPeer.detail ? (
-                                <div className="flex items-center gap-2 py-4 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                                  <Loader2 size={13} className="animate-spin" />
-                                  <span>{t('正在加载远端会话详情…', 'Loading remote conversation…')}</span>
-                                </div>
-                              ) : activeDrawerForPeer.error && !activeDrawerForPeer.detail ? (
-                                <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
-                                  {activeDrawerForPeer.error}
-                                </div>
-                              ) : (
-                                <>
-                                  <div className="max-h-[340px] space-y-2 overflow-y-auto pr-1 text-[12px]">
-                                    {(activeDrawerForPeer.detail?.entries || []).length === 0 ? (
-                                      <div className="py-3 text-center text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                                        {t('会话已建立，等待远端智能体响应…', 'Session created, waiting for remote agent output…')}
-                                      </div>
-                                    ) : (
-                                      (activeDrawerForPeer.detail?.entries || []).map((entry) => {
-                                        if (entry.kind === 'user') {
-                                          return (
-                                            <div key={entry.id} className="flex justify-end">
-                                              <div
-                                                className="max-w-[85%] rounded-[10px] px-3 py-2 text-[12px] whitespace-pre-wrap"
-                                                style={{ background: 'var(--bg-selected)', color: 'var(--text-primary)' }}
-                                              >
-                                                {entry.text}
-                                              </div>
-                                            </div>
-                                          )
-                                        }
-                                        if (entry.kind === 'thought') {
-                                          return (
-                                            <div
-                                              key={entry.id}
-                                              className="rounded-[8px] border px-2.5 py-1.5 text-[11px] whitespace-pre-wrap"
-                                              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-tertiary)' }}
-                                            >
-                                              {entry.text}
-                                            </div>
-                                          )
-                                        }
-                                        if (entry.kind === 'assistant') {
-                                          return (
-                                            <div
-                                              key={entry.id}
-                                              className="rounded-[10px] border px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap"
-                                              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)', color: 'var(--text-primary)' }}
-                                            >
-                                              {entry.text}
-                                            </div>
-                                          )
-                                        }
-                                        if (entry.kind === 'tool') {
-                                          return (
-                                            <div
-                                              key={entry.id}
-                                              className="flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1 text-[11px]"
-                                              style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                                            >
-                                              <span className="truncate font-medium">{entry.title || '工具调用'}</span>
-                                              <span className="shrink-0 text-[10px]" style={{ color: entry.status === 'error' ? 'var(--danger)' : 'var(--text-tertiary)' }}>
-                                                {entry.status}
-                                              </span>
-                                            </div>
-                                          )
-                                        }
-                                        if (entry.kind === 'permission') {
-                                          const busyKey = `perm:${peer.hostId}:${activeDrawerForPeer.sessionId}:${entry.id}`
-                                          const permDisabled = !canAct || Boolean(remoteActionBusy[busyKey])
-                                          return (
-                                            <div
-                                              key={entry.id}
-                                              className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
-                                              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-card-soft)' }}
-                                            >
-                                              <div className="min-w-0 flex-1">
-                                                <div className="font-medium" style={{ color: 'var(--text-primary)' }}>{t('请求执行写入操作', 'Permission Request')}</div>
-                                                {entry.command && (
-                                                  <div className="font-mono-code mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                                                    {entry.command}
-                                                  </div>
-                                                )}
-                                              </div>
-                                              {entry.status === 'pending' ? (
-                                                <div className="flex shrink-0 items-center gap-1">
-                                                  <button
-                                                    type="button"
-                                                    disabled={permDisabled}
-                                                    onClick={() => void answerRemotePermission(peer.hostId, activeDrawerForPeer.sessionId, entry.id, 'allow_once')}
-                                                    className="hs-btn-primary h-6.5 px-2.5 text-[11px]"
-                                                  >
-                                                    {t('允许', 'Allow')}
-                                                  </button>
-                                                  <button
-                                                    type="button"
-                                                    disabled={permDisabled}
-                                                    onClick={() => void answerRemotePermission(peer.hostId, activeDrawerForPeer.sessionId, entry.id, 'reject')}
-                                                    className="hs-btn-surface h-6.5 px-2.5 text-[11px]"
-                                                  >
-                                                    {t('拒绝', 'Reject')}
-                                                  </button>
-                                                </div>
-                                              ) : (
-                                                <span className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                                                  {entry.status === 'approved' ? t('已允许', 'Approved') : t('已拒绝', 'Rejected')}
-                                                </span>
-                                              )}
-                                            </div>
-                                          )
-                                        }
-                                        if (entry.kind === 'error') {
-                                          return (
-                                            <div
-                                              key={entry.id}
-                                              className="rounded-[8px] border px-2.5 py-1.5 text-[11.5px]"
-                                              style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
-                                            >
-                                              {entry.text}
-                                            </div>
-                                          )
-                                        }
-                                        return null
-                                      })
-                                    )}
-                                  </div>
-
-                                  <div className="flex gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                                    <input
-                                      value={activeFollowUpDraft}
-                                      onChange={(e) => {
-                                        if (!activeDrawerKey) return
-                                        const val = e.target.value
-                                        followUpDraftRevRef.current.set(
-                                          activeDrawerKey,
-                                          (followUpDraftRevRef.current.get(activeDrawerKey) || 0) + 1,
-                                        )
-                                        setRemoteFollowUpDrafts((prev) => ({ ...prev, [activeDrawerKey]: val }))
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && !activeFollowUpBusy && activeFollowUpDraft.trim()) {
-                                          void sendRemoteFollowUp()
-                                        }
-                                      }}
-                                      placeholder={t('在此会话继续追问远端智能体…', 'Send a follow-up message to this remote session…')}
-                                      className="hs-input h-8 min-w-0 flex-1 px-2.5 text-[12px]"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={!peer.online || activeFollowUpBusy || !activeFollowUpDraft.trim()}
-                                      onClick={() => void sendRemoteFollowUp()}
-                                      className="hs-btn-primary flex h-8 shrink-0 items-center gap-1 px-3 text-[11.5px] disabled:opacity-45"
-                                    >
-                                      {activeFollowUpBusy ? <Loader2 size={11.5} className="animate-spin" /> : <Send size={11.5} />}
-                                      <span>{t('发送', 'Send')}</span>
-                                    </button>
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          )}
-
-                          {panel.sessions.error && (
-                            <div
-                              className="flex items-center gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
-                              style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
-                            >
-                              <AlertCircle size={13} className="shrink-0" />
-                              <span className="min-w-0 flex-1">
-                                {panel.sessions.status === 'forbidden'
-                                  ? t(`权限不足：${panel.sessions.error}`, `Forbidden: ${panel.sessions.error}`)
-                                  : panel.sessions.status === 'offline'
-                                    ? t(`连接中断：${panel.sessions.error}`, `Disconnected: ${panel.sessions.error}`)
-                                    : panel.sessions.error}
-                                {panel.sessions.updatedAt
-                                  ? ` · ${t('保留上次成功数据', 'Showing last synced')} (${formatTime(panel.sessions.updatedAt, '—')})`
-                                  : ''}
-                              </span>
-                            </div>
-                          )}
-
-                          {panel.sessions.status === 'loading' && panel.sessions.data.length === 0 ? (
-                            <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                              <Loader2 size={12} className="animate-spin" />
-                              <span>{t('正在加载远端会话…', 'Loading remote sessions…')}</span>
-                            </div>
-                          ) : panel.sessions.data.length === 0 ? (
-                            !panel.sessions.error && (
-                              <div className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                                {t('远端节点暂无会话记录。', 'No sessions on this remote node yet.')}
-                              </div>
-                            )
-                          ) : (
-                            <div className="space-y-1.5">
-                              {panel.sessions.data.slice(0, 12).map((s) => {
-                                const isSelectedSess = activeDrawerForPeer?.sessionId === s.id
-                                return (
-                                  <div
-                                    key={s.id}
-                                    onClick={() => {
-                                      if (onOpenRemoteSession) onOpenRemoteSession(peer.hostId, s.id)
-                                      else void openRemoteSessionDetail(peer.hostId, s.id)
-                                    }}
-                                    role="button"
-                                    tabIndex={0}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault()
-                                        if (onOpenRemoteSession) onOpenRemoteSession(peer.hostId, s.id)
-                                        else void openRemoteSessionDetail(peer.hostId, s.id)
-                                      }
-                                    }}
-                                    className="cursor-pointer rounded-[9px] border px-3 py-2 transition hover:border-[var(--border-strong)]"
-                                    style={{
-                                      borderColor: isSelectedSess ? 'var(--accent)' : 'var(--border-subtle)',
-                                      background: isSelectedSess ? 'var(--bg-selected)' : 'var(--bg-surface)',
-                                    }}
-                                  >
-                                    <div className="flex items-center justify-between gap-2 text-[12px]">
-                                      <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                                        {s.title || s.id}
-                                      </span>
-                                      <span className="flex shrink-0 items-center gap-1.5 text-[10.5px]" style={{ color: s.running ? 'var(--attention)' : 'var(--text-tertiary)' }}>
-                                        <span>{s.agentId} · {s.running ? t('运行中', 'Running') : s.tone}</span>
-                                        <ChevronRight size={12} />
-                                      </span>
-                                    </div>
-                                    {s.line && (
-                                      <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                                        {s.line}
-                                      </div>
-                                    )}
-                                    {s.pending && s.pending.length > 0 && (
-                                      <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
-                                        {s.pending.map((perm) => {
-                                          const busyKey = `perm:${peer.hostId}:${s.id}:${perm.id}`
-                                          const permDisabled = !canAct || Boolean(remoteActionBusy[busyKey])
-                                          return (
-                                            <div
-                                              key={perm.id}
-                                              className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border px-2.5 py-1.5 text-[11px]"
-                                              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}
-                                            >
-                                              <span className="font-mono-code min-w-0 flex-1 truncate" style={{ color: 'var(--text-primary)' }}>
-                                                {perm.command}
-                                              </span>
-                                              <div className="flex shrink-0 items-center gap-1">
-                                                <button
-                                                  type="button"
-                                                  disabled={permDisabled}
-                                                  onClick={() => void answerRemotePermission(peer.hostId, s.id, perm.id, 'allow_once')}
-                                                  className="hs-btn-primary flex h-6 items-center gap-1 px-2 text-[10.5px] disabled:opacity-45"
-                                                >
-                                                  <Check size={10.5} />
-                                                  <span>{t('允许', 'Allow')}</span>
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  disabled={permDisabled}
-                                                  onClick={() => void answerRemotePermission(peer.hostId, s.id, perm.id, 'reject')}
-                                                  className="hs-btn-surface flex h-6 items-center px-2 text-[10.5px] disabled:opacity-45"
-                                                >
-                                                  {t('拒绝', 'Reject')}
-                                                </button>
-                                              </div>
-                                            </div>
-                                          )
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {inspectTab === 'overview' && (
-                        <div className="space-y-3">
-                          {panel.overview.error && (
-                            <div
-                              className="flex items-center gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]"
-                              style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-tint)', color: 'var(--danger)' }}
-                            >
-                              <AlertCircle size={13} className="shrink-0" />
-                              <span className="min-w-0 flex-1">{panel.overview.error}</span>
-                            </div>
-                          )}
-
-                          {/* Summary KPI Row */}
-                          <div className={`grid grid-cols-2 gap-2 text-[11.5px] ${peer.accounts && peer.accounts.total > 0 ? 'sm:grid-cols-3' : ''}`}>
-                            <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                              <div style={{ color: 'var(--text-tertiary)' }}>{t('远端会话', 'Sessions')}</div>
-                              <div className="mt-0.5 text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                {panel.sessions.data.length}
-                              </div>
-                            </div>
-                            {peer.accounts && peer.accounts.total > 0 && (
-                              <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                                <div style={{ color: 'var(--text-tertiary)' }}>{t('已绑平台账号', 'Accounts')}</div>
-                                <div className="mt-0.5 text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                  {`${peer.accounts.healthy}/${peer.accounts.total}`}
-                                </div>
-                              </div>
-                            )}
-                            <div className="rounded-[8px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                              <div style={{ color: 'var(--text-tertiary)' }}>{t('当前连接通道', 'Route')}</div>
-                              <div className="font-mono-code mt-0.5 truncate text-[11.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                                {peer.routeLabel || '—'}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Hardware & System Telemetry Card */}
-                          <div className={`grid grid-cols-1 gap-2.5 ${(peer.accounts && peer.accounts.total > 0) || (peer.dashboard && peer.dashboard.recentDatasets.length > 0) ? 'md:grid-cols-2' : ''}`}>
-                            <div className="space-y-2 rounded-[9px] border p-3 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                              <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                <Cpu size={13} style={{ color: 'var(--accent)' }} />
-                                <span>{t('主机系统与硬件信息', 'Host System & Hardware')}</span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                                <div>
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('操作系统', 'OS')}</div>
-                                  <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {peer.system?.osLabel || platformLabel(peer.platform, peer.headless, isEn)} {peer.arch ? `(${peer.arch})` : ''}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('客户端版本', 'Version')}</div>
-                                  <div className="font-mono-code font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {peer.version ? `v${peer.version}` : '—'}
-                                  </div>
-                                </div>
-                                <div className="col-span-2">
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('处理器', 'Processor')}</div>
-                                  <div className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {peer.system?.cpuModel || '—'}{peer.system?.cpuCores ? ` · ${peer.system.cpuCores} ${t('核', 'cores')}` : ''}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('内存使用', 'Memory')}</div>
-                                  <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {peer.system?.totalMemMB
-                                      ? `${formatMemoryGB(Math.max(0, peer.system.totalMemMB - (peer.system.freeMemMB ?? 0)))} / ${formatMemoryGB(peer.system.totalMemMB)}`
-                                      : '—'}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('运行时长', 'Uptime')}</div>
-                                  <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {t('系统', 'OS')} {formatDurationShort(peer.system?.osUptimeSec, isEn)} · {t('服务', 'App')} {formatDurationShort(peer.system?.appUptimeSec, isEn)}
-                                  </div>
-                                </div>
-                                <div className="col-span-2">
-                                  <div style={{ color: 'var(--text-tertiary)' }}>{t('局域网地址 / 节点标识', 'LAN Addresses & Host ID')}</div>
-                                  <div className="font-mono-code truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-                                    {peer.addresses.length > 0 ? peer.addresses.join(', ') : '—'} · {peer.hostId.slice(0, 12)}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Accounts & Datasets Breakdown Card (only when remote host has bound plugin accounts or datasets) */}
-                            {((peer.accounts && peer.accounts.total > 0) || (peer.dashboard && peer.dashboard.recentDatasets.length > 0)) && (
-                            <div className="space-y-2.5 rounded-[9px] border p-3 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
-                              {peer.accounts && peer.accounts.platforms.length > 0 && (
-                                <>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                      <Users size={13} style={{ color: 'var(--accent)' }} />
-                                      <span>{t('远端插件账号状态', 'Remote Plugin Accounts')}</span>
-                                    </div>
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {peer.accounts.platforms.map((pf) => (
-                                      <span
-                                        key={pf.id}
-                                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]"
-                                        style={{
-                                          borderColor: 'var(--border-subtle)',
-                                          background: pf.healthy === pf.count ? 'var(--success-tint)' : 'var(--bg-card-soft)',
-                                          color: pf.healthy === pf.count ? 'var(--success)' : 'var(--text-secondary)',
-                                        }}
-                                      >
-                                        <span>{getPlatformVisual(pf.id).short}</span>
-                                        <span className="font-mono-code">{pf.healthy}/{pf.count}</span>
-                                      </span>
-                                    ))}
-                                  </div>
-                                </>
-                              )}
-
-                              {peer.dashboard && peer.dashboard.recentDatasets.length > 0 && (
-                                <div className="space-y-1 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                                  <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                    <Database size={11.5} />
-                                    <span>{t('近期采集数据集', 'Recent Datasets')}</span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    {peer.dashboard.recentDatasets.slice(0, 4).map((ds) => (
-                                      <div key={ds.id} className="flex items-center justify-between gap-2 text-[11px]">
-                                        <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-                                          [{getPlatformVisual(ds.platformId).short}] {ds.title}
-                                        </span>
-                                        <span className="shrink-0 font-mono-code text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                                          {ds.count} {t('条', 'items')}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                            )}
-                          </div>
-
-                          {panel.overview.updatedAt && (
-                            <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                              <HardDrive size={11} />
-                              <span>
-                                {t('数据更新时间：', 'Last updated: ')}
-                                {formatTime(panel.overview.updatedAt, '—')}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
         </div>
       )}
 
-      {/* Tab 2: Paired Inbound Devices (iPhone / Other Computers / Linux) */}
-      {hubTab === 'inbound' && (
-        <div className="hs-card overflow-hidden">
-          {!status || status.devices.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-4 py-8 text-center">
-              <div className="hs-empty-tile mb-2.5">
-                <Smartphone size={18} />
-              </div>
-              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('还没有配对的手机或远端节点', 'No paired inbound devices yet')}
-              </div>
-              <p className="mt-1 max-w-[420px] text-[12px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-                {t(
-                  '点击顶部「一键开启并生成配对码」或「配对手机 / 其他电脑」，即可让 iPhone、Mac 或 Linux 服务器端到端加密接入本机。',
-                  'Click 1-Click Enable & Pair or Pair Device above to connect iPhone, Mac, Windows, or Linux nodes with E2E encryption.',
-                )}
-              </p>
-              <button
-                type="button"
-                disabled={busy || generatingPairing}
-                onClick={() => void (status?.enabled ? startPairing() : oneClickEnableAndPair())}
-                className="hs-btn-primary mt-3.5 flex h-8 items-center gap-1.5 px-3.5 text-[12px]"
-              >
-                <QrCode size={12.5} />
-                <span>{status?.enabled ? t('生成配对二维码', 'Generate QR Code') : t('一键开启并生成二维码', '1-Click Enable & Pair')}</span>
-              </button>
-            </div>
+      {hubTab === 'access' && (
+        <div className="hs-card divide-y overflow-hidden">
+          {status?.devices.length ? (
+            status.devices.map((d) => renderInboundDevice(d, true))
           ) : (
-            <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-              {status.devices.map((d) => {
-                const isPeer = d.role === 'peer'
-                const isLinux = (d.platform || '').toLowerCase().includes('linux')
-                const isEditingName = renamingDeviceId === d.deviceId
-                return (
-                  <div
-                    key={d.deviceId}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div
-                        className="relative flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-[10px]"
-                        style={{ background: 'var(--bg-subtle)' }}
-                      >
-                        {isPeer ? (
-                          isLinux ? <Server size={17} style={{ color: 'var(--text-primary)' }} /> : <Monitor size={17} style={{ color: 'var(--text-primary)' }} />
-                        ) : (
-                          <Smartphone size={17} style={{ color: 'var(--text-primary)' }} />
-                        )}
-                        <span
-                          className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
-                          style={{
-                            borderColor: 'var(--bg-card)',
-                            background: d.online ? 'var(--success)' : 'var(--text-disabled)',
-                          }}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                          {isEditingName ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                value={renameDraft}
-                                onChange={(e) => setRenameDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void saveDeviceRename(d.deviceId)
-                                  if (e.key === 'Escape') setRenamingDeviceId(null)
-                                }}
-                                autoFocus
-                                className="hs-input h-7 w-40 px-2 text-[12px]"
-                              />
-                              <button type="button" onClick={() => void saveDeviceRename(d.deviceId)} className="hs-btn-primary h-7 px-2 text-[11px]">
-                                {t('保存', 'Save')}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="truncate font-semibold">{d.name}</span>
-                          )}
-                          <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                            {isPeer ? platformLabel(d.platform, false, isEn) : t('手机端', 'Mobile')}
-                          </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10.5px]"
-                            style={{
-                              background: d.online ? 'var(--success-tint)' : 'var(--bg-subtle)',
-                              color: d.online ? 'var(--success)' : 'var(--text-tertiary)',
-                            }}
-                          >
-                            {d.online ? (d.transport === 'lan' ? t('局域网在线', 'LAN Online') : t('中继在线', 'Relay Online')) : t('离线', 'Offline')}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                          {d.model || 'iPhone'} · {t('配对于', 'Paired')} {formatTime(d.pairedAt, neverText)} · {t('最近在线', 'Last seen')} {formatTime(d.lastSeenAt, neverText)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <select
-                        value={d.grant || 'confirm_writes'}
-                        onChange={(e) => updateInboundGrant(d.deviceId, d.name, e.target.value as PeerGrantMode)}
-                        className="hs-input h-7.5 px-2 text-[11.5px]"
-                        aria-label={t('设备权限', 'Device permission')}
-                      >
-                        <option value="readonly">{t('只读', 'Read-only')}</option>
-                        <option value="confirm_writes">{t('写入确认', 'Confirm Writes')}</option>
-                        <option value="full">{t('完全访问', 'Full Access')}</option>
-                      </select>
-                      <label
-                        className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-[11.5px]"
-                        style={{ color: 'var(--text-secondary)' }}
-                        title={d.grant === 'readonly'
-                          ? t('只读设备不能遥控', 'Read-only devices cannot remote control')
-                          : t('允许使用这台电脑的整个桌面、终端和浏览器', "Allow use of this computer's desktop, terminal and browser")}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={d.remoteControl === true}
-                          disabled={d.grant === 'readonly' && !d.remoteControl}
-                          onChange={(e) => setRemoteControl(d.deviceId, d.name, e.target.checked)}
-                        />
-                        <span>{t('允许遥控', 'Remote control')}</span>
-                      </label>
-                      {!isEditingName && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenamingDeviceId(d.deviceId)
-                            setRenameDraft(d.name)
-                          }}
-                          className="hs-icon-btn"
-                          title={t('重命名设备', 'Rename device')}
-                        >
-                          <Edit3 size={13} />
-                        </button>
-                      )}
-                      <button type="button" onClick={() => void revokeInbound(d.deviceId, d.name)} className="hs-icon-btn" title={t('移除这台设备', 'Remove this device')}>
-                        <Trash2 size={13.5} />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+            <div className="px-4 py-6 text-center text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('还没有设备能使用这台电脑。', 'No device can use this computer yet.')}</div>
           )}
         </div>
       )}
@@ -3725,11 +3049,8 @@ export function MobileView({
           status={status}
           relayData={relayData}
           onRefreshAll={refresh}
-          onOpenLinuxWizard={() => {
-            setHubTab('remote')
-            setShowLinuxWizard(true)
-            if (!linuxSpec) void generateLinuxConfig()
-          }}
+          onOpenSshDeploy={openVpsDeploy}
+          onOpenLinuxWizard={openLinuxWizard}
           onToast={onToast}
         />
       )}
@@ -3744,7 +3065,7 @@ export function MobileView({
                 <span>{t('1. iPhone 手机端秒连', '1. Pair iPhone App')}</span>
               </div>
               <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                <li>{t('点击顶部「一键开启并生成配对码」', 'Click 1-Click Enable & Pair above')}</li>
+                <li>{t('点右上角「添加设备」', 'Click Add device at the top right')}</li>
                 <li>{t('iPhone 打开配套客户端，点「扫码添加电脑」', 'Open the companion app on iPhone and scan')}</li>
                 <li>{t('确认双方 6 位数字一致后点击「允许」', 'Confirm the matching 6-digit code and approve')}</li>
               </ol>
@@ -3756,8 +3077,8 @@ export function MobileView({
                 <span>{t('2. 多台电脑双向互联', '2. Desktop-to-Desktop Mesh')}</span>
               </div>
               <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                <li>{t('在目标 Mac / Windows 复制配对链接', 'Copy the pairing link on your other computer')}</li>
-                <li>{t('在本机切到「远程电脑与 Linux」点「添加电脑」粘贴', 'Paste it under Remote Hosts → Add Host here')}</li>
+                <li>{t('在另一台电脑点「添加设备」，复制本机链接', "On the other computer click Add device and copy its link")}</li>
+                <li>{t('在这台电脑点「添加设备」，粘贴链接', 'Click Add device here and paste it')}</li>
                 <li>{t('在目标电脑上授予「写入确认」或「完全访问」权限', 'Grant Confirm Writes or Full Access on the target host')}</li>
               </ol>
             </div>
@@ -3768,9 +3089,9 @@ export function MobileView({
                 <span>{t('3. Linux 7×24 服务器 + 私有中继', '3. Linux 24/7 + Private Relay')}</span>
               </div>
               <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                <li>{t('切到「远程电脑与 Linux」打开「Linux 一键配置向导」', 'Open the Linux Setup Wizard under Remote Hosts')}</li>
-                <li>{t('勾选内置零知识中继，一台 VPS 兼任工作节点与私有中继', 'Enable built-in zero-knowledge relay for worker + relay in one VPS')}</li>
-                <li>{t('在所有设备上填写你的私有中继地址即可 4G/5G 跨网秒连', 'Enter your private relay URL for instant 4G/5G reachability')}</li>
+                <li>{t('点「添加设备」→「装到服务器」，填地址和密码', 'Add device → Install on a server, then enter address and password')}</li>
+                <li>{t('同一台服务器既跑任务，也当中继', 'One server runs tasks and is your relay')}</li>
+                <li>{t('装好后自动连上，已配对的设备会自动用上', 'It connects by itself and paired devices start using it')}</li>
               </ol>
             </div>
           </div>
@@ -3835,6 +3156,37 @@ export function MobileView({
           </div>
         </div>
       )}
+
+      </div>
+      )}
+
+      {dialog === 'device' && (
+        <AddDeviceDialog
+          pairing={pairing}
+          generating={busy || generatingPairing}
+          secondsLeft={remaining}
+          nearby={nearby}
+          invitingHostId={invitingHostId}
+          onGenerate={() => void (status?.enabled ? startPairing() : oneClickEnableAndPair())}
+          onCopyLink={() => pairing && void copyText(pairing.link, t('已复制链接', 'Link copied'), t('粘贴到另一台电脑的“添加设备”里', 'Paste it under "Add device" on the other computer'))}
+          onConnect={quickConnect}
+          onInvite={(device) => void sendMeshInvite(device.hostId, device.name)}
+          onCancelInvite={(device) => device.inviteId && void cancelMeshInvite(device.inviteId, device.hostId)}
+          onAddServer={() => setDialog('server')}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'server' && <AddServerDialog onCompleted={() => void refresh()} onClose={() => setDialog(null)} />}
+      <VpsDeployModal
+        open={vpsModal.open}
+        initialRole={vpsModal.role}
+        onClose={() => setVpsModal((cur) => ({ ...cur, open: false }))}
+        onCompleted={async () => {
+          await refresh()
+          onToast('success', t('VPS 一键部署已完成', 'VPS deployment complete'))
+        }}
+        onToast={onToast}
+      />
     </div>
   )
 }

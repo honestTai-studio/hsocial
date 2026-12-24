@@ -54,7 +54,7 @@ export async function toItem({ id, relPath, realPath, stat, project }) {
   }
 }
 
-async function resolveAgentFile(target, { manager, store, remote }) {
+export async function resolveAgentFile(target, { manager, store, remote }) {
   const [, root, id, given] = TARGET_RE.exec(String(target || '')) || []
   if (!root) throw new HsocialError('USAGE', '预览目标无效')
   if (root === 'project-files') {
@@ -94,8 +94,9 @@ export async function readAgentFile(params, context) {
   // The panel polls the open file; an unchanged one is not sent again.
   if (params.known && params.known === `${new Date(item.mtimeMs).toISOString()}:${item.size}`) return { unchanged: true }
   const original = params.original === true
-  if (shared) return readPreviewFilePayload(item.relPath, { projects: context.manager.previewProjects(context.remote), original })
-  return readItemPayload(item, candidates, { original })
+  const stream = params.stream === true && !context.remote
+  if (shared) return readPreviewFilePayload(item.relPath, { projects: context.manager.previewProjects(context.remote), original, stream })
+  return readItemPayload(item, candidates, { original, stream })
 }
 
 export async function openAgentFile(target, reveal, context) {

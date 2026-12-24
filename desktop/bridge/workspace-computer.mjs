@@ -3,6 +3,19 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { redact } from '../../dist/core/log.js'
 import { IS_PACKAGED_RUNTIME } from './cli-runner.mjs'
+import { LoopbackSockets } from './loopback-sockets.mjs'
+
+const STREAM_FRAME_TAG = 1
+const STREAM_POLL_MS = 280
+const STREAM_RECENT_FRAME_MS = 220
+
+function buildFramePacket(seq, jpegBuffer) {
+  const buf = Buffer.allocUnsafe(5 + jpegBuffer.length)
+  buf[0] = STREAM_FRAME_TAG
+  buf.writeUInt32BE(seq >>> 0, 1)
+  jpegBuffer.copy(buf, 5)
+  return buf
+}
 
 const LEASE_LIFETIME_MS = 15 * 60_000
 // Control of the whole computer ends by itself once nobody has used it for this long.
@@ -300,6 +313,10 @@ function leavesWindow(key, modifiers) {
 // whole computer (`whole`), where the agent picks and opens apps itself.
 // Stopping or taking over immediately invalidates pending approvals and in-flight reads.
 export class WorkspaceComputer {
+  #viewers = new Set()
+  #sockets = new LoopbackSockets((ws, ticket) => this.#serve(ws, ticket))
+  #disposed = false
+
   constructor(driver = nativeControl) {
     this.driver = driver
   }
@@ -375,10 +392,211 @@ export class WorkspaceComputer {
   }
 
   async dispose() {
+    this.#disposed = true
+    for (const v of this.#viewers) {
+      v.closed = true
+      clearTimeout(v.timer)
+    }
+    this.#viewers.clear()
+    this.#sockets.dispose()
     this.unlock()
     this.clear()
     await this.blurring
     if (this.driver === nativeControl) await disposeNativeControl()
+  }
+
+  _leaseForViewer(viewer) {
+    if (viewer.session && this.leases.has(viewer.session)) return this.leases.get(viewer.session)
+    return this.lease
+  }
+
+  _viewerState(viewer) {
+    const l = this._leaseForViewer(viewer)
+    const prefs = this._prefs()
+    return {
+      type: 'state',
+      supported: process.platform === 'darwin' || this.driver !== nativeControl,
+      open: Boolean(l),
+      hasWindow: Boolean(l?.window),
+      whole: Boolean(l?.whole),
+      leaseId: l?.id || null,
+      session: l?.session || null,
+      app: l?.app?.name || '',
+      name: l?.app?.name || WHOLE_NAME,
+      bundle: l?.app?.bundle || null,
+      title: l?.window?.title || '',
+      held: Boolean(l?.held),
+      driving: Boolean(l && !l.held && l.window),
+      width: l?.lastWidth || 0,
+      height: l?.lastHeight || 0,
+      expires: l?.expires || 0,
+      silent: prefs.silent,
+      lastAction: l?.lastAction || null,
+      paused: Boolean(viewer.paused),
+    }
+  }
+
+  _sendViewerState(viewer) {
+    if (viewer.closed || viewer.ws.closed) return
+    try {
+      viewer.ws.sendText(JSON.stringify(this._viewerState(viewer)))
+    } catch {}
+  }
+
+  _broadcastState(sessionId = null) {
+    for (const v of this.#viewers) {
+      if (sessionId && v.session && v.session !== sessionId && this._leaseForViewer(v)?.session !== sessionId) continue
+      this._sendViewerState(v)
+      v.kick?.()
+    }
+  }
+
+  _publishFrame(lease, res) {
+    if (!lease || !res?.image) return
+    if (Number.isFinite(res.width) && res.width > 0) lease.lastWidth = Math.round(res.width)
+    if (Number.isFinite(res.height) && res.height > 0) lease.lastHeight = Math.round(res.height)
+    lease.lastFrameAt = Date.now()
+    if (!this.#viewers.size) return
+    let jpeg = null
+    for (const v of this.#viewers) {
+      if (v.closed || !v.visible || v.paused || v.ws.closed) continue
+      if (this._leaseForViewer(v) !== lease) continue
+      this._sendViewerState(v)
+      if (v.awaitingAck) continue
+      jpeg ??= Buffer.from(res.image, 'base64')
+      v.awaitingAck = true
+      try {
+        v.ws.sendBinary(buildFramePacket(++v.seq, jpeg))
+      } catch {
+        v.awaitingAck = false
+      }
+    }
+  }
+
+  #serve(ws, ticket) {
+    const viewer = {
+      ws,
+      session: ticket?.session || null,
+      project: ticket?.project || null,
+      visible: true,
+      paused: false,
+      seq: 0,
+      awaitingAck: false,
+      capturing: false,
+      closed: false,
+      timer: null,
+      kick: () => {},
+    }
+    this.#viewers.add(viewer)
+
+    const schedule = (delayMs) => {
+      if (viewer.closed || this.#disposed) return
+      clearTimeout(viewer.timer)
+      viewer.timer = setTimeout(() => void pump(), delayMs)
+      viewer.timer.unref?.()
+    }
+
+    const pump = async () => {
+      if (viewer.closed || this.#disposed || !viewer.visible || viewer.paused || viewer.capturing || viewer.awaitingAck) return
+      const lease = this._leaseForViewer(viewer)
+      if (!lease || !lease.window || !this._isLive(lease) || Date.now() >= lease.expires) return
+      // Never compete with an active agent step; the agent step publishes its own frame upon completion.
+      if (lease.inflight > 0) {
+        schedule(STREAM_POLL_MS)
+        return
+      }
+      const since = Date.now() - (lease.lastFrameAt || 0)
+      if (since < STREAM_RECENT_FRAME_MS) {
+        schedule(Math.max(40, STREAM_RECENT_FRAME_MS - since))
+        return
+      }
+      const { app, window } = lease
+      viewer.capturing = true
+      try {
+        const res = await this.driver(
+          {
+            action: 'screenshot',
+            ...app,
+            window: window.index,
+            title: window.title,
+            agent: false,
+            silent: false,
+            maxDim: 1280,
+            quality: 65,
+          },
+          lease.controller.signal,
+        )
+        if (viewer.closed || ws.closed) return
+        if (!this._isLive(lease) || lease.window !== window) {
+          this._sendViewerState(viewer)
+          return
+        }
+        if (typeof res?.title === 'string' && res.title) window.title = res.title
+        if (Number.isInteger(res?.window)) window.index = res.window
+        if (res?.image) {
+          if (Number.isFinite(res.width) && res.width > 0) lease.lastWidth = Math.round(res.width)
+          if (Number.isFinite(res.height) && res.height > 0) lease.lastHeight = Math.round(res.height)
+          lease.lastFrameAt = Date.now()
+          this._sendViewerState(viewer)
+          viewer.awaitingAck = true
+          ws.sendBinary(buildFramePacket(++viewer.seq, Buffer.from(res.image, 'base64')))
+        }
+      } catch {
+        // Window may have moved or closed; retry gently on next tick.
+      } finally {
+        viewer.capturing = false
+        if (!viewer.closed && viewer.visible && !viewer.paused && !viewer.awaitingAck) {
+          schedule(STREAM_POLL_MS)
+        }
+      }
+    }
+
+    viewer.kick = () => {
+      if (viewer.closed || !viewer.visible || viewer.paused) return
+      schedule(40)
+    }
+
+    ws.on('message', (raw) => {
+      let msg
+      try {
+        msg = JSON.parse(String(raw))
+      } catch {
+        return
+      }
+      if (msg.op === 'ack') {
+        viewer.awaitingAck = false
+        if (viewer.visible && !viewer.paused) schedule(STREAM_POLL_MS)
+      } else if (msg.op === 'view') {
+        const wasVisible = viewer.visible
+        viewer.visible = msg.visible !== false
+        if (viewer.visible && !wasVisible) {
+          this._sendViewerState(viewer)
+          schedule(30)
+        }
+      } else if (msg.op === 'pause') {
+        viewer.paused = Boolean(msg.paused)
+        this._sendViewerState(viewer)
+        if (!viewer.paused) {
+          viewer.awaitingAck = false
+          schedule(30)
+        }
+      } else if (msg.op === 'refresh') {
+        viewer.awaitingAck = false
+        const lease = this._leaseForViewer(viewer)
+        if (lease) lease.lastFrameAt = 0
+        this._sendViewerState(viewer)
+        schedule(10)
+      }
+    })
+
+    ws.on('close', () => {
+      viewer.closed = true
+      clearTimeout(viewer.timer)
+      this.#viewers.delete(viewer)
+    })
+
+    this._sendViewerState(viewer)
+    schedule(30)
   }
 
   _prefs() {
@@ -435,6 +653,7 @@ export class WorkspaceComputer {
     if (removedAny && ![...this.leases.values()].some((l) => l.inflight > 0)) {
       this.unlock()
     }
+    if (removedAny) this._broadcastState()
   }
 
   /** Remembers which window still believes it is active because of an agent. */
@@ -531,6 +750,7 @@ export class WorkspaceComputer {
     lease.snapshot = null
     this.unlock(lease.session)
     this._blur(lease)
+    this._broadcastState(lease.session)
   }
 
   _startLease(scope, app, window) {
@@ -557,6 +777,9 @@ export class WorkspaceComputer {
       controller: new AbortController(),
       queue: Promise.resolve(),
       lastAction: null,
+      lastWidth: 0,
+      lastHeight: 0,
+      lastFrameAt: 0,
       snapshot: null,
       timer: null,
       focus: null,
@@ -564,6 +787,7 @@ export class WorkspaceComputer {
     this.leases.set(key, lease)
     this._activeKey = key
     this._keepAlive(lease)
+    this._broadcastState(lease.session)
     return lease
   }
 
@@ -593,9 +817,11 @@ export class WorkspaceComputer {
     lease.app = app
     lease.window = { ...window }
     lease.snapshot = null
+    lease.lastFrameAt = 0
     lease.lastAction = { kind: 'raise', label: `使用「${app.name}」`, at: Date.now() }
     this._activeKey = lease.key
     this._keepAlive(lease)
+    this._broadcastState(lease.session)
   }
 
   /** Brings a newly chosen window forward (not in silent mode) and returns its picture, which saves the agent a call. */
@@ -626,6 +852,7 @@ export class WorkspaceComputer {
         )
         if (!current()) return {}
         if (Number.isInteger(res?.window)) window.index = res.window
+        this._publishFrame(lease, res)
         return { ...pictureOf(res), ...(res?.shown === false ? { shown: false, note: res.note } : {}) }
       } catch {
         // The window was chosen all the same; screenshot reports what is wrong.
@@ -714,6 +941,9 @@ export class WorkspaceComputer {
     // Discovery (read-only) & User lifecycle controls
     if (action === 'status' && !scope.agent) return this.status(scope.session)
     if (action === 'stop' && !scope.agent) return this.stop(scope.session)
+    if (action === 'stream' && !scope.agent) {
+      return this.#sockets.open({ session: scope.session, project: scope.project })
+    }
     if (action === 'apps') {
       const { trusted, screenRecording } = await this.driver({ action: 'status' })
       if (!trusted) return { trusted, screenRecording: Boolean(screenRecording), apps: [] }
@@ -838,6 +1068,7 @@ export class WorkspaceComputer {
     if (!scope.agent && action === 'release') {
       lease.held = false
       lease.snapshot = null
+      this._broadcastState(lease.session)
       return this.status(scope.session)
     }
     if (!scope.agent && action === 'extend') {
@@ -944,6 +1175,7 @@ export class WorkspaceComputer {
         scope.agent ? {} : { maxDim: params.maxDim, quality: params.quality },
         action !== 'frame',
       )
+      this._publishFrame(lease, res)
       if (scope.agent) {
         return { ...pictureOf(res), app: app.name, title: window.title }
       }
@@ -993,6 +1225,8 @@ export class WorkspaceComputer {
       } else if (action === 'raise') {
         await run('raise')
       }
+      lease.lastFrameAt = 0
+      this._broadcastState(lease.session)
       return this.status(scope.session)
     }
 
@@ -1007,8 +1241,11 @@ export class WorkspaceComputer {
     }
     const recordAction = (meta, result) => {
       if (result?.ok || result?.delivered || result?.typed) {
-        lease.lastAction = { ...meta, at: Date.now() }
+        const safeLabel = typeof meta.label === 'string' ? redact(meta.label).replace(BARE_KEY_RE, '***') : undefined
+        lease.lastAction = { ...meta, ...(safeLabel ? { label: safeLabel } : {}), at: Date.now() }
       }
+      if (result?.image) this._publishFrame(lease, result)
+      else this._broadcastState(lease.session)
       const { image, width, height, imageWidth, imageHeight, texts, textsLeftOut, focused, ...rest } = result || {}
       return { ...rest, ...pictureOf(result) }
     }

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ISLAND_OPEN_MS, waitingCount, type IslandAction, type IslandItem, type IslandPayload } from '../lib/island-queue'
 import { AgentMark } from './AgentMark'
+import { StepProgressRing } from './StepProgressRing'
 
 interface IslandGeometry {
   notch: boolean
@@ -152,8 +153,16 @@ export function DynamicIslandHud() {
     if (next) setCurrentId(next.id)
   }
   const lead = item ?? state.runs[0]
+  const leadPlan = !item ? state.runs.find((r) => r.plan && r.plan.total > 0)?.plan ?? null : null
   const statusText = !item
-    ? <><Dot />{state.runningCount}</>
+    ? leadPlan
+      ? (
+        <span className="inline-flex items-center gap-1.5">
+          <StepProgressRing statuses={leadPlan.statuses} size={15} strokeWidth={2.5} dark running />
+          <span className="tabular font-semibold text-[#f4f4f6]">{leadPlan.displayCount}/{leadPlan.total}</span>
+        </span>
+      )
+      : <><Dot />{state.runningCount}</>
     : waiting > 0
       ? <><Dot /><span className="font-semibold text-[#ff9a6b]">{t(`${waiting} 等你`, `${waiting} waiting`)}</span></>
       : item.kind === 'drive'
@@ -324,8 +333,16 @@ function Runs({ state, t, onOpen }: { state: IslandPayload; t: T; onOpen: (run: 
             <AgentMark agentId={run.agentId} size={15} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[12.5px] font-semibold">{run.title}</span>
-              <span className="block truncate text-[11.5px] text-[#a1a1aa]">{run.where}</span>
+              <span className="block truncate text-[11.5px] text-[#a1a1aa]">
+                {run.plan?.currentLabel ? `${run.plan.currentLabel} · ${run.where}` : run.where}
+              </span>
             </span>
+            {run.plan && run.plan.total > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-1.5">
+                <StepProgressRing statuses={run.plan.statuses} size={14} strokeWidth={2.3} dark running />
+                <span className="tabular text-[11.5px] font-semibold text-[#f4f4f6]">{run.plan.displayCount}/{run.plan.total}</span>
+              </span>
+            )}
             {s != null && <span className="tabular text-[11.5px] text-[#a1a1aa]">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>}
           </button>
         )

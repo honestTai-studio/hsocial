@@ -14,6 +14,7 @@ RELAY_ORIGIN=""
 HOST_NAME=""
 LAN_HOST=""
 ALLOW_ROOT="0"
+PREBUILT="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -24,6 +25,7 @@ while [[ $# -gt 0 ]]; do
     --name) HOST_NAME="$2"; shift 2 ;;
     --lan-host) LAN_HOST="$2"; shift 2 ;;
     --allow-root) ALLOW_ROOT="1"; shift ;;
+    --prebuilt) PREBUILT="1"; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -51,7 +53,13 @@ if [[ -z "$RUN_HOME" ]]; then
 fi
 
 # 构建生产 Linux 守护进程包（剥离开发授权开关并锁定生产公钥，不暴露桌面 Bridge 入口）
-if ! (cd "$REPO_DIR" && HSOCIAL_SKIP_ROOT_BUILD=1 "$NODE_BIN" ./desktop/scripts/pack-linux-daemon.mjs --with-node-modules); then
+# --prebuilt：桌面端已经把构建好的运行时放进 desktop/dist-linux，不再重新构建。
+if [[ "$PREBUILT" == "1" ]]; then
+  if [[ ! -f "${REPO_DIR}/desktop/dist-linux/daemon.js" ]]; then
+    echo "Error: --prebuilt was given but ${REPO_DIR}/desktop/dist-linux/daemon.js is missing." >&2
+    exit 1
+  fi
+elif ! (cd "$REPO_DIR" && HSOCIAL_SKIP_ROOT_BUILD=1 "$NODE_BIN" ./desktop/scripts/pack-linux-daemon.mjs --with-node-modules); then
   echo "Error: Linux production daemon build failed. Run 'npm ci && npm ci --prefix desktop --ignore-scripts && npm run build' in ${REPO_DIR} first." >&2
   exit 1
 fi
@@ -83,6 +91,12 @@ else
       printf '%s=%s\n' "$k" "$v" >> "$ENV_FILE"
     fi
   }
+  # Installed again under another login: that user may not read the old data, and the service would never start.
+  DATA_HOME="$(sed -n 's/^HSOCIAL_HOME=//p' "$ENV_FILE" | tail -n 1)"
+  if [[ -z "$DATA_HOME" || ( -e "$DATA_HOME" && "$(stat -c %U "$DATA_HOME")" != "$RUN_USER" ) ]]; then
+    update_env "HSOCIAL_HOME" "${RUN_HOME}/.hsocial"
+    echo "Data directory is now ${RUN_HOME}/.hsocial (was ${DATA_HOME:-unset}; the old files are kept)."
+  fi
   [[ -n "$HOST_NAME" ]] && update_env "HSOCIAL_DAEMON_HOST_NAME" "$HOST_NAME"
   [[ -n "$LAN_HOST" ]] && update_env "HSOCIAL_LAN_ADVERTISE_HOST" "$LAN_HOST"
   [[ -n "$WITH_RELAY" ]] && update_env "HSOCIAL_DAEMON_WITH_RELAY" "$WITH_RELAY"

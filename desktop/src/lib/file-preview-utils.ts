@@ -281,6 +281,27 @@ export function resolveChatFileTarget(
   return { mode: 'preview', target: rawTarget }
 }
 
+/** One entry per real file: a link and a code span often name the same one in different ways. */
+export function uniqueFileTargets(
+  refs: readonly string[], project: { id: string; path?: string | null } | null, sessionId?: string | null, listed: readonly string[] = [],
+): Array<{ ref: string; target: string }> {
+  const targetOf = (ref: string) => {
+    const r = resolveChatFileTarget(ref, project, sessionId)
+    return r.mode === 'project' ? `project-files/${r.projectId}/${r.relPath}` : r.target
+  }
+  // `exports/a.html` has two names: its own root and a path inside the project.
+  const keyOf = (target: string) => target.replace(/^project-files\/([^/]+)\/exports\//, 'project-exports/$1/').toLowerCase()
+  const seen = new Set(listed.map((ref) => keyOf(targetOf(ref))))
+  const out: Array<{ ref: string; target: string }> = []
+  for (const ref of refs) {
+    const target = targetOf(ref)
+    if (seen.has(keyOf(target))) continue
+    seen.add(keyOf(target))
+    out.push({ ref, target })
+  }
+  return out
+}
+
 export interface XlsxSheetData {
   name: string
   totalRows: number

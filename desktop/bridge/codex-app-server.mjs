@@ -15,7 +15,7 @@ export function mcpApprovalLabel({ server, tool, args }) {
 // One stdio connection belongs to exactly one workbench turn. Never replay a
 // failed turn through another transport: it may already have edited the project.
 export function runCodexServer(child, {
-  cwd, threadId, model, effort, sandbox, prompt, onEvent, approve, askUserInput, abortCallbacks,
+  cwd, threadId, model, effort, sandbox, prompt, onEvent, approve, askUserInput, abortCallbacks, onSteerable,
 }) {
   return new Promise((resolve, reject) => {
     let finished = false
@@ -27,6 +27,9 @@ export function runCodexServer(child, {
     const pending = new Map()
     const edits = new Map()
     const beforeTurn = []
+    /** request id -> resolve, for messages sent into the running turn */
+    const steers = new Map()
+    let steerId = 100
     const startup = setTimeout(() => finish(new Error('Codex startup timeout')), 45_000)
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
     const send = (data) => {
@@ -42,6 +45,9 @@ export function runCodexServer(child, {
       clearTimeout(startup)
       for (const controller of pending.values()) controller.abort()
       pending.clear()
+      // An accepted message is answered before the turn ends, so an unanswered one never got in.
+      for (const done of steers.values()) done(error ? 'error' : 'deferred')
+      steers.clear()
       lines.close()
       child.stdin.end()
       const alive = () => child.exitCode === null && !child.signalCode
@@ -126,7 +132,22 @@ export function runCodexServer(child, {
       send({ id, result: mcp ? { action: decision, content: accepted ? {} : null } : { decision } })
     }
 
+    /** Adds a message to the running turn: 'accepted', 'deferred' (too late, or an older Codex) or 'error'. */
+    const steer = (text) => {
+      if (finished || stage !== 'running') return Promise.resolve('deferred')
+      const id = ++steerId
+      return new Promise((done) => {
+        steers.set(id, done)
+        send({ id, method: 'turn/steer', params: { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] } })
+      })
+    }
+
     function handleResponse(id, result, error) {
+      const steered = steers.get(id)
+      if (steered) {
+        steers.delete(id)
+        return steered(error ? 'deferred' : 'accepted')
+      }
       if (id !== stage) return
       if (error) return finish(new Error(String(error.message || 'Codex request failed')))
       if (id === 1) {
@@ -154,6 +175,7 @@ export function runCodexServer(child, {
         turnId = result.turn.id
         stage = 'running'
         clearTimeout(startup)
+        onSteerable?.(steer)
         for (const message of beforeTurn.splice(0)) handleMessage(message)
       }
     }

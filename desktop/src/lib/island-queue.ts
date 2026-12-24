@@ -34,6 +34,15 @@ export type IslandItem = ItemBase &
     | { kind: 'drive'; window: string; held: boolean; silent?: boolean }
   )
 
+export interface IslandRunPlan {
+  done: number
+  inProgress: number
+  total: number
+  displayCount: number
+  currentLabel?: string | null
+  statuses: Array<'completed' | 'in_progress' | 'pending'>
+}
+
 export interface IslandRun {
   key: string
   sessionId: string
@@ -43,6 +52,7 @@ export interface IslandRun {
   where: string
   /** Unknown when the session was already running before the app started. */
   startedAt: number | null
+  plan?: IslandRunPlan | null
 }
 
 export interface IslandPayload {

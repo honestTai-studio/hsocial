@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { findMissingLocalMcpTarget, parseMcpConfigInput, WorkbenchManager } from '../bridge/workbench-manager.mjs'
 import { nativeModeToCanonicalTier, resolveAgentPermissionMode } from '../bridge/agent-permissions.mjs'
 import { AcpHost, waitForAntigravityNativeMcpsReady } from '../bridge/acp-host.mjs'
+import { McpHub } from '../bridge/mcp-hub.mjs'
 
 test('Git branch selection is bound to a registered worktree and never forces checkout', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'hsocial-git-home-'))
@@ -153,7 +154,7 @@ test('WorkbenchManager: custom MCP secret redaction & 0600 persistence', async (
     const initial = mgr.getSnapshot()
     assert.equal(initial.plugins.some((p) => p.id === 'social-pack'), false)
     assert.ok(initial.plugins.some((p) => p.id === 'github'))
-    assert.ok(initial.plugins.some((p) => p.id === 'gmail'))
+    assert.equal(initial.plugins.some((p) => p.id === 'gmail'), false, 'Gmail comes from the Google sign-in, not from a placeholder')
     assert.ok(initial.plugins.some((p) => p.id === 'office-docs'))
 
     await assert.rejects(
@@ -186,7 +187,7 @@ test('WorkbenchManager: custom MCP secret redaction & 0600 persistence', async (
     const reloaded = mgr2.getSnapshot()
     assert.equal(reloaded.customPlugins.length, 1)
     assert.ok(!JSON.stringify(reloaded).includes(fakeSecret))
-    assert.equal(reloaded.plugins.find((p) => p.id === 'gmail')?.probe?.status, 'connected')
+    assert.ok(readFileSync(stateFile, 'utf8').includes(fakeSecret), 'the key survives a reload in the private file')
 
     await mgr2.removeCustomPlugin(custom.id)
     assert.equal(mgr2.getSnapshot().customPlugins.length, 0)
@@ -498,11 +499,16 @@ test('HTTP MCP native ACP transport, header secret redaction & missing local std
   assert.equal(filteredRuntime.some((s) => s.id === okPlugin.id), true)
 
   // AcpHost._resolveSessionMcpServers switches between native HTTP and stdio fallback & skips missingTarget
+  const hub = new McpHub({ local: {}, elicit: async () => ({ action: 'decline' }), mode: () => 'readonly', env: () => ({}) })
+  t.after(() => hub.dispose())
   const fakeHost = {
     workbenchManager: mgr,
     _resolveQqMcpServerSpec: () => null,
     _ensureCollabServer: async () => ({ url: 'http://127.0.0.1:1/v1/call', token: 'tok' }),
     workspaceTools: null,
+    _sharedMcps: AcpHost.prototype._sharedMcps,
+    _hubRuns: new Map(),
+    mcpHub: hub,
   }
   const sess = { id: 'sess_test', agentId: 'antigravity', _ephemeral: true }
 
@@ -514,10 +520,10 @@ test('HTTP MCP native ACP transport, header secret redaction & missing local std
     { supportsHttpMcp: true },
   )
   assert.equal(acpHttpList.some((s) => s.name.includes('broken_local')), false, 'broken local stdio MCP must be skipped')
-  const nativeHttpEntry = acpHttpList.find((s) => s.type === 'http')
+  const nativeHttpEntry = acpHttpList.find((s) => s.type === 'http' && s.url.endsWith(httpPlugin.id))
   assert.ok(nativeHttpEntry, 'ACP host must emit native type:http entry when agent supports HTTP MCP')
-  assert.equal(nativeHttpEntry.url, 'https://docs.example.test/mcp')
-  assert.deepEqual(nativeHttpEntry.headers, [{ name: 'Authorization', value: 'Bearer super_secret_header_value_12345' }])
+  assert.match(nativeHttpEntry.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//, 'agents use the shared server on this machine')
+  assert.equal(JSON.stringify(acpHttpList).includes('super_secret_header_value_12345'), false, 'the real key stays in the hub')
   assert.equal('command' in nativeHttpEntry, false)
 
   const acpStdioFallback = await AcpHost.prototype._resolveSessionMcpServers.call(
@@ -530,7 +536,48 @@ test('HTTP MCP native ACP transport, header secret redaction & missing local std
   const fallbackEntry = acpStdioFallback.find((s) => s.name === nativeHttpEntry.name)
   assert.ok(fallbackEntry)
   assert.equal(fallbackEntry.type, undefined)
-  assert.ok(Array.isArray(fallbackEntry.args) && fallbackEntry.args.includes('mcp-remote'))
+  assert.equal(fallbackEntry.env.find((e) => e.name === 'HSOCIAL_MCP_URL')?.value, nativeHttpEntry.url)
+})
+
+test('one of each MCP: found in the agents, shared with all, never mounted twice', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-wb-merge-'))
+  const agents = join(home, 'agents')
+  const plugin = join(home, 'canvas-plugin')
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  for (const dir of ['.claude/plugins', '.gemini/config', '.cursor']) mkdirSync(join(agents, dir), { recursive: true })
+  mkdirSync(plugin)
+  const put = (file, value) => writeFileSync(join(agents, file), JSON.stringify(value))
+  put('.claude/settings.json', { enabledPlugins: { 'canvas@x': true, 'off@x': false } })
+  put('.claude/plugins/installed_plugins.json', { plugins: { 'canvas@x': [{ installPath: plugin }], 'off@x': [{ installPath: join(home, 'off') }] } })
+  writeFileSync(join(plugin, '.mcp.json'), JSON.stringify({ mcpServers: { canvas: { command: 'npx', args: ['-y', '@x/canvas@1.2.0'] } } }))
+  put('.gemini/config/mcp_config.json', { mcpServers: { 'my-canvas': { command: 'npx', args: ['@x/canvas'] } } })
+  put('.cursor/mcp.json', { mcpServers: { notes: { url: 'https://notes.example.test/mcp/' } } })
+
+  const mgr = new WorkbenchManager({ homeDir: join(home, 'wb'), skillRoots: [] })
+  const scan = mgr.scanAgentMcps.bind(mgr)
+  mgr.scanAgentMcps = () => scan(agents)
+  t.after(() => mgr.dispose())
+  await mgr.init()
+  await mgr.mergeAgentMcps()
+  assert.equal(mgr.customPlugins.length, 2, 'the same package under two names is one server')
+  const canvas = mgr.customPlugins.find((p) => p.args.some((a) => a.startsWith('@x/canvas')))
+  assert.deepEqual([...canvas.sourceAgents].sort(), ['antigravity', 'claude-code'])
+  const mounted = (agentId) => mgr.resolveRuntimeMcpServers({ agentId }).filter((s) => !s.official).map((s) => s.id)
+  assert.equal(mounted('codex').length, 2)
+  assert.equal(mounted('claude-code').includes(canvas.id), false, 'Claude Code already has it from its plugin')
+  assert.equal(mounted('cursor').length, 1)
+
+  const again = await mgr.addMcpServer({ name: 'Notes', config: JSON.stringify({ url: 'https://NOTES.example.test/mcp' }) })
+  assert.equal(mgr.customPlugins.length, 2, 'adding it again returns the existing one')
+  // Another key is another account.
+  for (const key of ['one', 'two']) await mgr.addCustomPlugin({ name: `Shop ${key}`, command: 'npx', args: '-y @x/shop', env: { SHOP_KEY: key } })
+  assert.equal(mounted('codex').length, 4)
+
+  await mgr.togglePlugin(canvas.id, false)
+  await mgr.removeCustomPlugin(again.id)
+  await mgr.mergeAgentMcps()
+  assert.equal(mgr.customPlugins.find((p) => p.id === canvas.id).enabled, false, 'switched off stays off')
+  assert.equal(mgr.customPlugins.some((p) => p.url), false, 'removed stays removed')
 })
 
 test('waitForAntigravityNativeMcpsReady handles immediate ready, delayed refresh, timeout and abort', async (t) => {
@@ -686,4 +733,18 @@ test('WorkbenchManager: computer control silent preferences default and persist'
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('an MCP published in the marketplace can be added and asks for its keys', async (t) => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'hsocial-market-mcp-'))
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }))
+  const manager = new WorkbenchManager({ homeDir })
+  await manager.init()
+  t.after(() => manager.dispose())
+  const marketItem = { id: 'github-mcp', kind: 'mcp', name: 'GitHub MCP', mcpSpec: { transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: '' } } }
+  await assert.rejects(manager.addMcpServer({ catalogId: 'github-mcp' }), { code: 'NOT_FOUND' })
+  const added = await manager.addMcpServer({ catalogId: 'github-mcp', marketItem })
+  assert.equal(added.catalogId, 'github-mcp')
+  assert.deepEqual(added.missingEnvKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
+  assert.equal((await manager.addMcpServer({ catalogId: 'github-mcp', marketItem })).id, added.id)
 })

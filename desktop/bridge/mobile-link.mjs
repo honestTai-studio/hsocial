@@ -29,6 +29,7 @@ import {
 } from './mobile-noise.mjs'
 import { REMOTE_METHODS } from './remote-control.mjs'
 import { StreamMux } from './stream-mux.mjs'
+import { probeRelay } from './peer-client.mjs'
 import { manageSpec, runManage } from './remote-manage.mjs'
 
 export const PROTOCOL_VERSION = 1
@@ -172,6 +173,8 @@ const MOBILE_PASSTHROUGH = new Set([
   'bots.handoff',
   'bots.memory.add',
   'bots.memory.delete',
+  'bots.routine.toggle',
+  'bots.routine.delete',
   'bots.draft.create',
   'bots.draft.resolve',
 ])
@@ -216,6 +219,8 @@ const PEER_PROXY_ALLOWLIST = new Set([
   'bots.handoff',
   'bots.memory.add',
   'bots.memory.delete',
+  'bots.routine.toggle',
+  'bots.routine.delete',
   'bots.draft.create',
   'bots.draft.resolve',
   'peer.info',
@@ -242,6 +247,8 @@ const READONLY_FORBIDDEN_METHODS = new Set([
   'bots.handoff',
   'bots.memory.add',
   'bots.memory.delete',
+  'bots.routine.toggle',
+  'bots.routine.delete',
   'bots.draft.create',
   'bots.draft.resolve',
 ])
@@ -367,6 +374,37 @@ export function parseRelaySetting(input) {
   return { origin, accessKey: key || null }
 }
 
+function relaySettings(list, tolerateInvalid = false) {
+  if (!Array.isArray(list)) throw mobileError('USAGE', '中继列表无效')
+  const relays = []
+  for (const item of list) {
+    try {
+      const relay = parseRelaySetting(typeof item === 'string' ? item : item?.origin)
+      if (!relay || relays.some((entry) => entry.origin === relay.origin)) continue
+      if (item.accessKey) {
+        if (typeof item.accessKey !== 'string' || !ACCESS_KEY_RE.test(item.accessKey)) throw mobileError('USAGE', '中继访问密钥格式无效')
+        relay.accessKey = item.accessKey
+      }
+      relays.push(relay)
+      if (relays.length === 4) break
+    } catch (error) {
+      if (!tolerateInvalid) throw error
+    }
+  }
+  return { relays, relay: relays[0]?.origin || '', accessKey: relays[0]?.accessKey || null }
+}
+
+function readSettings(data) {
+  const legacy = { origin: data.relay ?? data.relayUrl, accessKey: ACCESS_KEY_RE.test(data.accessKey) ? data.accessKey : null }
+  return {
+    enabled: data.enabled === true,
+    ...relaySettings(Array.isArray(data.relays) ? data.relays : [legacy], true),
+    hostName: typeof data.hostName === 'string' ? cleanText(data.hostName, 64) : '',
+    // Introduced devices the user removed on this computer. They are not let in again.
+    notIntroduced: Array.isArray(data.notIntroduced) ? data.notIntroduced.filter((id) => /^[0-9a-f]{32}$/.test(id)).slice(-100) : [],
+  }
+}
+
 // ================================================================ session digest（手机首页 / 收件箱用）
 
 const WRITE_HINT = /\b(publish|post|delete|remove|send|comment|reply|follow|unfollow|like|unlike|collect|coin|triple|upload|dm|message|forward|repost|rename|transfer|pay|order)\b|(发布|发帖|删除|撤销|移除|发送|发表|评论|回复|关注|取关|点赞|收藏|投币|三连|上传|私信|转发|分享|重命名|转账|支付|下单|写入|敏感|修改|不可撤销)/i
@@ -462,6 +500,7 @@ export function digestSession(session, running) {
     pending,
     questionCount,
     failed: entries.at(-1)?.kind === 'error',
+    ...(running && session.plan ? { plan: session.plan } : {}),
   }
 }
 
@@ -623,12 +662,16 @@ export class MobileLink {
     this.onDeviceGrantChanged = onDeviceGrantChanged || null
     this.onInboundDeviceRevoked = typeof onInboundDeviceRevoked === 'function' ? onInboundDeviceRevoked : null
     this.onDisabled = typeof onDisabled === 'function' ? onDisabled : null
+    /** Set by computers: remembers a host another computer of the user introduced. */
+    this.onHostIntroduced = null
     this.onReciprocalPeerReady = typeof onReciprocalPeerReady === 'function' ? onReciprocalPeerReady : null
     this.onInboundPeerChange = typeof onInboundPeerChange === 'function' ? onInboundPeerChange : null
     this.onReversePeerEvent = typeof onReversePeerEvent === 'function' ? onReversePeerEvent : null
     this.onStatus = onStatus || (() => {})
     /** RemoteControl, attached once the host's workbench tools exist. */
     this.remote = null
+    /** Introductions, on computers that introduce their devices to each other. */
+    this.introductions = null
     this.dir = homeDir
     this.transfers = homeDir ? new FileTransfers(join(homeDir, 'inbox'), {
       validate: (id) => this.getDeviceGrantState(id), projects: previewProjects,
@@ -662,14 +705,9 @@ export class MobileLink {
     this.log = log || (() => {})
 
     // P1-09: Normalize environment-provided DEFAULT_RELAY immediately so #key= NEVER leaks into public relay fields.
-    let initRelay = { origin: '', accessKey: null }
-    if (typeof defaultRelay === 'string' && defaultRelay.trim()) {
-      try {
-        initRelay = parseRelaySetting(defaultRelay) || initRelay
-      } catch {}
-    }
-    this.defaultRelayOrigin = initRelay.origin
-    this.settings = { enabled: false, relay: initRelay.origin, accessKey: initRelay.accessKey, hostName: '' }
+    const defaults = relaySettings(String(defaultRelay || '').split(','), true)
+    this.defaultRelayOrigin = defaults.relay
+    this.settings = { enabled: false, ...defaults, hostName: '' }
     this.identity = null
     this.identityPromise = null
     this.devices = []
@@ -678,7 +716,8 @@ export class MobileLink {
     this.pairing = null
     /** requestId -> { requestId, pairingId, peer, device, code, expiresAt, timer, peerHostInfo } */
     this.requests = new Map()
-    this.control = null
+    this.controls = new Map()
+    this.servicesStarted = false
     this.lanServer = null
     this.lanAdvertiser = null
     this.lanListening = false
@@ -687,8 +726,6 @@ export class MobileLink {
     this.relayConnection = 'off'
     this.connection = 'off'
     this.lastError = null
-    this.retryDelay = 1000
-    this.retryTimer = null
     this.peers = new Set()
     this.nextRevRpcId = 1
     this.recentInboundEvents = []
@@ -716,23 +753,9 @@ export class MobileLink {
     await ensureSecurePrivateDir(this.dir)
     const s = await readPrivateJsonStrict(this.files.settings)
     if (s && typeof s === 'object') {
-      const savedRaw = s.relay !== undefined ? s.relay : s.relayUrl
-      let relay = { origin: '', accessKey: null }
-      if (typeof savedRaw === 'string' && savedRaw.trim() !== '') {
-        try {
-          relay = parseRelaySetting(savedRaw) || relay
-        } catch {}
-      }
-      const customName = typeof s.hostName === 'string' ? cleanText(s.hostName, 64) : ''
-      this.settings = {
-        enabled: s.enabled === true,
-        relay: relay.origin,
-        accessKey: relay.origin && typeof s.accessKey === 'string' && ACCESS_KEY_RE.test(s.accessKey) ? s.accessKey : relay.accessKey,
-        hostName: customName,
-      }
-      if (!this.explicitHostName && customName) {
-        this.hostName = customName
-      }
+      this.settings = readSettings(s)
+      if (!Array.isArray(s.relays) && this.settings.relay) await this.updateSettings(() => ({}))
+      if (!this.explicitHostName && this.settings.hostName) this.hostName = this.settings.hostName
     }
     const d = await readPrivateJsonStrict(this.files.devices)
     this.devices = normalizeDeviceRecords(d)
@@ -803,13 +826,22 @@ export class MobileLink {
   // ---------------------------------------------------------------- status & settings
 
   advertisedRelays() {
-    if (this.relayPublicOrigin) return [relayOrigin(this.relayPublicOrigin)]
-    if (!this.settings.relay) return []
-    try {
-      return [relayOrigin(this.settings.relay)]
-    } catch {
-      return []
-    }
+    const urls = this.relayStatuses()
+      .sort((left, right) => Number(right.connection === 'online') - Number(left.connection === 'online'))
+      .map((entry) => entry.url)
+    return [...new Set(urls)]
+  }
+
+  relayStatuses() {
+    return this.settings.relays.map(({ origin }, index) => {
+      const control = this.controls.get(origin)
+      return {
+        url: index === 0 && this.relayPublicOrigin ? this.relayPublicOrigin : origin,
+        connection: control?.connection ?? 'off',
+        error: control?.error ?? null,
+        latencyMs: control?.latencyMs ?? null,
+      }
+    })
   }
 
   currentLanAddresses() {
@@ -835,20 +867,15 @@ export class MobileLink {
       // 同一设备同时有局域网与中继连接时，优先标注 lan
       if (!cur || p.transport.kind === 'lan') onlineTransport.set(p.deviceId, p.transport.kind)
     }
-    let safeRelayUrl = ''
-    const rawRelay = this.relayPublicOrigin || this.settings.relay
-    if (rawRelay) {
-      try {
-        safeRelayUrl = relayOrigin(rawRelay)
-      } catch {
-        safeRelayUrl = ''
-      }
-    }
+    const relays = this.relayStatuses()
+    const best = relays.filter((entry) => entry.connection === 'online')
+      .sort((left, right) => (left.latencyMs ?? Infinity) - (right.latencyMs ?? Infinity))[0] ?? relays[0]
     return {
       enabled: this.settings.enabled,
-      relayUrl: safeRelayUrl,
+      relayUrl: best?.url || '',
+      relays,
       defaultRelayUrl: this.defaultRelayOrigin || '',
-      relayHasKey: Boolean(this.settings.accessKey),
+      relayHasKey: Boolean(this.settings.relays[relays.indexOf(best)]?.accessKey),
       connection: this.connection,
       relayConnection: this.relayConnection,
       lanListening: this.lanListening,
@@ -873,6 +900,7 @@ export class MobileLink {
         remoteControl: d.remoteControl === true,
         pairedAt: d.pairedAt,
         lastSeenAt: d.lastSeenAt ?? null,
+        ...(d.introducedBy ? { introducedBy: this.devices.find((x) => x.deviceId === d.introducedBy)?.name ?? '' } : {}),
         online: onlineTransport.has(d.deviceId),
         transport: onlineTransport.get(d.deviceId) ?? null,
       })),
@@ -971,29 +999,29 @@ export class MobileLink {
     return this.persistAtomically(this.files.devices, { v: 2, devices: devicesSnapshot.map((d) => ({ ...d })) })
   }
 
+  updateSettings(change) {
+    const op = this.saveChain.then(() => withFileTransaction(this.files.lock, async () => {
+      const saved = await readPrivateJsonStrict(this.files.settings)
+      const current = saved ? readSettings(saved) : this.settings
+      const next = { ...current, ...change(current) }
+      await writeFileAtomic(this.files.settings, `${JSON.stringify(next, null, 2)}\n`)
+      this.settings = next
+    }))
+    this.saveChain = op.catch(() => {})
+    return op
+  }
+
   async setEnabled({ enabled, relayUrl } = {}) {
-    const nextSettings = { ...this.settings }
-    if (relayUrl !== undefined) {
-      const trimmed = relayUrl === null ? '' : String(relayUrl).trim()
-      if (!trimmed) {
-        nextSettings.relay = ''
-        nextSettings.accessKey = null
-      } else {
-        const parsed = parseRelaySetting(trimmed)
-        const changed = parsed.origin !== nextSettings.relay
-        nextSettings.relay = parsed.origin
-        if (parsed.accessKey) nextSettings.accessKey = parsed.accessKey
-        else if (changed) nextSettings.accessKey = null
-      }
-    }
-    nextSettings.enabled = enabled === true
-    if (nextSettings.enabled && !this.identity) await this.ensureIdentity()
-    await this.persistAtomically(this.files.settings, nextSettings)
-    this.settings = nextSettings
-    this.disconnect()
+    const parsed = relayUrl === undefined ? undefined : parseRelaySetting(relayUrl)
+    if (enabled === true && !this.identity) await this.ensureIdentity()
+    await this.updateSettings(({ relays }) => {
+      if (parsed) parsed.accessKey ||= relays.find((entry) => entry.origin === parsed.origin)?.accessKey || null
+      return { enabled: enabled === true, ...(parsed !== undefined && relaySettings(parsed ? [parsed] : [])) }
+    })
     if (this.settings.enabled) {
       await this.startServices()
     } else {
+      this.disconnect()
       this.cancelPairing(false)
       try {
         this.onInboundDeviceRevoked?.(null)
@@ -1003,6 +1031,14 @@ export class MobileLink {
       } catch {}
     }
     this.emitStatus()
+    return this.status()
+  }
+
+  async setRelays(list) {
+    const targets = relaySettings(list)
+    await this.updateSettings(() => targets)
+    if (this.servicesStarted && this.settings.enabled) this.reconcileRelays()
+    else this.emitStatus()
     return this.status()
   }
 
@@ -1160,7 +1196,7 @@ export class MobileLink {
     })
     const code = this.settings.relay ? shortCode() : null
     const formattedCode = code ? `${code.slice(0, 4)}-${code.slice(4)}` : null
-    this.pairing = { pairingId, psk, expiresAt, link, shortCode: formattedCode, shortCodeAckWs: null, consumed: false }
+    this.pairing = { pairingId, psk, expiresAt, link, shortCode: formattedCode, rejected: new Set(), consumed: false }
     if (code) this.sendControl({ type: 'pair-code', code, link, expiresAt, pairingId })
     this.emitStatus()
     return { pairingId, link, shortCode: formattedCode, expiresAt }
@@ -1192,9 +1228,7 @@ export class MobileLink {
     if (!cleaned || looksLikeBareIp(cleaned)) {
       throw mobileError('USAGE', '请输入有效的电脑名称（不能是空白或纯 IP 地址）')
     }
-    const nextSettings = { ...this.settings, hostName: cleaned }
-    await this.persistAtomically(this.files.settings, nextSettings)
-    this.settings = nextSettings
+    await this.updateSettings(() => ({ hostName: cleaned }))
     this.hostName = cleaned
     if (this.lanListening && this.lanActualPort && this.advertiseLan && this.identity) {
       this.lanAdvertiser?.stop()
@@ -1633,7 +1667,7 @@ export class MobileLink {
       const idx = current.findIndex((d) => d.deviceId === id)
       if (idx < 0) return { changed: false, found: false }
       const nextGrant = normalizePeerGrant(grant)
-      const next = current.map((d, i) => (i === idx ? { ...d, grant: nextGrant } : d))
+      const next = current.map((d, i) => (i === idx ? { ...d, grant: nextGrant, ...(d.introducedBy && { grantSetHere: true }) } : d))
       return { changed: true, found: true, grant: nextGrant, devices: next }
     })
     if (!result.found) return { ok: false }
@@ -1659,14 +1693,23 @@ export class MobileLink {
     return { ok: true, remoteControl: on }
   }
 
-  async revokeDevice(deviceId) {
+  /** A device the user removed here stays away until it is paired by hand. */
+  async declineIntroduced(id) {
+    if (id) await this.updateSettings((s) => ({ notIntroduced: [...(s.notIntroduced ?? []).filter((x) => x !== id), id].slice(-100) }))
+  }
+
+  async revokeDevice(deviceId, { withdrawn = false } = {}) {
     const id = String(deviceId || '')
+    // Removing a computer also removes the devices it introduced.
+    const gone = this.devices.filter((d) => d.introducedBy === id).map((d) => d.deviceId)
     const result = await this.mutateDevices((current) => {
       const next = current.filter((d) => d.deviceId !== id)
       if (next.length === current.length) return { changed: false, removed: false }
-      return { changed: true, removed: true, devices: next }
+      return { changed: true, removed: true, introduced: Boolean(current.find((d) => d.deviceId === id).introducedBy), devices: next }
     })
     if (!result.removed) return { ok: false }
+    if (result.introduced && !withdrawn) await this.declineIntroduced(id)
+    for (const other of gone) await this.revokeDevice(other, { withdrawn: true })
     this.remote?.release(id)
     const nextEpoch = (this.deviceGrantEpochs.get(id) || 1) + 1
     this.deviceGrantEpochs.set(id, nextEpoch)
@@ -1680,6 +1723,76 @@ export class MobileLink {
     this.reconcileEntitlements({ silent: true })
     this.emitStatus()
     return { ok: true }
+  }
+
+  /**
+   * A computer the user paired with full access lists the user's other devices, which may then connect
+   * here directly. The list is complete: devices it no longer names lose the access it gave them.
+   * Devices paired here by hand are never touched, and nobody gets more than the introducer has.
+   */
+  async _introduce(peer, { devices = [], hosts = [] }) {
+    const by = this.devices.find((d) => d.deviceId === peer.deviceId)
+    if (!by || by.role !== 'peer' || by.introducedBy || normalizePeerGrant(by.grant) !== 'full') throw mobileError('restricted', '只有直接配对并有完全访问权限的电脑可以介绍设备')
+    // Servers are controlled, they do not decide who controls this computer.
+    if (!this.headless && by.platform === 'linux') throw mobileError('restricted', '服务器不能为这台电脑介绍设备')
+    const wanted = new Map()
+    for (const raw of (Array.isArray(devices) ? devices : []).slice(0, MAX_DEVICES_HARD_CAP)) {
+      const key = Buffer.from(String(raw?.staticKey || ''), 'base64url')
+      if (key.length !== 32 || raw.platform === 'linux') continue
+      const deviceId = deviceIdFor(key), role = raw.role === 'peer' ? 'peer' : 'mobile'
+      if (deviceId === by.deviceId || deviceId === deviceIdFor(this.identity.staticKey.publicKey) || this.settings.notIntroduced?.includes(deviceId)) continue
+      const hostId = String(raw.hostId || '').toLowerCase()
+      wanted.set(deviceId, {
+        deviceId, staticKey: b64u(key), hostId: role === 'peer' && HOST_ID_RE.test(hostId) ? hostId : null, role,
+        name: cleanText(raw.name, 40) || (role === 'peer' ? '远程主机' : 'iPhone'), model: cleanText(raw.model, 40),
+        platform: cleanText(raw.platform, 24) || (role === 'peer' ? 'unknown' : 'ios'), grant: normalizePeerGrant(raw.grant),
+      })
+    }
+    const lowered = [], removed = []
+    const result = await this.mutateDevices((current) => {
+      const at = new Date().toISOString(), before = JSON.stringify(current), limits = this._effectiveLimits()
+      const next = current.filter((d) => {
+        const keep = d.introducedBy !== by.deviceId || wanted.has(d.deviceId)
+        if (!keep) removed.push(d.deviceId)
+        return keep
+      })
+      for (const want of wanted.values()) {
+        const old = next.find((d) => d.deviceId === want.deviceId)
+        if (old && old.introducedBy !== by.deviceId) continue
+        if (old) {
+          // A lower grant chosen on this computer stays.
+          const grant = old.grantSetHere ? tighterGrant(old.grant, want.grant) : want.grant
+          if (grant !== old.grant) lowered.push([old.deviceId, grant])
+          Object.assign(old, { name: want.name, model: want.model, hostId: want.hostId ?? old.hostId ?? null, grant })
+        } else if (next.length < (limits.enforceTotalCap ? MAX_DEVICES : limits.maxCombinedDevices)) {
+          next.push({ ...want, remoteControl: false, introducedBy: by.deviceId, pairedAt: at, lastSeenAt: null })
+        }
+      }
+      return JSON.stringify(next) === before ? { changed: false } : { changed: true, devices: next }
+    })
+    for (const [id, grant] of lowered) this._applyLiveGrantChange(id, grant)
+    for (const id of removed) {
+      this.remote?.release(id)
+      this.deviceGrantEpochs.set(id, (this.deviceGrantEpochs.get(id) || 1) + 1)
+      for (const open of [...this.peers]) if (open.deviceId === id) this.closePeer(open, 'removed')
+      try { this.onInboundDeviceRevoked?.(id) } catch {}
+      try { this.onDeviceGrantChanged?.(id, null, this.deviceGrantEpochs.get(id)) } catch {}
+    }
+    // Only outbound: knowing a host lets this computer call it, not the other way round.
+    if (!this.headless) for (const host of (Array.isArray(hosts) ? hosts : []).slice(0, MAX_DEVICES_HARD_CAP)) {
+      const key = Buffer.from(String(host?.hostStatic || ''), 'base64url')
+      if (key.length === 32 && HOST_ID_RE.test(String(host.hostId)) && !this.settings.notIntroduced?.includes(deviceIdFor(key))) this.onHostIntroduced?.(host)
+    }
+    if (result.changed) {
+      this.reconcileEntitlements({ silent: true })
+      this.emitStatus()
+    }
+    return { accepted: result.devices.filter((d) => wanted.has(d.deviceId)).map((d) => d.deviceId) }
+  }
+
+  /** Tells connected phones about paired hosts again, e.g. after one can be reached directly. */
+  async emitPeers() {
+    if (this.listMeshPeers) this.forwardEvent({ channel: 'peers:status', status: { peers: await this.listMeshPeers() } })
   }
 
   async renameDevice(deviceId, name) {
@@ -1699,8 +1812,12 @@ export class MobileLink {
 
   // ---------------------------------------------------------------- LAN direct TCP + optional self-hosted relay
 
-  syncConnectionState(error = null) {
-    if (error !== undefined) this.lastError = error
+  syncConnectionState() {
+    const controls = [...this.controls.values()]
+    this.relayConnection = controls.some((entry) => entry.connection === 'online') ? 'online'
+      : controls.some((entry) => entry.connection === 'connecting') ? 'connecting'
+        : controls.length ? 'error' : 'off'
+    this.lastError = this.relayConnection === 'error' ? controls[0].error : null
     if (!this.settings.enabled || this.disposed) {
       this.connection = 'off'
       this.lastError = null
@@ -1715,13 +1832,11 @@ export class MobileLink {
 
   async startServices() {
     if (this.disposed || !this.settings.enabled) return
-    await this.startLanServer()
-    if (this.settings.relay) {
-      this.connect()
-    } else {
-      this.relayConnection = 'off'
-      this.syncConnectionState(this.lanListening ? null : this.lanError)
-    }
+    this.startingLan ??= this.startLanServer().finally(() => { this.startingLan = null })
+    await this.startingLan
+    if (this.disposed || !this.settings.enabled) return
+    this.servicesStarted = true
+    this.reconcileRelays()
   }
 
   startLanServer() {
@@ -1797,27 +1912,65 @@ export class MobileLink {
     }
   }
 
-  setConnection(state, error = null) {
-    this.relayConnection = state
-    this.syncConnectionState(error)
+  reconcileRelays() {
+    for (const control of this.controls.values()) {
+      if (!this.settings.relays.some((entry) => entry.origin === control.origin && entry.accessKey === control.accessKey)) {
+        this.stopControl(control)
+      }
+    }
+    for (const relay of this.settings.relays) {
+      if (this.controls.has(relay.origin)) continue
+      const control = { ...relay, connection: 'connecting', error: null, retryDelay: 1000, ws: null }
+      this.controls.set(relay.origin, control)
+    }
+    for (const control of this.controls.values()) {
+      if (!control.ws && !control.retryTimer) this.connect(control)
+    }
+    this.syncConnectionState()
+    const relays = this.advertisedRelays()
+    for (const peer of this.peers) {
+      if (peer.stage === 'open') this.sendSecure(peer, { type: 'event', event: { channel: 'host:updated', hostName: this.hostName, relays } })
+    }
   }
 
-  connect() {
-    if (this.disposed || !this.settings.enabled || !this.settings.relay || this.control) return
-    if (typeof this.WebSocketImpl !== 'function') return this.setConnection('error', '当前运行时不支持 WebSocket')
-    this.setConnection('connecting', null)
-    const origin = this.settings.relay
+  stopControl(control) {
+    this.controls.delete(control.origin)
+    clearTimeout(control.retryTimer)
+    clearTimeout(control.readyTimer)
+    clearInterval(control.pingTimer)
+    this.pairing?.rejected.delete(control.origin)
+    const ws = control.ws
+    control.ws = null
+    try { ws?.close(1000) } catch {}
+  }
+
+  connect(control) {
+    const { origin } = control
+    if (this.disposed || !this.settings.enabled || this.controls.get(origin) !== control || control.ws) return
+    control.connection = 'connecting'
+    control.error = null
+    this.syncConnectionState()
     const id = this.identity.hostId
     let ws
     try {
       ws = new this.WebSocketImpl(wsUrl(origin, `/v1/hosts/${id}`))
-    } catch (error) {
-      this.setConnection('error', cleanText(error?.message || '无法连接自建中继', 200))
-      return this.scheduleReconnect()
+    } catch {
+      return this.scheduleReconnect(control, '无法连接自建中继')
     }
-    this.control = ws
+    control.ws = ws
+    control.readyTimer = setTimeout(() => {
+      if (control.ws !== ws) return
+      try { ws.close() } catch {}
+    }, 12_000)
+    control.readyTimer.unref?.()
+    const measure = async () => {
+      const latency = await probeRelay(origin)
+      if (control.ws !== ws) return
+      control.latencyMs = latency
+      this.emitStatus()
+    }
     ws.addEventListener('message', (event) => {
-      if (this.control !== ws || typeof event.data !== 'string') return
+      if (control.ws !== ws || typeof event.data !== 'string') return
       let msg
       try {
         msg = JSON.parse(event.data)
@@ -1826,9 +1979,10 @@ export class MobileLink {
       }
       switch (msg?.type) {
         case 'challenge': {
-          const text = `hsocial-relay/1\n${origin}\n${id}\n${String(msg.nonce || '')}`
+          const signOrigin = origin === this.settings.relay && this.relayPublicOrigin ? this.relayPublicOrigin : origin
+          const text = `hsocial-relay/1\n${signOrigin}\n${id}\n${String(msg.nonce || '')}`
           const sendSignIn = (tok) => {
-            if (this.control !== ws || ws.readyState !== 1) return
+            if (control.ws !== ws || ws.readyState !== 1) return
             ws.send(
               JSON.stringify({
                 type: 'sign-in',
@@ -1838,25 +1992,27 @@ export class MobileLink {
               }),
             )
           }
-          if (this.settings.accessKey) {
-            sendSignIn(this.settings.accessKey)
-          } else {
-            sendSignIn('')
-          }
+          sendSignIn(control.accessKey)
           break
         }
         case 'ready':
-          this.retryDelay = 1000
-          this.setConnection('online', null)
+          if (control.connection === 'online' || ws.readyState !== 1) break
+          clearTimeout(control.readyTimer)
+          control.retryDelay = 1000
+          control.connection = 'online'
+          this.syncConnectionState()
+          void measure()
+          control.pingTimer = setInterval(measure, 300_000)
+          control.pingTimer.unref?.()
           ws.send(JSON.stringify({ type: 'profile', profile: { key: b64u(this.identity.staticKey.publicKey), name: this.hostName, platform: process.platform } }))
           // P1-04: 绑定当前中继连接 ws；若控制连接重连（服务端已清空旧连接短码），在配对未消费且未过期时重新向新连接注册
           if (
             this.pairing &&
             !this.pairing.consumed &&
-            this.pairing.shortCodeAckWs !== ws &&
             this.pairing.expiresAt > Date.now() &&
             this.pairing.shortCode
           ) {
+            this.pairing.rejected.delete(origin)
             const code = this.pairing.shortCode.replace('-', '')
             ws.send(
               JSON.stringify({
@@ -1870,16 +2026,15 @@ export class MobileLink {
           }
           break
         case 'pair-code-ack':
-          if (this.control === ws && this.pairing && !this.pairing.consumed && this.pairing.shortCode) {
+          if (control.connection === 'online' && this.pairing && !this.pairing.consumed && this.pairing.shortCode) {
             const expected = this.pairing.shortCode.replace('-', '')
             const idMatches = typeof msg.pairingId === 'string' && msg.pairingId === this.pairing.pairingId
             const codeMatches = typeof msg.code === 'string' && msg.code === expected
             if (idMatches && codeMatches) {
-              if (msg.ok) {
-                this.pairing.shortCodeAckWs = ws
-              } else {
+              if (msg.ok === true) this.pairing.rejected.delete(origin)
+              if (msg.ok === false) this.pairing.rejected.add(origin)
+              if (this.settings.relays.every((entry) => this.pairing.rejected.has(entry.origin))) {
                 this.pairing.shortCode = null
-                this.pairing.shortCodeAckWs = null
                 this.lastError = '配对短码注册失败或发生冲突，请重新生成配对码'
                 this.emitStatus()
               }
@@ -1887,10 +2042,10 @@ export class MobileLink {
           }
           break
         case 'incoming':
-          if (typeof msg.token === 'string') this.acceptDevice(origin, id, msg.token)
+          if (control.connection === 'online' && typeof msg.token === 'string') this.acceptDevice(origin, id, msg.token)
           break
         case 'drain':
-          this.lastError = '自建中继正在维护，稍后自动重连'
+          control.error = '自建中继正在维护，稍后自动重连'
           try {
             ws.close(1000)
           } catch {}
@@ -1900,27 +2055,32 @@ export class MobileLink {
       }
     })
     ws.addEventListener('close', (event) => {
-      if (this.control !== ws) return
-      this.control = null
-      if (!this.settings.enabled || !this.settings.relay || this.disposed) return this.setConnection('off', null)
+      if (control.ws !== ws) return
+      control.ws = null
+      clearTimeout(control.readyTimer)
+      clearInterval(control.pingTimer)
       const reasons = {
         4401: '自建中继拒绝登录：访问密钥不对或已重置',
         4403: '自建中继拒绝了这台电脑',
         4409: '同一台电脑在另一处登录了中继',
         4429: '连接过于频繁，稍后重试',
       }
-      this.setConnection('error', reasons[event?.code] || this.lastError || '自建中继连接已断开，正在重连')
-      this.scheduleReconnect(event?.code === 4409 ? 30_000 : undefined)
+      this.scheduleReconnect(control, reasons[event?.code] || control.error || '自建中继连接已断开，正在重连', event?.code === 4409 ? 30_000 : 0)
     })
     ws.addEventListener('error', () => {})
   }
 
-  scheduleReconnect(min) {
-    clearTimeout(this.retryTimer)
-    const delay = Math.max(min || 0, this.retryDelay)
-    this.retryDelay = Math.min(30_000, this.retryDelay * 2)
-    this.retryTimer = setTimeout(() => this.connect(), delay)
-    this.retryTimer.unref?.()
+  scheduleReconnect(control, error, min = 0) {
+    control.connection = 'error'
+    control.error = error
+    control.latencyMs = null
+    control.retryTimer = setTimeout(() => {
+      control.retryTimer = null
+      this.connect(control)
+    }, Math.max(min, control.retryDelay))
+    control.retryDelay = Math.min(30_000, control.retryDelay * 2)
+    control.retryTimer.unref?.()
+    this.syncConnectionState()
   }
 
   clearSummaryTimers() {
@@ -1930,15 +2090,10 @@ export class MobileLink {
   }
 
   disconnect() {
-    clearTimeout(this.retryTimer)
-    this.retryTimer = null
+    this.servicesStarted = false
+    for (const control of this.controls.values()) this.stopControl(control)
     this.clearSummaryTimers()
     this.stopLanServer()
-    const ws = this.control
-    this.control = null
-    try {
-      ws?.close(1000)
-    } catch {}
     for (const peer of [...this.peers]) this.closePeer(peer, null)
     for (const r of this.requests.values()) clearTimeout(r.timer)
     this.requests.clear()
@@ -1949,9 +2104,11 @@ export class MobileLink {
   }
 
   sendControl(obj) {
-    try {
-      if (this.control?.readyState === 1) this.control.send(JSON.stringify(obj))
-    } catch {}
+    for (const control of this.controls.values()) {
+      try {
+        if (control.connection === 'online' && control.ws?.readyState === 1) control.ws.send(JSON.stringify(obj))
+      } catch {}
+    }
   }
 
   // ---------------------------------------------------------------- per-device transport (LAN TCP / Relay WS) + Noise responder
@@ -2559,7 +2716,8 @@ export class MobileLink {
     if (!device || !this._checkPeerEligibility(peer).ok) return 'unpaired'
     const grant = normalizePeerGrant(device.grant)
     if (tighterGrant(ceiling, grant) === 'readonly') return 'readonly'
-    return device.remoteControl === true ? null : 'switch'
+    // Nobody sits at a server to flip the switch, and full access can run any command there anyway.
+    return device.remoteControl === true || (this.headless && grant === 'full') ? null : 'switch'
   }
 
   async _handleRemote(peer, method, params) {
@@ -2720,7 +2878,7 @@ export class MobileLink {
           return { peers: [], allowPeerMesh: false }
         }
         const list = await this.listMeshPeers()
-        return { peers: Array.isArray(list) ? list : [], allowPeerMesh: true }
+        return { peers: (Array.isArray(list) ? list : []).map((p) => ({ ...p, direct: this.introductions?.route(p.hostId, peer.deviceId) ?? null })), allowPeerMesh: true }
       }
       case 'mobile.peers.subscribe': {
         if (!this._effectiveLimits().allowPeerMesh || !this.subscribeMeshPeer) {
@@ -2848,6 +3006,8 @@ export class MobileLink {
           ...extra,
         }
       }
+      case 'mesh.introduce':
+        return this._introduce(peer, params)
       case 'peer.collab': {
         if (peer.role !== 'peer') throw mobileError('restricted', '仅配对电脑或 Linux 节点可发起跨机 Agent 协作')
         if (!this._effectiveLimits().allowPeerMesh) {
@@ -3142,7 +3302,7 @@ export class MobileLink {
             : []
           for (const peer of open) {
             if (peer.role === 'mobile') {
-              this.sendSecure(peer, { type: 'event', event: { channel: 'peers:status', peers: compactPeers } })
+              this.sendSecure(peer, { type: 'event', event: { channel: 'peers:status', peers: compactPeers.map((p) => ({ ...p, direct: this.introductions?.route(p.hostId, peer.deviceId) ?? null })) } })
             }
           }
         }

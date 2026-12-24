@@ -2,6 +2,7 @@ import { ensureIsolatedAgentWorkspace } from './cli-runner.mjs'
 import { WorkspaceTerminals } from './workspace-terminals.mjs'
 import { WorkspaceComputer } from './workspace-computer.mjs'
 import { WorkspaceBrowser } from './workspace-browser.mjs'
+import { WorkspaceSimulator } from './workspace-simulator.mjs'
 
 // An agent drives a tool through short calls; keep "in use" lit between them.
 const AGENT_USE_LINGER_MS = 6000
@@ -12,6 +13,7 @@ export class WorkspaceTools {
   usage = new Map()
   terminals = new WorkspaceTerminals()
   computer = new WorkspaceComputer()
+  simulator = new WorkspaceSimulator()
   closed = false
   constructor(host, reservedPorts) {
     this.host = host
@@ -113,6 +115,7 @@ export class WorkspaceTools {
     }
     if (kind === 'computer') return this.computer.call(scope, action, params)
     if (kind === 'browser') return this.browser.call(scope, action, params)
+    if (kind === 'simulator') return this.simulator.call(scope, action, params)
     throw new Error('未知工作台工具')
   }
 
@@ -132,5 +135,6 @@ export class WorkspaceTools {
     await (this.computer.dispose ? this.computer.dispose() : this.computer.clear())
     this.terminals.dispose()
     await this.browser.dispose()
+    await this.simulator.dispose()
   }
 }

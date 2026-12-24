@@ -61,7 +61,8 @@ hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器�
 | `bridge/workspace-tools.mjs`、`bridge/workspace-{terminals,browser,computer}.mjs`、`native/WorkspaceControl.swift` | 项目 PTY 终端、内置浏览器自动化与 macOS 后台窗口静默控制 |
 | `bridge/execution-context.mjs`、`bridge/acp-host.mjs` | 工作区隔离、权限校验、重试机制与各 Agent 适配器 |
 | `bridge/file-transfers.mjs`、`bridge/file-preview.mjs`、`src-tauri/src/downloads.rs` | 分块加密文件传输、SHA-256 校验、多格式预览与原生保存 |
-| `bridge/bot-manager.mjs`、`bridge/agent-collab-mcp.mjs` | 常驻助理、后台任务与 `workbench_agents` 跨机协作 MCP |
+| `bridge/bot-manager.mjs`、`bridge/agent-collab-mcp.mjs` | 常驻助理（只在服务器上运行）、后台任务与 `workbench_agents` 跨机协作 MCP |
+| `bridge/bot-routines.mjs`、`bridge/google-{auth,connect,mcp}.mjs`、`bridge/mcp-hub.mjs` | 助理定时任务、Google 登录与官方 MCP、同一台机器上共用的 MCP |
 | `bridge/workbench-manager.mjs`、`bridge/provider-switch.mjs` | 项目管理、市场插件/MCP、技能与模型供应商切换 |
 
 ---

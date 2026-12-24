@@ -773,7 +773,8 @@ export function HsocialComposer({
     ['doc-artifact', 'fix-and-test', 'artifact'].includes(p.id) && (text.includes(p.prompt) || (p.enPrompt && text.includes(p.enPrompt))))
   const workspaceWrite = allowedModes.find((m) => m.tier === 'confirm_writes')
   const canSend = (hasText || hasAttachments || hasQuotes) && !uploading && !submitting && !warning
-  const supportsLiveSteer = currentAgent?.capabilities ? currentAgent.capabilities.steering === 'supported' : selectedAgentId === 'antigravity'
+  const supportsLiveSteer = (currentAgent?.capabilities ? currentAgent.capabilities.steering === 'supported' : selectedAgentId === 'antigravity') &&
+    currentAgent?.prefs?.followUp !== 'queue'
   const pickerPlacement = variant === 'hero' ? 'bottom' : 'top'
 
   return (
@@ -1129,8 +1130,6 @@ export function HsocialComposer({
         {variant === 'thread' && telemetry && (telemetry.turnCount > 0 || telemetry.contextReported) && (() => {
           const pct = telemetry.contextPct
           const tone = pct >= 85 ? 'var(--danger)' : pct >= 70 ? 'var(--fox-ink)' : 'var(--text-tertiary)'
-          const done = plan?.entries.filter((e) => e.status === 'completed').length ?? 0
-          const current = plan?.entries.find((e) => e.status === 'in_progress')
           return (
             <button
               type="button"
@@ -1155,14 +1154,6 @@ export function HsocialComposer({
               )}
               {telemetry.cost && telemetry.cost.amount > 0 && (
                 <span className="tabular hidden shrink-0 @[420px]:inline">${telemetry.cost.amount.toFixed(2)}</span>
-              )}
-              {plan && plan.entries.length > 0 && (
-                <span className="flex min-w-0 items-center gap-1">
-                  <span className="tabular shrink-0 font-medium" style={{ color: running ? 'var(--accent)' : 'var(--text-secondary)' }}>
-                    {t('步骤', 'Steps')} {done}/{plan.entries.length}
-                  </span>
-                  {running && current && <span className="truncate">· {current.content}</span>}
-                </span>
               )}
             </button>
           )

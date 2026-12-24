@@ -1,4 +1,4 @@
-import { FilePenLine, Globe, Hand, Monitor, Square, SquareTerminal, Undo2 } from 'lucide-react'
+import { Eye, FilePenLine, Globe, Hand, Monitor, Smartphone, Square, SquareTerminal, Undo2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { rpc } from '../lib/api'
 import { useDesktopI18n } from '../lib/i18n'
@@ -10,9 +10,11 @@ import type { SidePanelTab } from './SidePanel'
 type Activity =
   | { kind: 'computer'; name: string; held: boolean; idle: boolean }
   | { kind: 'browser'; label: string }
+  | { kind: 'simulator' }
   | { kind: 'edit'; label: string; since: number }
   | { kind: 'terminal'; label: string; since: number }
 
+const SIMULATOR_RE = /DeviceInteraction/
 const BROWSER_RE = /\b(browser|navigate|playwright|chrome|page\.|snapshot|screenshot)\b/i
 const EDIT_TOOL_RE = /^(?:write|create|edit|multiedit|notebookedit|apply_patch|str_replace_editor|preparing file)\b/i
 const PLACEHOLDER_LABEL_RE = /^(?:terminal|preparing file(?:\.\.\.|…)?|tool|执行工具)$/i
@@ -86,6 +88,7 @@ export function AgentLiveDock({
       if (e.kind !== 'tool' || e.status !== 'running') continue
       const label = pickToolLabel(e.title, e.command)
       const text = `${e.title} ${e.command}`
+      if (SIMULATOR_RE.test(text)) return { kind: 'simulator' }
       if (BROWSER_RE.test(text)) return { kind: 'browser', label }
       const since = Date.parse(e.at) || Date.now()
       if (e.category === 'edit' || EDIT_TOOL_RE.test(label) || EDIT_TOOL_RE.test(e.command || '')) {
@@ -123,6 +126,7 @@ export function AgentLiveDock({
   const icon =
     activity.kind === 'computer'
       ? <Monitor size={13} />
+      : activity.kind === 'simulator' ? <Smartphone size={13} />
       : activity.kind === 'browser'
         ? <Globe size={13} />
         : activity.kind === 'edit'
@@ -154,6 +158,8 @@ export function AgentLiveDock({
             : activity.idle
               ? t('Agent 可以控制这台电脑', 'Agent can control this computer')
               : t(`Agent 正在使用「${activity.name}」`, `Agent is using "${activity.name}"`)
+          : activity.kind === 'simulator'
+            ? t('Agent 正在操作 iOS 模拟器', 'Agent is using the iOS Simulator')
           : activity.kind === 'browser'
             ? <>{t('Agent 正在操作浏览器', 'Agent is using the browser')} <span style={{ color: 'var(--text-tertiary)' }}>· {activity.label}</span></>
             : activity.kind === 'edit'
@@ -161,10 +167,15 @@ export function AgentLiveDock({
               : <>{t('正在执行', 'Running')} <code className="font-mono-code" style={{ color: 'var(--text-primary)' }}>{activity.label}</code></>}
       </span>
       {hasTimer && <span className="tabular shrink-0 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{elapsed}s</span>}
+      {onOpenPanel && local && activity.kind === 'computer' && (
+        <DockButton onClick={() => onOpenPanel('computer')} title={t('在右侧实时观看 Agent 操作软件的过程', 'Watch live app projection in the side panel')}>
+          <Eye size={11} />{t('观看', 'Watch')}
+        </DockButton>
+      )}
       {onOpenPanel && local && activity.kind !== 'computer' && (
         <DockButton
           onClick={() => {
-            if (activity.kind === 'browser') onOpenPanel('browser')
+            if (activity.kind === 'browser' || activity.kind === 'simulator') onOpenPanel(activity.kind)
             else onOpenPanel('terminal', { focusAgent: true })
           }}
         >

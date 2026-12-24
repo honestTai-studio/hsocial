@@ -104,16 +104,12 @@ export const AGENT_LIFECYCLE_CATALOG = Object.freeze({
   kimi: Object.freeze({
     id: 'kimi',
     name: 'Kimi Code',
-    strategy: 'manual',
-    npmPackage: null,
+    strategy: 'npm',
+    npmPackage: '@moonshot-ai/kimi-code',
     binaryNames: Object.freeze(['kimi']),
-    supportsAutoInstall: false,
-    supportsAutoUpdate: false,
+    supportsAutoInstall: true,
+    supportsAutoUpdate: true,
     homepage: 'https://code.kimi.com',
-    manualGuide: Object.freeze({
-      zh: '请前往 Kimi Code 官方页面获取桌面安装器，安装完成后重新检测即可接入。',
-      en: 'Download the official installer from Kimi Code, then click Rescan to detect it.',
-    }),
   }),
 })
 
@@ -417,6 +413,11 @@ function createPublicError(message, code = 'AGENT_ERROR') {
   return err
 }
 
+function cleanPrefs(raw) {
+  const text = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : null)
+  return { followUp: ['steer', 'queue'].includes(raw?.followUp) ? raw.followUp : null, modelId: text(raw?.modelId), effort: text(raw?.effort) }
+}
+
 function defaultState() {
   return {
     autoUpdateEnabled: true,
@@ -430,6 +431,8 @@ function defaultState() {
       lastStep: 0,
     },
     agents: {},
+    /** agentId -> { followUp, modelId, effort } chosen by the user */
+    prefs: {},
   }
 }
 
@@ -503,6 +506,8 @@ export class AgentManager {
           lastStep: Number.isSafeInteger(ob.lastStep) && ob.lastStep >= 0 && ob.lastStep <= 10 ? ob.lastStep : 0,
         },
         agents: agentsOut,
+        prefs: Object.fromEntries(Object.entries(parsed.prefs && typeof parsed.prefs === 'object' ? parsed.prefs : {})
+          .filter(([id]) => Object.hasOwn(AGENT_LIFECYCLE_CATALOG, id)).map(([id, p]) => [id, cleanPrefs(p)])),
       }
     } catch {
       return base
@@ -526,7 +531,27 @@ export class AgentManager {
     }
   }
 
-  updateSettings({ autoUpdateEnabled, checkIntervalHours } = {}) {
+  /** How the user wants this agent to behave. */
+  agentPrefs(agentId) {
+    return this.state.prefs[agentId] ?? cleanPrefs()
+  }
+
+  /** The user's model stands in for the default one everywhere a default is used. */
+  applyPrefs(agent) {
+    const { modelId, effort } = this.agentPrefs(agent.id)
+    if (!modelId || !agent.models?.some((m) => m.id === modelId)) return agent
+    return {
+      ...agent, defaultModel: modelId,
+      models: agent.models.map((m) => (m.id === modelId && effort && m.efforts?.includes(effort) ? { ...m, defaultEffort: effort } : m)),
+      ...(effort && (agent.models.find((m) => m.id === modelId).efforts ?? agent.efforts)?.includes(effort) ? { defaultEffort: effort } : {}),
+    }
+  }
+
+  updateSettings({ autoUpdateEnabled, checkIntervalHours, agentId, prefs } = {}) {
+    if (agentId !== undefined) {
+      if (!Object.hasOwn(AGENT_LIFECYCLE_CATALOG, String(agentId))) throw createPublicError('未知的智能体', 'USAGE')
+      this.state.prefs[agentId] = cleanPrefs({ ...this.agentPrefs(agentId), ...(prefs && typeof prefs === 'object' ? prefs : {}) })
+    }
     if (typeof autoUpdateEnabled === 'boolean') {
       this.state.autoUpdateEnabled = autoUpdateEnabled
     }
@@ -666,6 +691,7 @@ export class AgentManager {
       supportsAutoUpdate: Boolean(spec?.supportsAutoUpdate),
       homepage: spec?.homepage || null,
       manualGuide: spec?.manualGuide || null,
+      prefs: this.agentPrefs(agentInfo.id),
       lastCheckedAt: cachedMeta.checkedAt || null,
       lastUpdatedAt: cachedMeta.lastUpdatedAt || null,
       job: this.getPublicJob(agentInfo.id),

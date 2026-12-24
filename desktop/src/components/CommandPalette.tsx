@@ -15,6 +15,8 @@ interface CommandPaletteProps {
   onNewSession: () => void
   onTerminal?: () => void
   onBrowser?: () => void
+  onComputer?: () => void
+  onSimulator?: () => void
   onOpenSettings: () => void
   onOpenOnboarding?: () => void
   onSelectAgentModel: (agentId: string, modelId: string) => void
@@ -37,7 +39,7 @@ export function CommandPalette({
   desktops = [],
   onSelectTab,
   onNewSession,
-  onTerminal, onBrowser,
+  onTerminal, onBrowser, onComputer, onSimulator,
   onOpenSettings,
   onOpenOnboarding,
   onSelectAgentModel,
@@ -71,6 +73,13 @@ export function CommandPalette({
         label: t('前往：个人助理', 'Go to: Assistants'),
         subtitle: t('持续记忆的个人助理与专职分身对话', 'Persistent chat with personal assistants'),
         onRun: () => onSelectTab('bots'),
+      },
+      {
+        id: 'tab:artifacts',
+        kind: 'tab',
+        label: t('前往：Artifact', 'Go to: Artifacts'),
+        subtitle: t('查看本机所有 AI 生成的网页、文档、表格和视频', 'Everything agents made on this computer'),
+        onRun: () => onSelectTab('artifacts'),
       },
       {
         id: 'tab:projects',
@@ -121,10 +130,12 @@ export function CommandPalette({
       },
     ]
 
-    if (onTerminal && onBrowser) tabs.splice(1, 0,
-      { id: 'act:terminal', kind: 'new', label: t('打开项目终端', 'Open terminal'), subtitle: 'Terminal', badge: formatShortcut('mod+`'), onRun: onTerminal },
-      { id: 'act:browser', kind: 'new', label: t('打开浏览器', 'Open browser'), subtitle: 'Browser', onRun: onBrowser },
-    )
+    const toolItems: Entry[] = []
+    if (onTerminal) toolItems.push({ id: 'act:terminal', kind: 'new', label: t('打开项目终端', 'Open terminal'), subtitle: 'Terminal', badge: formatShortcut('mod+`'), onRun: onTerminal })
+    if (onBrowser) toolItems.push({ id: 'act:browser', kind: 'new', label: t('打开浏览器', 'Open browser'), subtitle: 'Browser', onRun: onBrowser })
+    if (onComputer) toolItems.push({ id: 'act:computer', kind: 'new', label: t('打开软件投影（观看电脑操作）', 'Open live app projection'), subtitle: 'Computer Projection', onRun: onComputer })
+    if (onSimulator) toolItems.push({ id: 'act:simulator', kind: 'new', label: t('打开 iOS 模拟器', 'Open iOS Simulator'), subtitle: 'iOS Simulator', onRun: onSimulator })
+    if (toolItems.length) tabs.splice(1, 0, ...toolItems)
     tabs.splice(1, 0, ...desktops.map((d) => ({
       id: `desktop:${d.name}`, kind: 'new' as const, label: t(`远程桌面：${d.name}`, `Remote desktop: ${d.name}`),
       subtitle: t('查看并操作那台电脑', 'See and use that computer'), onRun: d.onRun,
@@ -148,7 +159,7 @@ export function CommandPalette({
     }
 
     return [...tabs, ...models]
-  }, [agents, desktops, onTerminal, onBrowser, onNewSession, onOpenOnboarding, onOpenSettings, onSelectAgentModel, onSelectTab, t])
+  }, [agents, desktops, onTerminal, onBrowser, onComputer, onSimulator, onNewSession, onOpenOnboarding, onOpenSettings, onSelectAgentModel, onSelectTab, t])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

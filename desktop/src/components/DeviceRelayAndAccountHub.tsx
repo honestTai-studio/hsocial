@@ -33,6 +33,7 @@ interface RelayManagerPanelProps {
   relayData: RelayListResponse | null
   onRefreshAll: () => Promise<void>
   onOpenLinuxWizard: () => void
+  onOpenSshDeploy?: (role: 'relay' | 'both' | 'node' | 'agents') => void
   onToast: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
@@ -41,6 +42,7 @@ export function RelayManagerPanel({
   relayData,
   onRefreshAll,
   onOpenLinuxWizard,
+  onOpenSshDeploy,
   onToast,
 }: RelayManagerPanelProps) {
   const { t } = useDesktopI18n()
@@ -53,11 +55,9 @@ export function RelayManagerPanel({
   const [clearKey, setClearKey] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [activatingKey, setActivatingKey] = useState<string | null>(null)
   const [testingKey, setTestingKey] = useState<string | null>(null)
   const [draftProbe, setDraftProbe] = useState<RelayTestResponse | null>(null)
 
-  const activeMode = relayData?.activeMode ?? (status?.enabled ? (status.relayUrl ? 'custom' : 'lan') : 'off')
   const customRelays = relayData?.relays ?? []
 
   const openNewForm = () => {
@@ -82,25 +82,6 @@ export function RelayManagerPanel({
     setShowForm(true)
   }
 
-  const handleActivate = async (mode: 'lan' | 'custom', id?: string) => {
-    const k = id || mode
-    setActivatingKey(k)
-    try {
-      await rpc('relay.activate', { mode, ...(id ? { id } : {}) })
-      await onRefreshAll()
-      onToast(
-        'success',
-        mode === 'lan'
-          ? t('已切换为纯局域网直连', 'Switched to LAN Direct')
-          : t('已切换至自建中继服务器', 'Custom relay server active'),
-      )
-    } catch (err) {
-      onToast('error', t('切换中继失败', 'Failed to switch relay'), err instanceof Error ? err.message : String(err))
-    } finally {
-      setActivatingKey(null)
-    }
-  }
-
   const handleTest = async (opts: { id?: string; url?: string; key: string }) => {
     setTestingKey(opts.key)
     try {
@@ -119,7 +100,7 @@ export function RelayManagerPanel({
     }
   }
 
-  const handleSave = async (activateAfter: boolean) => {
+  const handleSave = async () => {
     if (!urlDraft.trim()) {
       onToast('error', t('请填写中继服务器 URL', 'Please enter a relay server URL'))
       return
@@ -134,14 +115,11 @@ export function RelayManagerPanel({
         clearAccessKey: clearKey,
         region: regionDraft.trim(),
       })
-      if (activateAfter && saved?.id) {
-        await rpc('relay.activate', { mode: 'custom', id: saved.id })
-      }
       await onRefreshAll()
       setShowForm(false)
       onToast(
         'success',
-        activateAfter ? t('已保存并启用自建中继', 'Custom relay saved & active') : t('已保存自建中继配置', 'Custom relay saved'),
+        t('已保存中继', 'Relay saved'),
         saved.url,
       )
     } catch (err) {
@@ -169,19 +147,32 @@ export function RelayManagerPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            {t('中继服务器与传输通道', 'Relay Servers & Transport')}
+            {t('中继服务器', 'Relay servers')}
           </h3>
           <p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
             {t(
-              '同局域网始终优先直连；跨网 / 4G/5G 时经由你自建的零知识加密中继转发密文。你可以自由添加多个自建私有中继并随时切换。',
-              'LAN direct is always preferred; remote traffic uses your own zero-knowledge E2EE relay. Add and switch between self-hosted relays anytime.',
+              '不在同一网络时才用中继，自动选最快的一个，断了会自动换。中继只转发加密内容，看不到你的数据。',
+              'Relays are used only when devices are on different networks. The fastest one is picked automatically, with failover. They forward encrypted data and cannot read it.',
             )}
           </p>
         </div>
-        <button type="button" onClick={openNewForm} className="hs-btn-primary flex h-8.5 items-center gap-1.5 px-3.5 text-[12.5px]">
-          <Plus size={13.5} />
-          <span>{t('添加自建中继', 'Add Custom Relay')}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenSshDeploy && (
+            <button
+              type="button"
+              onClick={() => onOpenSshDeploy('relay')}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-[9px] px-3.5 text-[12.5px] font-medium text-white transition hover:opacity-92"
+              style={{ background: 'var(--fox)' }}
+            >
+              <Server size={13.5} />
+              <span>{t('SSH 一键部署中继', 'SSH 1-Click Relay')}</span>
+            </button>
+          )}
+          <button type="button" onClick={openNewForm} className="hs-btn-surface flex h-8.5 items-center gap-1.5 px-3 text-[12.5px]">
+            <Plus size={13.5} />
+            <span>{t('手动添加已有中继', 'Add Existing Relay')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Add / Edit Custom Relay Drawer */}
@@ -306,75 +297,16 @@ export function RelayManagerPanel({
               <button
                 type="button"
                 disabled={saving || !urlDraft.trim()}
-                onClick={() => void handleSave(false)}
-                className="hs-btn-surface h-8 px-3 text-[12px] disabled:opacity-45"
-              >
-                {t('仅保存', 'Save Only')}
-              </button>
-              <button
-                type="button"
-                disabled={saving || !urlDraft.trim()}
-                onClick={() => void handleSave(true)}
+                onClick={() => void handleSave()}
                 className="hs-btn-primary flex h-8 items-center gap-1.5 px-3.5 text-[12px] disabled:opacity-45"
               >
                 {saving ? <Loader2 size={12.5} className="animate-spin" /> : <Check size={12.5} />}
-                <span>{t('保存并立即启用', 'Save & Activate')}</span>
+                <span>{t('保存', 'Save')}</span>
               </button>
             </div>
           </div>
         </div>
       )}
-
-      {/* Built-in Preset: Pure LAN / Tailscale Direct */}
-      <div
-        className="flex flex-col justify-between gap-3 rounded-[14px] border p-4 transition"
-        style={{
-          background: 'var(--bg-surface)',
-          borderColor: activeMode === 'lan' ? 'var(--success)' : 'var(--border-default)',
-          boxShadow: activeMode === 'lan' ? '0 0 0 1px var(--success)' : undefined,
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
-              <Wifi size={17} />
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {t('纯局域网 / Tailscale 直连', 'LAN / Tailscale Direct Only')}
-                </span>
-                {activeMode === 'lan' && (
-                  <span className="rounded-full px-2 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
-                    {t('当前使用', 'Active')}
-                  </span>
-                )}
-              </div>
-              <div className="font-mono-code mt-0.5 truncate text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                {status?.lanAddresses?.[0] || t('零外部服务器依赖', 'Zero external servers')}
-              </div>
-            </div>
-          </div>
-        </div>
-        <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-          {t('所有流量仅在家庭/办公 Wi-Fi 或 Tailscale 私有组网内点对点加密直传，彻底不经过任何公网中继。', 'Strictly peer-to-peer over your local Wi-Fi or Tailscale VPN with zero public relay hops.')}
-        </p>
-        <div className="flex items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-          <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            <ShieldCheck size={12} style={{ color: 'var(--success)' }} />
-            <span>{t('最低延迟 · 绝对内网', 'Lowest latency')}</span>
-          </span>
-          <button
-            type="button"
-            disabled={activeMode === 'lan' || activatingKey === 'lan'}
-            onClick={() => void handleActivate('lan')}
-            className={`${activeMode === 'lan' ? 'hs-btn-surface' : 'hs-btn-primary'} flex h-7.5 items-center gap-1 px-3 text-[11.5px] disabled:opacity-65`}
-          >
-            {activatingKey === 'lan' ? <Loader2 size={11.5} className="animate-spin" /> : activeMode === 'lan' ? <Check size={11.5} /> : null}
-            <span>{activeMode === 'lan' ? t('已启用', 'Active') : t('切换纯直连', 'Use LAN Only')}</span>
-          </button>
-        </div>
-      </div>
 
       {/* Saved Custom Self-Hosted Relays */}
       <div className="space-y-2.5">
@@ -396,25 +328,42 @@ export function RelayManagerPanel({
             </div>
             <p className="mt-1 max-w-[460px] text-[11.5px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
               {t(
-                '开源版支持随时部署你自己的轻量级零知识中继（单条 Docker 或 Node 命令），添加后支持一键测速、保存多个节点与秒切。',
-                'Deploy your own lightweight zero-knowledge relay with a single Docker or CLI command, then add it here for 1-click ping and switching.',
+                '开源版支持随时部署你自己的轻量级零知识中继（单条 Docker 或 Node 命令），添加后会自动使用。',
+                'Deploy your own lightweight zero-knowledge relay with a single Docker or CLI command, then add it here. It is used automatically.',
               )}
             </p>
-            <button type="button" onClick={openNewForm} className="hs-btn-primary mt-3 flex h-8 items-center gap-1.5 px-3.5 text-[12px]">
-              <Plus size={13} />
-              <span>{t('添加第一个自建中继', 'Add Your First Relay')}</span>
-            </button>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              {onOpenSshDeploy && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSshDeploy('relay')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3.5 text-[12px] font-medium text-white transition hover:opacity-92"
+                  style={{ background: 'var(--fox)' }}
+                >
+                  <Server size={13} />
+                  <span>{t('SSH 一键部署中继', 'SSH 1-Click Relay')}</span>
+                </button>
+              )}
+              <button type="button" onClick={openNewForm} className="hs-btn-surface flex h-8 items-center gap-1.5 px-3 text-[12px]">
+                <Plus size={13} />
+                <span>{t('手动填写已有中继', 'Add Existing Relay')}</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {customRelays.map((r) => (
+            {customRelays.map((r) => {
+              const isOnline = r.connection === 'online'
+              const isConnecting = r.connection === 'connecting'
+              const isBroken = r.connection === 'error'
+              return (
               <div
                 key={r.id}
                 className="flex flex-col justify-between gap-3 rounded-[14px] border p-4 transition"
                 style={{
                   background: 'var(--bg-surface)',
-                  borderColor: r.isActive ? 'var(--success)' : 'var(--border-default)',
-                  boxShadow: r.isActive ? '0 0 0 1px var(--success)' : undefined,
+                  borderColor: isOnline ? 'var(--success)' : isBroken ? 'var(--danger-border)' : isConnecting ? 'var(--warning)' : 'var(--border-default)',
+                  boxShadow: isOnline ? '0 0 0 1px var(--success)' : undefined,
                 }}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -428,15 +377,30 @@ export function RelayManagerPanel({
                           {r.region}
                         </span>
                       )}
-                      {r.isActive && (
+                      {isOnline && (
                         <span className="rounded-full px-2 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
-                          {t('当前使用', 'Active')}
+                          {r.url === status?.relayUrl && customRelays.length > 1 ? t('已连接 · 最快', 'Connected · Fastest') : t('已连接', 'Connected')}
+                        </span>
+                      )}
+                      {isConnecting && (
+                        <span className="rounded-full px-2 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--warning-tint)', color: 'var(--warning)' }}>
+                          {t('连接中…', 'Connecting…')}
+                        </span>
+                      )}
+                      {isBroken && (
+                        <span className="rounded-full px-2 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
+                          {t('连接异常', 'Error')}
                         </span>
                       )}
                     </div>
                     <div className="font-mono-code mt-0.5 truncate text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
                       {r.url}
                     </div>
+                    {isBroken && r.error && (
+                      <div className="mt-1.5 rounded-[7px] px-2 py-1 text-[11px]" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
+                        {r.error}
+                      </div>
+                    )}
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
                       {r.hasAccessKey ? (
                         <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.2 font-mono-code text-[10.5px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
@@ -479,18 +443,10 @@ export function RelayManagerPanel({
                     {testingKey === r.id ? <Loader2 size={11.5} className="animate-spin" /> : <Activity size={11.5} />}
                     <span>{t('测速', 'Ping')}</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={r.isActive || activatingKey === r.id}
-                    onClick={() => void handleActivate('custom', r.id)}
-                    className={`${r.isActive ? 'hs-btn-surface' : 'hs-btn-primary'} flex h-7.5 items-center gap-1 px-3 text-[11.5px] disabled:opacity-65`}
-                  >
-                    {activatingKey === r.id ? <Loader2 size={11.5} className="animate-spin" /> : r.isActive ? <Check size={11.5} /> : null}
-                    <span>{r.isActive ? t('已启用', 'Active') : t('设为当前中继', 'Activate')}</span>
-                  </button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

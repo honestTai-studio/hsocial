@@ -164,6 +164,7 @@ export const STRIPPED_AGENT_ENV_KEYS = new Set([
   'CF_ACCESS_CLIENT_SECRET',
   'HSOCIAL_LICENSE_ALLOW_UNVERIFIED_DEV',
   'HSOCIAL_COLLAB_TOKEN',
+  'HSOCIAL_MCP_TOKEN',
   'HSOCIAL_CONTROL_TOKEN',
 ])
 
@@ -209,8 +210,13 @@ export function buildAgentEnv(extraEnv = {}, options = {}) {
 
   const sanitizedEnv = sanitizeSubprocessEnv(extraEnv, process.env, options)
 
+  // Agents reach the workbench's own tools on this computer, never through a proxy.
+  const noProxy = [...new Set([...String(sanitizedEnv.NO_PROXY || sanitizedEnv.no_proxy || '').split(',').map((h) => h.trim()).filter(Boolean), '127.0.0.1', 'localhost'])].join(',')
+
   return {
     ...sanitizedEnv,
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
     PATH: [...new Set(parts.join(delimiter).split(delimiter).filter(Boolean))].join(delimiter),
   }
 }

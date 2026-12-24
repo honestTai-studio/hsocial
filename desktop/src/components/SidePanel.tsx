@@ -1,5 +1,7 @@
 import { formatShortcut } from '../lib/shortcut'
 import { BrowserPane } from './BrowserPane'
+import { ComputerPane } from './ComputerPane'
+import { SimulatorPane } from './SimulatorPane'
 import {
   ChevronRight,
   Code2,
@@ -14,6 +16,7 @@ import {
   PanelBottom,
   RefreshCw,
   Server,
+  Smartphone,
   SquareTerminal,
   X,
   type LucideIcon,
@@ -39,7 +42,7 @@ import { GitBranchPicker } from './GitBranchPicker'
 import { ProjectInspectorPane } from './ProjectInspectorPane'
 import { TerminalDock } from './TerminalDock'
 
-export type SidePanelTab = 'files' | 'changes' | 'preview' | 'browser' | 'terminal'
+export type SidePanelTab = 'files' | 'changes' | 'preview' | 'browser' | 'computer' | 'simulator' | 'terminal'
 
 /** Files and Changes share one "Code" slot on the rail. */
 export function railToolForTab(tab: SidePanelTab): RailToolId {
@@ -58,6 +61,8 @@ interface RightToolRailProps {
   terminalSplit?: boolean
   onToggleTerminalSplit?: () => void
   previewOnly?: boolean
+  /** Assistants: a conversation is running on this computer, so its browser can be shown. */
+  previewBrowser?: boolean
   changedCount?: number
   terminalCount?: number
   hasPreviewTarget?: boolean
@@ -78,6 +83,7 @@ export function RightToolRail({
   terminalSplit = false,
   onToggleTerminalSplit,
   previewOnly = false,
+  previewBrowser = false,
   changedCount = 0,
   terminalCount = 0,
   hasPreviewTarget = false,
@@ -109,6 +115,8 @@ export function RightToolRail({
     code: { label: t('代码（文件与更改）', 'Code (files & changes)'), icon: Code2, badge: changedCount > 0 ? changedCount : undefined },
     preview: { label: t('预览与产物', 'Preview & artifacts'), icon: Eye, dot: hasPreviewTarget ? 'accent' : undefined },
     browser: { label: t('浏览器', 'Browser'), icon: Globe2 },
+    computer: { label: t('软件投影（电脑控制）', 'App projection (computer)'), icon: Monitor },
+    simulator: { label: t('iOS 模拟器', 'iOS Simulator'), icon: Smartphone },
     terminal: {
       label: t('终端', 'Terminal'),
       icon: SquareTerminal,
@@ -117,7 +125,7 @@ export function RightToolRail({
     },
   }
   const selectedTool = open ? railToolForTab(activeTab) : null
-  const groups: RailToolId[][] = previewOnly ? [['preview']] : RAIL_TOOL_ORDER
+  const groups: RailToolId[][] = previewOnly ? [previewBrowser ? ['preview', 'browser'] : ['preview']] : RAIL_TOOL_ORDER
 
   return (
     <nav
@@ -140,7 +148,7 @@ export function RightToolRail({
             const avail = availability[id]
             const disabled = !avail.available
             const selected = !disabled && selectedTool === id
-            const use = !disabled && id in activity ? activity[id as 'browser' | 'terminal'] : null
+            const use = !disabled && id in activity ? activity[id as 'browser' | 'terminal' | 'computer'] : null
             const useNote =
               use === 'using'
                 ? t('Agent 正在使用', 'agent is using it')
@@ -419,6 +427,8 @@ export function SidePanel({
     code: { title: t('代码', 'Code'), icon: Code2 },
     preview: { title: t('预览与产物', 'Preview & Artifacts'), icon: Eye },
     browser: { title: t('浏览器', 'Browser'), icon: Globe2 },
+    computer: { title: t('软件投影', 'App Projection'), icon: Monitor },
+    simulator: { title: t('iOS 模拟器', 'iOS Simulator'), icon: Smartphone },
     terminal: { title: t('终端', 'Terminal'), icon: SquareTerminal },
   }
   const { title, icon: ActiveIcon } = toolMeta[tool]
@@ -436,7 +446,7 @@ export function SidePanel({
   const HostIcon = hostId === 'local' ? Laptop : hostHeadless ? Server : Monitor
   const hasInspector = mountedTabs.has('files') || mountedTabs.has('changes')
   const showCode = tool === 'code'
-  const terminalUsable = availability.terminal.available && hostId === 'local' && !previewOnly
+  const terminalUsable = availability.terminal.available && !previewOnly
   const splitShown = terminalSplit && terminalUsable && tool !== 'terminal'
 
   return (
@@ -665,6 +675,26 @@ export function SidePanel({
             </div>
           )}
 
+          {availability.computer.available && hostId === 'local' && mountedTabs.has('computer') && (
+            <div className={activeTab === 'computer' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <ComputerPane
+                key={sessionId}
+                sessionId={sessionId}
+                projectId={activeProjectId}
+                agentName={agentName}
+              />
+            </div>
+          )}
+
+          {availability.simulator.available && hostId === 'local' && mountedTabs.has('simulator') && (
+            <div className={activeTab === 'simulator' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <SimulatorPane
+                sessionId={sessionId}
+                projectId={activeProjectId}
+              />
+            </div>
+          )}
+
           {mountedTabs.has('preview') && (
             <div className={activeTab === 'preview' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
               <FilePreviewPane
@@ -685,7 +715,8 @@ export function SidePanel({
           {terminalUsable && (splitShown || tool === 'terminal' || mountedTabs.has('terminal')) && (
             <div className={tool === 'terminal' ? 'flex min-h-0 flex-1 flex-col pt-2' : splitShown ? 'contents' : 'hidden'}>
               <TerminalDock
-                key={`right:${activeProjectId ?? ''}:${sessionId ?? ''}`}
+                key={`right:${hostId}:${activeProjectId ?? ''}:${sessionId ?? ''}`}
+                hostId={hostId}
                 variant={splitShown ? 'dock' : 'sidebar'}
                 projectId={activeProjectId}
                 sessionId={sessionId}

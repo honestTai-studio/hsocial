@@ -30,6 +30,64 @@ const MAX_WRITE_BUFFER = 4 * 1024 * 1024
 const MAX_PENDING_RPC = 64
 const VALID_GRANTS = new Set(['readonly', 'confirm_writes', 'full'])
 
+export async function probeRelay(origin, fetchImpl = globalThis.fetch) {
+  const started = performance.now()
+  try {
+    const response = await fetchImpl(`${relayOrigin(origin)}/v1/ping`, {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(2_000),
+    })
+    void response.body?.cancel().catch(() => {})
+    return response.ok ? Math.max(1, Math.round(performance.now() - started)) : null
+  } catch {
+    return null
+  }
+}
+
+export function orderRelays(origins, measurements) {
+  const cost = (origin) => {
+    const latency = measurements.get(origin)
+    return Number.isFinite(latency) && latency >= 0 ? latency : Infinity
+  }
+  return [...new Set(origins)].sort((left, right) => cost(left) - cost(right))
+}
+
+export function shouldUpgradeRelay(current, candidate) {
+  return Number.isFinite(current) && Number.isFinite(candidate) && candidate >= 0 &&
+    current - candidate >= 30 && candidate * 10 <= current * 7
+}
+
+export function publicRelayOrigins(values) {
+  const origins = new Set()
+  for (const value of Array.isArray(values) ? values : []) {
+    try { origins.add(relayOrigin(value)) } catch {}
+    if (origins.size === 4) break
+  }
+  return [...origins]
+}
+
+class PeerStreamMux extends StreamMux {
+  streams = 0
+
+  track(handlers) {
+    return { ...handlers, onClose: () => {
+      this.streams--
+      handlers.onClose?.()
+    } }
+  }
+
+  view(handlers) {
+    const handle = super.view(this.track(handlers))
+    this.streams++
+    return handle
+  }
+
+  accept(id, handlers) {
+    const handle = super.accept(id, this.track(handlers))
+    this.streams++
+    return handle
+  }
+}
+
 function cleanStr(value, max = 64, fallback = '') {
   if (typeof value !== 'string') return fallback
   const s = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, max)
@@ -55,6 +113,7 @@ export async function redeemShortCode(code, relayUrl) {
   const base = relayOrigin(String(relayUrl || '').split('#')[0])
   const res = await fetch(`${base}/v1/pair-codes/redeem`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ code: norm }),
     signal: AbortSignal.timeout(8_000),
@@ -184,16 +243,7 @@ function validateWelcomePayload(m, currentHost) {
         .filter(Boolean)
     : currentHost.addresses
   const relays = Array.isArray(m.relays)
-    ? m.relays
-        .slice(0, 4)
-        .map((r) => {
-          try {
-            return relayOrigin(r)
-          } catch {
-            return null
-          }
-        })
-        .filter(Boolean)
+    ? publicRelayOrigins(m.relays)
     : currentHost.relays
   const reciprocal =
     m.reciprocal && typeof m.reciprocal === 'object'
@@ -226,6 +276,8 @@ export class PeerConnection {
     wantBidirectional = false,
     pairing = null,
     WebSocketImpl,
+    measureRelay = probeRelay,
+    onRoutes,
     onState,
     onWelcome,
     onEvent,
@@ -236,7 +288,7 @@ export class PeerConnection {
       hostId: host.hostId,
       hostStatic: Buffer.isBuffer(host.hostStatic) ? host.hostStatic : Buffer.from(String(host.hostStatic), 'base64url'),
       addresses: Array.isArray(host.addresses) ? [...host.addresses] : [],
-      relays: Array.isArray(host.relays) ? [...host.relays] : [],
+      relays: publicRelayOrigins(host.relays),
       name: cleanStr(host.name, 64, host.hostId),
       platform: cleanStr(host.platform, 24, 'unknown'),
       arch: cleanStr(host.arch, 24, ''),
@@ -252,6 +304,9 @@ export class PeerConnection {
     this.wantBidirectional = Boolean(wantBidirectional)
     this.pairing = pairing
     this.WebSocketImpl = WebSocketImpl || globalThis.WebSocket
+    this.measureRelay = measureRelay
+    this.onRoutes = onRoutes
+    this.probeCache = new Map()
     this.onState = onState || (() => {})
     this.onWelcome = onWelcome || (() => {})
     this.onEvent = onEvent || (() => {})
@@ -274,7 +329,8 @@ export class PeerConnection {
     this.terminal = Boolean(host.revoked)
     this.generation = 0
     this.failures = 0
-    this.didFallbackToRelay = false
+    this.remainingRelays = []
+    this.routeTimer = null
     this.dialAbort = null
     this.activeTransport = null
     this.handshake = null
@@ -363,6 +419,8 @@ export class PeerConnection {
   }
 
   _clearTimers() {
+    clearTimeout(this.routeTimer)
+    this.routeTimer = null
     this.dialAbort?.abort()
     this.dialAbort = null
     clearTimeout(this.roundTimer)
@@ -388,6 +446,8 @@ export class PeerConnection {
     this.generation++
     const t = this.activeTransport
     this.activeTransport = null
+    this.transport = null
+    this.latencyMs = null
     this.handshake = null
     this.channel = null
     this.mux?.close()
@@ -403,7 +463,81 @@ export class PeerConnection {
     this._failPending(reason || '连接已断开')
   }
 
-  async _open() {
+  async _rankRelays(origins) {
+    for (const origin of this.probeCache.keys()) {
+      if (!origins.includes(origin)) this.probeCache.delete(origin)
+    }
+    if (origins.length < 2) return [...origins]
+    const measurements = new Map()
+    await Promise.all(origins.map(async (origin) => {
+      let cached = this.probeCache.get(origin)
+      if (!cached || cached.expires <= Date.now()) {
+        let latency = null
+        try { latency = await this.measureRelay(origin) } catch {}
+        cached = { latency, expires: Date.now() + 60_000 }
+        this.probeCache.set(origin, cached)
+      }
+      measurements.set(origin, cached.latency)
+    }))
+    return orderRelays(origins, measurements)
+  }
+
+  async _startRelays(gen) {
+    const ordered = await this._rankRelays(this.host.relays)
+    if (gen !== this.generation) return
+    if (this.failedOrigin && ordered.includes(this.failedOrigin)) {
+      ordered.splice(ordered.indexOf(this.failedOrigin), 1)
+      ordered.push(this.failedOrigin)
+    }
+    this.remainingRelays = ordered
+    if (!ordered.length) return this._handleDrop('没有可用的中继', gen)
+    this._openRelay(ordered.shift(), gen)
+  }
+
+  _canMigrate(gen) {
+    return this.generation === gen && this.state === 'connected' && this.transport?.kind === 'relay' &&
+      !this.pendingRpc.size && !this.reverseInflight && !this.mux?.streams
+  }
+
+  _scheduleRouteCheck(gen, delay = 15_000) {
+    clearTimeout(this.routeTimer)
+    if (gen !== this.generation || this.transport?.kind !== 'relay') return
+    this.routeTimer = setTimeout(async () => {
+      try {
+        await this._checkRoute(gen)
+      } finally {
+        if (gen === this.generation) this._scheduleRouteCheck(gen, Math.min(delay * 2, 300_000))
+      }
+    }, delay)
+    this.routeTimer.unref?.()
+  }
+
+  async _checkRoute(gen) {
+    if (!this._canMigrate(gen)) return
+    const dial = new AbortController()
+    this.dialAbort = dial
+    const { winner } = await raceLanAddresses(this.host.addresses, LAN_DIAL_WITH_RELAY_MS, dial.signal)
+    if (this.dialAbort === dial) this.dialAbort = null
+    if (!this._canMigrate(gen)) return winner?.socket.destroy()
+    const current = this.transport.label
+    const origins = this.host.relays
+    const ordered = winner ? [] : await this._rankRelays(origins)
+    if (!this._canMigrate(gen)) return winner?.socket.destroy()
+    const best = ordered[0]
+    if (!winner) {
+      if (origins !== this.host.relays || !best || best === current) return
+      if (origins.includes(current) && !shouldUpgradeRelay(this.probeCache.get(current)?.latency, this.probeCache.get(best)?.latency)) return
+    }
+    this._clearTimers()
+    this._closeActive('正在优化连接')
+    this.state = 'reconnecting'
+    this.failedOrigin = null
+    this.remainingRelays = ordered.slice(1)
+    if (winner) this._attachLan(winner, this.generation)
+    else this._openRelay(best, this.generation)
+  }
+
+  async _open(failedOrigin = null) {
     if (!this.wantsConnection || this.terminal) return
     this._clearTimers()
     this.generation++
@@ -411,7 +545,9 @@ export class PeerConnection {
     this.handshake = null
     this.channel = null
     this.transport = null
-    this.didFallbackToRelay = false
+    this.remainingRelays = []
+    this.failedOrigin = failedOrigin
+    this.latencyMs = null
     this.pingSentAt = null
     this.lastInboundAt = Date.now()
     this.error = null
@@ -419,20 +555,16 @@ export class PeerConnection {
     this._emitState()
 
     const lanList = this.host.addresses.filter(Boolean)
-    const relayOriginUrl = this.host.relays.length > 0 ? this.host.relays[this.failures % this.host.relays.length] : null
+    const hasRelays = this.host.relays.length > 0
 
-    if (lanList.length === 0 && !relayOriginUrl) {
+    if (lanList.length === 0 && !hasRelays) {
       this._handleDrop('未检测到可用局域网地址，且未配置中继', gen, { fatalIfPairing: true })
       return
     }
 
-    if (lanList.length === 0 && relayOriginUrl) {
-      this.didFallbackToRelay = true
-      this._openRelay(relayOriginUrl, gen)
-      return
-    }
+    if (lanList.length === 0) return this._startRelays(gen)
 
-    const timeoutMs = relayOriginUrl
+    const timeoutMs = hasRelays
       ? LAN_DIAL_WITH_RELAY_MS
       : this.pairing
         ? LAN_DIAL_PAIRING_MS
@@ -452,9 +584,8 @@ export class PeerConnection {
     }
     if (winner) {
       this._attachLan(winner, gen)
-    } else if (relayOriginUrl) {
-      this.didFallbackToRelay = true
-      this._openRelay(relayOriginUrl, gen)
+    } else if (hasRelays) {
+      await this._startRelays(gen)
     } else {
       this._handleDrop(lastError?.message || '局域网直连超时', gen, { fatalIfPairing: true })
     }
@@ -519,20 +650,19 @@ export class PeerConnection {
 
   _openRelay(origin, gen) {
     if (this.generation !== gen) return
+    this.transport = { kind: 'relay', label: origin }
     if (typeof this.WebSocketImpl !== 'function') {
       this._handleDrop('当前运行时不支持 WebSocket', gen, { fatalIfPairing: true })
       return
     }
-    const started = Date.now()
     let ws
     try {
       ws = new this.WebSocketImpl(wsUrl(origin, `/v1/hosts/${this.host.hostId}/connect`))
-    } catch (err) {
-      this._handleDrop(err?.message || '无法连接中继', gen, { fatalIfPairing: true })
+    } catch {
+      this._handleDrop('无法连接中继', gen, { fatalIfPairing: true })
       return
     }
     ws.binaryType = 'arraybuffer'
-    this.transport = { kind: 'relay', label: origin }
     this.lastInboundAt = Date.now()
     this.activeTransport = {
       kind: 'relay',
@@ -557,7 +687,6 @@ export class PeerConnection {
 
     ws.addEventListener('open', () => {
       if (this.generation !== gen) return
-      this.latencyMs = Math.max(1, Date.now() - started)
       ws.send(JSON.stringify({ type: 'connect', features: ['drain'] }))
     })
     ws.addEventListener('message', (event) => {
@@ -590,7 +719,7 @@ export class PeerConnection {
       const reason = code === 4404 ? '目标节点当前离线' : code === 4408 ? '目标节点响应超时' : '中继连接已断开'
       this._handleDrop(reason, gen, { closeCode: code, remoteClosed: code === 1000 })
     })
-    ws.addEventListener('error', () => {})
+    ws.addEventListener('error', () => this._handleDrop('中继连接失败', gen))
 
     this._startRoundTimeout(gen)
   }
@@ -641,6 +770,7 @@ export class PeerConnection {
         psk: this.pairing ? this.pairing.psk : null,
       })
       const msg1 = hs.writeMessage1()
+      this.handshakeStarted = performance.now()
       this.handshake = hs
       this.activeTransport?.send(msg1)
     } catch (err) {
@@ -662,6 +792,7 @@ export class PeerConnection {
       if (!this.handshake) return
       try {
         const { send, recv } = this.handshake.readMessage2(buf)
+        this.latencyMs = Math.max(1, Math.round(performance.now() - this.handshakeStarted))
         const hash = this.handshake.handshakeHash
         this.handshake = null
         this.channel = new SecureChannel({
@@ -670,7 +801,7 @@ export class PeerConnection {
           sendRaw: (raw) => this.activeTransport?.send(raw),
           onTimeout: (err) => this._handleDrop(err?.message || '分片重组超时', gen, { closeCode: 4408 }),
         })
-        this.mux = new StreamMux((id, data) => {
+        this.mux = new PeerStreamMux((id, data) => {
           if (this.generation !== gen || !this.channel) return
           try { this.channel.sendBytes(id, data) } catch (err) { this._handleDrop(err?.message || '发送失败', gen) }
         })
@@ -760,6 +891,7 @@ export class PeerConnection {
         this.host.addresses = validated.addresses
         this.host.relays = validated.relays
         this.state = 'connected'
+        this._scheduleRouteCheck(gen)
         this._emitState()
         Promise.resolve(this.onWelcome(this.snapshot(), m)).catch((err) => {
           this.log('peer welcome persist error', err?.message)
@@ -866,8 +998,12 @@ export class PeerConnection {
         if (m.event?.channel === 'peer:grant:updated' && VALID_GRANTS.has(m.event.grant)) {
           this.host.grant = m.event.grant
           this._emitState()
-        } else if (m.event?.channel === 'host:updated' && typeof m.event.hostName === 'string' && m.event.hostName.trim()) {
+        } else if (m.event?.channel === 'host:updated') {
           this.host.name = cleanStr(m.event.hostName, 64, this.host.name)
+          if (Array.isArray(m.event.relays)) {
+            this.host.relays = publicRelayOrigins(m.event.relays)
+            Promise.resolve(this.onRoutes?.(this.host.relays)).catch(() => {})
+          }
           this._emitState()
         }
         try {
@@ -893,21 +1029,24 @@ export class PeerConnection {
   _handleDrop(reason, gen, opts = {}) {
     if (this.generation !== gen || this.terminal) return
     const wasLan = this.activeTransport?.kind === 'lan'
+    const activeOrigin = this.transport?.kind === 'relay' ? this.transport.label : null
+    const established = this.state === 'connected'
     const hadChannel = Boolean(this.channel)
     const wasPairing = Boolean(this.pairing)
+    if (activeOrigin && this.host.relays.length > 1) {
+      this.probeCache.set(activeOrigin, { latency: null, expires: Date.now() + 60_000 })
+    }
     this._clearTimers()
     this._closeActive(reason)
 
-    // 局域网直连握手失败且配置了中继：同轮无缝回落到中继
-    if (wasLan && !hadChannel && !this.didFallbackToRelay && this.wantsConnection && this.host.relays.length > 0) {
-      const nextGen = this.generation
-      const relay = this.host.relays[this.failures % this.host.relays.length]
-      this.didFallbackToRelay = true
-      this._openRelay(relay, nextGen)
-      return
+    if (this.wantsConnection && !hadChannel) {
+      if (wasLan && this.host.relays.length) return void this._startRelays(this.generation)
+      if (this.remainingRelays.length) return this._openRelay(this.remainingRelays.shift(), this.generation)
+    }
+    if (established && this.wantsConnection && this.host.relays.some((origin) => origin !== activeOrigin)) {
+      return void this._open(activeOrigin)
     }
 
-    this.transport = null
     if (wasPairing) {
       const msg =
         !hadChannel && (opts.remoteClosed || opts.closeCode === 4408)

@@ -1,10 +1,10 @@
 import { ArrowLeft, Download, Ellipsis, Eye, EyeOff, Loader2, Pencil, Play, Plus, Search, Settings2 } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import presetData from '../../lib/provider-presets.json'
-import { openExternalUrl } from '../../lib/api'
+import { openExternalUrl, rpc } from '../../lib/api'
 import { workspaceRpc } from '../../lib/execution'
 import { useDesktopI18n } from '../../lib/i18n'
-import type { AcpAgentInfo } from '../../types'
+import type { AcpAgentInfo, RemotePeerSummary } from '../../types'
 import { AgentMark } from '../AgentMark'
 import { Help, PageHead, Popover, Segmented } from './kit'
 
@@ -19,7 +19,7 @@ export interface AgentProviders { file: string; current: string | null; unsaved:
 /** Agents whose provider can be switched. */
 export const PROVIDER_AGENTS = ['claude-code', 'codex', 'kimi', 'gemini', 'qwen', 'opencode']
 export interface ProvidersState { agents: Record<string, AgentProviders>; ccSwitch: boolean }
-type TestResult = { status: 'ok' | 'auth' | 'reachable' | 'error' | 'unreachable'; code?: number; ms: number; models: string[] }
+type TestResult = { base?: string; status: 'ok' | 'auth' | 'reachable' | 'error' | 'unreachable'; code?: number; ms: number; models: string[] }
 type Version = { l?: string; base: string; models: Models; protocol?: Protocol; keyField?: string }
 type Preset = { name: string; zh?: string; web: string; icon: string; group: 'vendor' | 'platform' | 'local'; agents: Record<string, Version[]> }
 type Form = Omit<Provider, 'id' | 'keyTail'> & { id?: string; key: string; keyTail?: string; versions?: Version[]; version: number }
@@ -58,15 +58,20 @@ interface Props {
   onSwitched: () => void
   onToast: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onOpenUsage?: () => void
+  /** Other devices a provider can be copied to. */
+  devices?: RemotePeerSummary[]
+  /** Sign-in and behaviour, shown above the providers. */
+  top?: ReactNode
   closeButton: ReactNode
 }
 
-export function ProvidersPage({ agent, hostId, hostName, locked = false, error, notice, hostSelect, state, onState, onSwitched, onToast, onOpenUsage, closeButton }: Props) {
+export function ProvidersPage({ agent, hostId, hostName, locked = false, error, notice, hostSelect, state, onState, onSwitched, onToast, onOpenUsage, devices = [], top, closeButton }: Props) {
   const { t } = useDesktopI18n()
   const [view, setView] = useState<'list' | 'pick'>('list')
   const [form, setForm] = useState<Form | null>(null)
   const [busy, setBusy] = useState('')
   const mine = state?.agents[agent.id]
+  const switchable = PROVIDER_AGENTS.includes(agent.id)
 
   const call = useCallback(async <T extends ProvidersState>(method: string, params: Record<string, unknown> = {}, tag = method) => {
     setBusy(tag)
@@ -85,6 +90,14 @@ export function ProvidersPage({ agent, hostId, hostName, locked = false, error, 
     onSwitched()
     onToast('success', t(`${hostName ? `${hostName} 的 ` : ''}${agent.name} 已切换到 ${name}`, `${agent.name}${hostName ? ` on ${hostName}` : ''} now uses ${name}`))
   }
+  const copyTo = async (p: Provider, peer: RemotePeerSummary) => {
+    setBusy(`use:${p.id}`)
+    try {
+      await rpc('providers.copyTo', { hostId: peer.hostId, agentId: agent.id, id: p.id })
+      onToast('success', t(`${peer.name} 的 ${agent.name} 已接入 ${p.name}`, `${agent.name} on ${peer.name} now uses ${p.name}`))
+    } catch (err) { onToast('error', t('没有复制成功', 'Not copied'), err instanceof Error ? err.message : String(err)) }
+    finally { setBusy('') }
+  }
   const importCc = async () => {
     const res = await call<ProvidersState & { added: number; skipped: number }>('providers.importCcSwitch')
     if (res) onToast('success', t(`已导入 ${res.added} 个供应商`, `Imported ${res.added} providers`), res.skipped ? t(`${res.skipped} 个需要 CC Switch 的路由或账号，没有导入`, `${res.skipped} need CC Switch routing or accounts and were skipped`) : undefined)
@@ -100,40 +113,42 @@ export function ProvidersPage({ agent, hostId, hostName, locked = false, error, 
     return <ProviderForm agent={agent} hostId={hostId} hostName={hostName} initial={form} inUse={Boolean(form.id) && mine?.current === form.id} file={mine?.file ?? ''} closeButton={closeButton} onToast={onToast}
       onBack={() => { setForm(null); if (form.id) setView('list') }}
       onSave={async (provider) => {
-        const next = await call('providers.save', { provider })
+        const next = await call(form.id ? 'providers.save' : 'providers.connect', { provider })
         if (!next) return
         setForm(null); setView('list')
-        if (form.id && mine?.current === form.id) onSwitched()
-        onToast('success', form.id ? t(`已保存 ${provider.name}`, `Saved ${provider.name}`) : t(`已添加 ${provider.name}，点播放按钮切换过去`, `Added ${provider.name}. Use the play button to switch.`))
+        if (!form.id || mine?.current === form.id) onSwitched()
+        onToast('success', form.id ? t(`已保存 ${provider.name}`, `Saved ${provider.name}`) : t(`已接入，${agent.name} 现在用它`, `Connected. ${agent.name} uses it now.`))
       }} />
   }
   if (view === 'pick') return <PresetPicker agent={agent} closeButton={closeButton} onBack={() => setView('list')} onPick={setForm} />
 
   const edit = ({ id, ...p }: Provider) => setForm({ ...p, id, key: '', version: 0 })
   return <>
-    <PageHead icon={<AgentMark agentId={agent.id} size={20} />} title={agent.name} sub={t('供应商', 'Providers')}
+    <PageHead icon={<AgentMark agentId={agent.id} size={20} />} title={agent.name} sub={switchable ? t('账号和供应商', 'Account and providers') : t('账号', 'Account')}
       extra={<Help title={t('怎么生效', 'How it applies')}>{t(`切换会改写 ${mine?.file ?? '配置文件'} 里的地址、Key 和模型，其他内容不动，终端里会一起换。正在进行的回复不受影响，下一条消息开始用新的供应商。`, `Switching rewrites only the address, key and model in ${mine?.file ?? 'the config file'}, so the terminal follows too. A reply in progress is not affected; the next message uses the new provider.`)}</Help>}>
       {hostSelect}
-      <button type="button" className="set-btn-main" disabled={!mine || locked} onClick={() => setView('pick')}><Plus size={15} />{t('添加供应商', 'Add provider')}</button>
-      {((state?.ccSwitch && !locked) || onOpenUsage) && <Menu label={t('更多操作', 'More actions')} items={[
+      {switchable && <button type="button" className="set-btn-main" disabled={!mine || locked} onClick={() => setView('pick')}><Plus size={15} />{t('添加供应商', 'Add provider')}</button>}
+      {switchable && ((state?.ccSwitch && !locked) || onOpenUsage) && <Menu label={t('更多操作', 'More actions')} items={[
         ...(state?.ccSwitch && !locked ? [{ label: t('从 CC Switch 导入', 'Import from CC Switch'), onSelect: () => void importCc() }] : []),
         ...(onOpenUsage ? [{ label: t('查看官方额度', 'Official quota'), onSelect: onOpenUsage }] : []),
       ]} />}
       {closeButton}
     </PageHead>
     <div className="set-scroll"><div className="set-body-wide">
+      {top}
       {error && <p role="alert" className="set-note-bad">{error}</p>}
       {notice && <p className="set-note">{notice}</p>}
       {mine?.error && <p role="alert" className="set-note-bad">{mine.error}</p>}
       {mine?.unsaved && <div className="set-note"><span className="flex-1">{t(`正在用「${mine.unsaved}」，它是在别处配置的。`, `Using "${mine.unsaved}", configured elsewhere.`)}</span>
         <button type="button" className="hs-btn-surface h-7.5 px-3 text-[12.5px]" disabled={Boolean(busy) || locked} onClick={() => void call('providers.adopt')}>{t('保存到列表', 'Save to list')}</button></div>}
-      {!mine ? !error && <Loader2 size={18} className="mx-auto mt-16 animate-spin text-[var(--text-tertiary)]" /> : <ul className="prov-list">
+      {!switchable ? null : !mine ? !error && <Loader2 size={18} className="mx-auto mt-16 animate-spin text-[var(--text-tertiary)]" /> : <ul className="prov-list">
         <ProviderCard name={t('官方账号', 'Official account')} detail={t('用智能体自己的登录和额度', "The agent's own sign-in and quota")} icon={<span className="prov-icon"><AgentMark agentId={agent.id} size={20} /></span>}
           current={mine.current === 'official'} busy={busy === 'use:official'} disabled={Boolean(busy) || locked} onUse={() => void use('official', t('官方账号', 'the official account'))} />
         {mine.items.map((p, i) => <ProviderCard key={p.id} name={p.name} detail={p.note || p.web || p.base} models={providerModels(p.models)} icon={<ProviderIcon icon={p.icon} name={p.name} />}
           current={mine.current === p.id} busy={busy === `use:${p.id}` || busy === `test:${p.id}`} disabled={Boolean(busy) || locked} onUse={() => void use(p.id, p.name)} onEdit={locked ? undefined : () => edit(p)}
           menu={locked ? undefined : [
             { label: t('检测连通', 'Check connection'), onSelect: () => void test(p) },
+            ...(p.custom ? [] : devices.map((d) => ({ label: t(`用到 ${d.name}`, `Use on ${d.name}`), detail: t('连同 Key 加密发过去', 'Sent encrypted, with its key'), onSelect: () => void copyTo(p, d) }))),
             { label: t('上移', 'Move up'), disabled: i === 0, onSelect: () => void call('providers.move', { id: p.id, delta: -1 }) },
             { label: t('下移', 'Move down'), disabled: i === mine.items.length - 1, onSelect: () => void call('providers.move', { id: p.id, delta: 1 }) },
             { label: t('删除', 'Delete'), danger: true, disabled: mine.current === p.id, detail: mine.current === p.id ? t('正在使用，先切到别家', 'In use. Switch away first') : undefined, onSelect: () => void call('providers.remove', { id: p.id }) },
@@ -232,16 +247,17 @@ function ProviderForm({ agent, hostId, hostName, initial, inUse, file, closeButt
   const set = (patch: Partial<Form>) => setF((old) => ({ ...old, ...patch }))
   const needKey = !f.id || (!f.custom && f.base !== initial.base)
   const wrong = {
-    name: !f.name.trim(),
+    name: Boolean(f.id) && !f.name.trim(),
     key: needKey && !f.key.trim(),
     base: !f.custom && !/^https?:\/\/[^\s/]+/.test(f.base.trim()),
-    models: !isMapped(f.models) && !f.models.trim(),
+    models: Boolean(f.id) && !isMapped(f.models) && !f.models.trim(),
   }
   const fetchModels = async () => {
     setBusy('models')
     try {
       const res = await workspaceRpc<TestResult>(hostId, 'providers.test', { agentId: agent.id, provider: { id: f.id, base: f.base, key: f.key, protocol: f.protocol } })
       setModels(res.models)
+      if (res.base) set({ base: res.base })
       if (res.status === 'ok' && res.models.length) onToast('success', t(`读到 ${res.models.length} 个模型`, `Found ${res.models.length} models`), t('在模型输入框里选择。', 'Pick one in the model field.'))
       else reportTest(res, f.name || t('供应商', 'The provider'), onToast, t)
     } catch (err) { onToast('error', t('获取失败', 'Could not load models'), err instanceof Error ? err.message : String(err)) }
@@ -265,7 +281,7 @@ function ProviderForm({ agent, hostId, hostName, initial, inUse, file, closeButt
         <select value={f.version} className="hs-input h-9 w-full px-2.5 text-[13.5px]" onChange={(e) => { const v = f.versions![Number(e.target.value)]; set({ version: Number(e.target.value), base: v.base, models: v.models, protocol: v.protocol, keyField: v.keyField }) }}>
           {f.versions.map((v, i) => <option key={v.l} value={i}>{t(v.l ?? '', versionEn(v.l ?? ''))}</option>)}</select></label>}
       <div className="grid gap-x-4 sm:grid-cols-2">
-        {input('name', t('名称', 'Name'), t('例如 公司网关', 'e.g. Team gateway'), wrong.name ? t('请填写名称', 'Enter a name') : undefined)}
+        {input('name', t('名称', 'Name'), t('可留空', 'Optional'), wrong.name ? t('请填写名称', 'Enter a name') : undefined)}
         {input('note', t('备注', 'Note'), t('可选', 'Optional'))}
       </div>
       <div className="set-field"><span><label htmlFor="provider-key">API Key</label>
@@ -283,10 +299,11 @@ function ProviderForm({ agent, hostId, hostName, initial, inUse, file, closeButt
           {ROLES.map((role) => { const map = f.models as ClaudeModels, label = role[0].toUpperCase() + role.slice(1); return <div key={role} className="contents"><span className="text-[var(--text-secondary)]">{label}</span>{modelInput(map[role], (v) => set({ models: { ...map, [role]: v } }), label)}</div> })}
         </div> : modelInput(f.models, (v) => set({ models: v }), t('模型', 'Model'))}
         {tried && wrong.models && <em role="alert">{t('请填写模型', 'Enter a model')}</em>}
+        {!f.id && !isMapped(f.models) && !f.models && <small>{t('可以留空，接入时自动选。地址带不带 /v1 都行。', 'Leave blank to have one picked. The address works with or without /v1.')}</small>}
         <datalist id="provider-models">{models.map((m) => <option key={m} value={m} />)}</datalist></div>
       {inUse && <p className="set-row-detail">{t(`正在使用，保存后会立即写入 ${file}。`, `In use. Saving updates ${file} right away.`)}</p>}
     </div></div>
     <footer className="set-foot"><button type="button" className="hs-btn-surface h-8 px-3.5 text-[13px]" onClick={onBack}>{t('取消', 'Cancel')}</button>
-      <button type="submit" className="set-btn-main" disabled={Boolean(busy)}>{busy === 'save' && <Loader2 size={14} className="animate-spin" />}{f.id ? t('保存', 'Save') : t('添加', 'Add')}</button></footer>
+      <button type="submit" className="set-btn-main" disabled={Boolean(busy)}>{busy === 'save' && <Loader2 size={14} className="animate-spin" />}{f.id ? t('保存', 'Save') : t('接入', 'Connect')}</button></footer>
   </form>
 }

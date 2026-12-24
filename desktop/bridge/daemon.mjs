@@ -21,8 +21,12 @@ import { guardUnhandledRejections } from './crash-guard.mjs'
 import { hsocialHome, packageJson } from '../../dist/core/paths.js'
 import { AcpHost, sanitizeSessionForClient } from './acp-host.mjs'
 import { AgentManager, getAgentLifecycleSpec } from './agent-manager.mjs'
+import { createAgentLogin, readSignIns } from './agent-signin.mjs'
 import { PROVIDER_METHODS, ProviderSwitch, providerRpc } from './provider-switch.mjs'
+import { LOGIN_METHODS, loginRpc } from './agent-login.mjs'
+import { MEMORY_METHODS, MemoryStore, memoryRpc } from './memory-store.mjs'
 import { BotManager } from './bot-manager.mjs'
+import { connectGoogle } from './google-connect.mjs'
 import { UsageReader } from './usage-reader.mjs'
 import { describeWorkspace } from './execution-context.mjs'
 import { WorkbenchManager } from './workbench-manager.mjs'
@@ -35,8 +39,8 @@ import { readAgentFile } from './agent-files.mjs'
 import { MeshDiscovery } from './mesh-discovery.mjs'
 import {
   DEFAULT_LAN_PORT,
-  DEFAULT_RELAY,
   MobileLink,
+  parseRelaySetting,
   ensureSecurePrivateDir,
   readPrivateJsonStrict,
   resolveFriendlyHostName,
@@ -242,6 +246,7 @@ export async function createHeadlessDaemon(options = {}) {
   let peerMesh = null
   let botManager = null
   let workbenchManager = null
+  let google = null
   let marketplaceManager = null
   let usageReader = null
   let meshDiscovery = null
@@ -286,7 +291,7 @@ export async function createHeadlessDaemon(options = {}) {
     const rawEnvRelay = process.env.HSOCIAL_MOBILE_RELAY_URL
     const explicitRelayUrl = hasExplicitRelayOption
       ? String(options.relayUrl || '').trim()
-      : String(rawEnvRelay || DEFAULT_RELAY || '').trim()
+      : String(rawEnvRelay || '').trim()
     const explicitRelayKey = String(options.relayAccessKey || process.env.HSOCIAL_RELAY_ACCESS_KEY || '').trim()
     const relayKeyManagedByEnv = Boolean(explicitRelayKey)
     const relayAllowedHosts = resolveRelayAllowedHostsOption(options.relayAllowedHosts, process.env.HSOCIAL_RELAY_ALLOWED_HOSTS)
@@ -327,7 +332,11 @@ export async function createHeadlessDaemon(options = {}) {
         },
       })
     acpHost.attachAgentManager(agentManager)
-    const providerSwitch = new ProviderSwitch({ onSwitched: async (agentId) => acpHost.onAgentConfigChanged(agentId) })
+    const providerSwitch = new ProviderSwitch({ onSwitched: async (agentId) => { acpHost.onAgentConfigChanged(agentId); await botManager?.refreshSignIns() } })
+    const agentLogin = createAgentLogin({ acpHost, providerSwitch, onSignedIn: () => botManager?.refreshSignIns() })
+    const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
+    acpHost.attachProviders(providerSwitch)
+    acpHost.attachMemory(memoryStore)
 
     // 1. 可选：内置零知识中继（让一台 Linux 服务器同时担任执行节点 + 私人中继）
     await saveRelayMeta(daemonDir, { withRelay, keyManagedByEnv: relayKeyManagedByEnv })
@@ -341,11 +350,12 @@ export async function createHeadlessDaemon(options = {}) {
         log: (msg, meta) => logDebug('[embedded-relay]', msg, meta || ''),
       })
       const bound = await embeddedRelay.listen(relayPort, relayBind)
-      embeddedRelayConnectBase = normalizedPublicOrigin || `http://127.0.0.1:${bound.port}`
+      const localHost = bound.host === '0.0.0.0' ? '127.0.0.1' : bound.host === '::' ? '::1' : bound.host
+      embeddedRelayConnectBase = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${bound.port}`
       embeddedRelayInfo = {
         listen: `${bound.host}:${bound.port}`,
         port: bound.port,
-        origin: relayOrigin(embeddedRelayConnectBase),
+        origin: normalizedPublicOrigin || relayOrigin(embeddedRelayConnectBase),
         hasAccessKey: Boolean(key),
         keyManagedByEnv: relayKeyManagedByEnv,
         allowedHostsCount: embeddedRelay.stats().allowedHostsCount || 0,
@@ -356,6 +366,8 @@ export async function createHeadlessDaemon(options = {}) {
     // 2. 内部 RPC 分发器（与桌面 Bridge 严格对齐方法签名）
     const dispatchBusiness = async (method, params = {}) => {
       if (PROVIDER_METHODS.includes(method)) return providerRpc(providerSwitch, method, params)
+      if (LOGIN_METHODS.includes(method)) return loginRpc(agentLogin, method, params)
+      if (MEMORY_METHODS.includes(method)) return memoryRpc(memoryStore, method, params)
       switch (method) {
         case 'acp.workspace':
           return describeWorkspace(workbenchManager, params)
@@ -556,6 +568,7 @@ export async function createHeadlessDaemon(options = {}) {
           return workbenchManager.getSnapshotAsync()
         case 'plugins.refresh':
           await Promise.all([workbenchManager.refreshProbes(), workbenchManager.scanSkills(), workbenchManager.scanAgentMcps()])
+          await workbenchManager.mergeAgentMcps()
           return workbenchManager.getSnapshotAsync()
         case 'plugins.importDiscovered':
           return workbenchManager.importDiscoveredMcps(params || {})
@@ -596,6 +609,7 @@ export async function createHeadlessDaemon(options = {}) {
         case 'usage.summary':
           return usageReader.getSummary({ forceRefresh: Boolean(params.forceRefresh) })
         case 'bots.list':
+          await botManager.refreshSignIns()
           return botManager.getSnapshot()
         case 'bots.templates':
           return { templates: botManager.listTemplates() }
@@ -661,6 +675,17 @@ export async function createHeadlessDaemon(options = {}) {
           return { memory: await botManager.addMemory(String(params.botId || ''), { text: params.text, category: params.category }) }
         case 'bots.memory.delete':
           return { ok: await botManager.deleteMemory(String(params.botId || ''), String(params.memoryId || '')) }
+        case 'google.status':
+        case 'google.signIn':
+        case 'google.begin':
+        case 'google.finish':
+        case 'google.cancel':
+        case 'google.signOut':
+          return google.rpc(method, params || {}, (hostId, m, p) => peerMesh.callPeer(hostId, m, { ...p, expectedHostId: hostId }, 40_000))
+        case 'bots.routine.toggle':
+          return { routine: await botManager.toggleRoutine(String(params.botId || ''), String(params.id || ''), Boolean(params.enabled)) }
+        case 'bots.routine.delete':
+          return { ok: await botManager.deleteRoutine(String(params.botId || ''), String(params.id || '')) }
         case 'bots.draft.create':
           return { draft: await botManager.createDraft(params || {}) }
         case 'bots.draft.resolve':
@@ -782,7 +807,7 @@ export async function createHeadlessDaemon(options = {}) {
       lanPort,
       lanAdvertiseHost,
       lanAdvertisePort,
-      relayPublicOrigin: normalizedPublicOrigin,
+      relayPublicOrigin: withRelay ? normalizedPublicOrigin : '',
       advertiseLan: options.advertiseLan !== false,
       log: logDebug,
     })
@@ -790,28 +815,19 @@ export async function createHeadlessDaemon(options = {}) {
     acpHost.attachDeviceGrantValidator((deviceId) => mobileLink.getDeviceGrantState(deviceId))
 
     await mobileLink.init({ autoStart: false })
-    const persisted = mobileLink.status()
-    let desiredRelayArg
-    const trimmedEnvRelay = typeof rawEnvRelay === 'string' ? rawEnvRelay.trim() : ''
-    if (hasExplicitRelayOption) {
-      desiredRelayArg = explicitRelayUrl
-    } else if (trimmedEnvRelay && trimmedEnvRelay.toLowerCase() !== 'none' && trimmedEnvRelay.toLowerCase() !== 'off') {
-      desiredRelayArg = trimmedEnvRelay
-    } else if (trimmedEnvRelay.toLowerCase() === 'none' || trimmedEnvRelay.toLowerCase() === 'off') {
-      desiredRelayArg = ''
-    } else if (embeddedRelaySetting) {
-      // P1-N03: 环境变量未填写或为 Docker Compose 默认空字符串时，优先自动接入已启动的内置私有中继
-      desiredRelayArg = embeddedRelaySetting
-      usingEmbeddedRelayForMobile = true
-    } else if (rawEnvRelay !== undefined) {
-      desiredRelayArg = ''
-    } else {
-      desiredRelayArg = undefined // 沿用持久化设置
+    let targets = mobileLink.settings.relays
+    if (hasExplicitRelayOption || rawEnvRelay !== undefined) {
+      targets = /^(none|off)$/i.test(explicitRelayUrl) ? [] : explicitRelayUrl.split(',').map(parseRelaySetting).filter(Boolean)
+      for (const target of targets) {
+        target.accessKey ||= mobileLink.settings.relays.find((entry) => entry.origin === target.origin)?.accessKey || null
+      }
     }
-    await mobileLink.setEnabled({
-      enabled: true,
-      ...(desiredRelayArg !== undefined ? { relayUrl: desiredRelayArg } : {}),
-    })
+    if (embeddedRelaySetting) {
+      usingEmbeddedRelayForMobile = true
+      targets = [embeddedRelaySetting, ...targets.filter((entry) => entry.origin !== embeddedRelayInfo.origin)]
+    }
+    await mobileLink.setRelays(targets)
+    await mobileLink.setEnabled({ enabled: true })
 
     // 4. PeerMesh（出站 Client：主动连向其他 Linux / Mac / Windows 节点）
     peerMesh = new PeerMesh({
@@ -859,6 +875,9 @@ export async function createHeadlessDaemon(options = {}) {
     })
     workbenchManager = new WorkbenchManager({
       homeDir: join(hsocialHome(), 'workbench'),
+      // Share the MCP servers already set up in this machine's agents.
+      autoImport: options.importAgentTools !== false,
+      onToolsChanged: () => acpHost.onToolsChanged?.(),
       emitEvent,
       log: logDebug,
     })
@@ -869,6 +888,10 @@ export async function createHeadlessDaemon(options = {}) {
       onChange: (snap) => emitEvent({ channel: 'marketplace:updated', marketplace: snap }),
     })
     await marketplaceManager.init()
+    if (acpHost.attachGoogle) {
+      google = connectGoogle({ home: hsocialHome(), acpHost, workbenchManager, getBots: () => botManager, emitEvent, borrowsClient: true })
+      await google.init()
+    }
     botManager = new BotManager({
       homeDir: join(hsocialHome(), 'bots'),
       acpHost,
@@ -878,6 +901,10 @@ export async function createHeadlessDaemon(options = {}) {
       localPlatform: process.platform,
       localHeadless: true,
       autoSeedDefault: true,
+      sendMail: google?.sendMail,
+      googleConnected: () => Boolean(google?.connected()),
+      readSignIns: (ids) => readSignIns(ids, { providers: (id) => providerSwitch.active(id) }),
+      readQuotas: () => (quotaReader ??= new OAuthQuotaReader({ acpHost })).getAll(),
       emitEvent,
       log: logDebug,
     })
@@ -953,7 +980,7 @@ export async function createHeadlessDaemon(options = {}) {
           if (embeddedRelayConnectBase) {
             embeddedRelaySetting = `${embeddedRelayConnectBase}#key=${nextKey}`
             if (usingEmbeddedRelayForMobile) {
-              await mobileLink.setEnabled({ enabled: true, relayUrl: embeddedRelaySetting })
+              await mobileLink.setRelays([embeddedRelaySetting, ...mobileLink.settings.relays.slice(1)])
             }
           }
           return {
@@ -1148,6 +1175,7 @@ export async function createHeadlessDaemon(options = {}) {
       disposed = true
       agentManager.dispose?.()
       botManager?.dispose?.()
+      google?.dispose()
       workbenchManager?.dispose?.()
       meshDiscovery?.dispose?.()
       await Promise.resolve(peerMesh.dispose()).catch(() => {})
@@ -1554,7 +1582,8 @@ async function runCli(argv) {
       '用法: node desktop/bridge/daemon.mjs <command> [options]',
       '',
       '命令:',
-      '  start [--name 名称] [--lan-port 18642] [--advertise-host IP] [--advertise-port 端口] [--relay URL] [--with-relay] [--relay-port 18640] [--origin https://...] [--relay-allowed-hosts id1,id2]',
+      '  start [--name 名称] [--lan-port 18642] [--advertise-host IP] [--advertise-port 端口] [--relay URL[,URL...]] [--with-relay] [--relay-port 18640] [--origin https://...] [--relay-allowed-hosts id1,id2]',
+      '  --relay 或 HSOCIAL_MOBILE_RELAY_URL 用逗号分隔，中继最多 4 个（含 --with-relay 内置中继），优先局域网直连。',
       '  relay rotate-key [--show-key]           轮换内置私有中继访问密钥（hrk_*）',
       '  status                                  查看节点运行状态、局域网/中继与已配对设备',
       '  pair [--show-link]                      生成配对二维码（TTY 终端显示）、8 位短码与配对链接',
@@ -1565,7 +1594,7 @@ async function runCli(argv) {
       '  devices / revoke <deviceId>             管理已配对的入站手机/电脑节点',
       '  set-grant <deviceId> <grant>            修改已配对电脑/Linux 节点权限等级',
       '  set-remote <deviceId> <on|off>          允许该设备遥控本机终端（默认关闭）',
-      '  connect <配对链接|8位短码> [--relay URL] [--grant 等级] [--one-way] 主动配对另一台电脑或 Linux 服务器',
+      '  connect <配对链接|8位短码> [--relay URL[,URL...]] [--grant 等级] [--one-way] 主动配对另一台电脑或 Linux 服务器',
       '  peers / disconnect <hostId>             查看或移除主动连接的远端节点',
       '  targets                                 查看所有可用节点（本机 + 远端）',
       '  projects list [--agent id --project id] 查看已注册项目和可用工具',

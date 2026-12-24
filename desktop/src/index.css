@@ -503,18 +503,9 @@ html[data-select-lock] [data-select-scope]:not([data-select-active]) * {
 
 /* Step timeline rail */
 .ks-step-rail {
-  position: relative;
-  padding-left: 16px;
-}
-
-.ks-step-rail::before {
-  content: "";
-  position: absolute;
-  left: 5px;
-  top: 6px;
-  bottom: 6px;
-  width: 1px;
-  background: var(--border-default);
+  margin-left: 12px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border-subtle);
 }
 
 /* ==================== Cards ==================== */
@@ -825,6 +816,91 @@ html[data-select-lock] [data-select-scope]:not([data-select-active]) * {
   animation: ksPulseDot 1.35s ease-in-out infinite;
 }
 
+@keyframes ksRingPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ks-ring-pulse {
+  animation: ksRingPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ksThinkBar {
+  0%, 100% {
+    transform: scaleY(0.38);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ks-think-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.ks-think-bars > span {
+  width: 2.2px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--fox, #ff6b35);
+  transform-origin: center;
+  animation: ksThinkBar 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ks-think-bars > span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.ks-think-bars > span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes ksThinkShimmer {
+  0% {
+    background-position: 200% 50%;
+  }
+  100% {
+    background-position: -200% 50%;
+  }
+}
+
+.ks-think-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0%,
+    var(--text-secondary) 38%,
+    var(--text-primary) 50%,
+    var(--text-secondary) 62%,
+    var(--text-secondary) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ksThinkShimmer 2.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-ring-pulse,
+  .ks-think-bars > span,
+  .ks-think-shimmer {
+    animation: none;
+  }
+  .ks-think-shimmer {
+    background: none;
+    color: var(--text-secondary);
+  }
+}
+
 .animate-drawer {
   animation: slideInRight 165ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
@@ -1040,3 +1116,6 @@ html[data-select-lock] [data-select-scope]:not([data-select-active]) * {
   .sky-orb-core, .sky-orb-ring { animation: none; }
 }
 
+/* Usage charts: one hue per agent, stepped separately for each theme. */
+:root { --usage-1: #257de0; --usage-2: #f47230; --usage-3: #00b894; --usage-4: #f2a600; --usage-5: #ee7fac; --usage-6: #008a17; --usage-7: #6a4ce2; --usage-8: #8a8f98; }
+[data-theme='dark'] { --usage-1: #338ced; --usage-2: #e76624; --usage-3: #00a888; --usage-4: #d28e05; --usage-5: #e24d8b; --usage-6: #0aac23; --usage-7: #9887ef; --usage-8: #8a8f98; }

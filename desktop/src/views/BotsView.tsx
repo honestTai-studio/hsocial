@@ -7,24 +7,19 @@ import {
   Bot,
   Brain,
   Check,
-  CheckCircle2,
   Clock,
+  Ellipsis,
   Eye,
   FileText,
   Flame,
-  FolderOpen,
   Paperclip,
   Inbox,
   ListTodo,
   Loader2,
   Magnet,
-  Monitor,
-  PanelRightClose,
-  PanelRightOpen,
+  Mail,
   PenTool,
   Plus,
-  RefreshCw,
-  RotateCcw,
   Server,
   Shield,
   ShieldAlert,
@@ -34,13 +29,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type DragEvent, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type SetStateAction } from 'react'
+import { AddServerDialog } from '../components/AddDeviceDialogs'
 import { AttachmentActions } from '../components/AttachmentActions'
 import { AgentModelPicker } from '../components/AgentModelPicker'
+import { AgentQuestionCard } from '../components/AgentQuestionCard'
 import type { ConfirmRequest } from '../components/ConfirmModal'
-import { rpc, subscribeEvents } from '../lib/api'
+import { openExternalUrl, rpc, subscribeEvents } from '../lib/api'
+import { useAssistants } from '../lib/assistant-hosts'
 import { stripBotActionTags, stripBotContextHeader } from '../lib/bot-text'
 import { attachmentTarget, extractPreviewableFilesFromText } from '../lib/file-preview-utils'
+import { workspaceRpc } from '../lib/execution'
 import { useDesktopI18n } from '../lib/i18n'
 import type {
   AcpAgentInfo,
@@ -50,7 +49,6 @@ import type {
   BotDraftApproval,
   BotMemoryCategory,
   BotSummary,
-  BotsSnapshot,
   BotTemplate,
   PeerGrantMode,
   PeerMeshStatus,
@@ -60,17 +58,16 @@ import type {
 import { HsocialMarkdownProse } from './SessionView'
 
 interface Props {
-  snapshot: BotsSnapshot
-  selectedBotId: string | null
-  setSelectedBotId: Dispatch<SetStateAction<string | null>>
+  onSelectBot: (botId: string | null) => void
   peers: PeerMeshStatus['peers']
-  loading: boolean
-  refresh: () => Promise<void>
-  agents: AcpAgentInfo[]
+  /** Follow this conversation: live updates and its browser. */
+  onWatchSession: (target: { hostId: string; sessionId: string } | null) => void
+  onWatchBrowser: () => void
+  browserInUse: boolean
+  /** Accounts and keys of an agent on that server. */
+  onOpenAgentAccounts: (hostId: string, agentId: string) => void
   platforms: PlatformMeta[]
-  onOpenSession: (sessionId: string) => void
-  onOpenTask: (hostId: string, text: string, agent: { id: string; model: string; effort: string | null }) => void
-  onOpenRemoteSession?: (hostId: string, sessionId: string) => void
+  onOpenRemoteSession: (hostId: string, sessionId: string) => void
   onOpenFilePreview: (relPath: string, hostId?: string, sessionId?: string | null) => void
   onRequestConfirm?: (req: ConfirmRequest) => void
   onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
@@ -78,19 +75,16 @@ interface Props {
 
 type DrawerTab = 'tasks' | 'config' | 'memory' | 'approvals'
 
-function useTargetAgents(hostId: string, online: boolean, local: AcpAgentInfo[]) {
+/** What can be the base of an assistant on this server. */
+function useServerAgents(hostId: string, online: boolean) {
   const [catalog, setCatalog] = useState<{ hostId: string; agents: AcpAgentInfo[] }>()
-  const remote = Boolean(hostId && hostId !== 'local' && hostId !== 'auto')
-  useEffect(() => {
-    if (!remote || !online) return
-    let current = true
-    void rpc<AcpAgentsResponse>('peers.agents', { hostId })
-      .then((res) => { if (current) setCatalog({ hostId, agents: res.agents.filter((a) => a.installed) }) })
-      .catch(() => { if (current) setCatalog({ hostId, agents: [] }) })
-    return () => { current = false }
-  }, [hostId, online, remote])
-  if (!remote) return local
-  return catalog?.hostId === hostId ? catalog.agents : []
+  const load = useCallback(async (refresh = false) => {
+    if (!hostId || !online) return
+    const res = await rpc<AcpAgentsResponse>('peers.agents', { hostId, ...(refresh && { refresh }) }).catch(() => null)
+    setCatalog((prev) => res ? { hostId, agents: res.agents.filter((a) => a.installed) } : prev?.hostId === hostId ? prev : { hostId, agents: [] })
+  }, [hostId, online])
+  useEffect(() => { void load() }, [load])
+  return { agents: catalog?.hostId === hostId ? catalog.agents : [], loaded: catalog?.hostId === hostId, reload: load }
 }
 
 function targetChoice(agents: AcpAgentInfo[], id: string, model: string, effort: string | null) {
@@ -154,37 +148,34 @@ function starterPromptsForBot(bot: BotSummary, isEn: boolean): string[] {
         ]
   }
   return isEn
-    ? [
-        'Review my Git changes and identify missing tests',
-        'Use the connected social MCP to review my last 7 days of posts without publishing',
-        'Build an editable presentation and save it to exports/brief.pptx',
-        'Turn my meeting notes into decisions and action items',
-      ]
-    : [
-        '审查项目的 Git 改动，列出风险和需补充的测试',
-        '用已连接的自媒体 MCP 复盘近 7 天的内容表现，只读分析，不发布',
-        '用工作区资料制作可编辑的汇报 PPT，保存为 exports/brief.pptx',
-        '把会议记录整理成决议、负责人和截止时间',
-      ]
+    ? ["Check today's mail and tell me what needs a reply", 'Compare prices of three cloud servers in a table', 'Turn these meeting notes into a to-do list', 'Watch this product and tell me when the price drops']
+    : ['看今天的邮件，告诉我哪些要回', '查三家云服务器的价格，做成表格', '把这份会议记录整理成待办', '盯着这个商品，降价了告诉我']
 }
 
 export function BotsView({
-  snapshot,
-  selectedBotId,
-  setSelectedBotId,
+  onSelectBot,
   peers,
-  loading,
-  refresh,
-  agents,
+  onOpenAgentAccounts,
+  onWatchSession,
+  onWatchBrowser,
+  browserInUse,
   platforms,
-  onOpenSession,
-  onOpenTask,
   onOpenRemoteSession,
   onOpenFilePreview,
   onRequestConfirm,
   onToast,
 }: Props) {
   const { t, isEn } = useDesktopI18n()
+  const { all: assistants, current, hostId, servers, peer: server, snapshot, waiting, choose } = useAssistants(peers)
+  const selectedBot = current?.bot ?? null
+  const selectedBotId = selectedBot?.id ?? null
+  const setSelectedBotId = (id: string | null) => choose(hostId, id)
+  const offline = !server?.online
+  const call = useCallback(<T,>(method: string, params: Record<string, unknown> = {}) => workspaceRpc<T>(hostId, method, params), [hostId])
+  const [addingServer, setAddingServer] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [signingIn, setSigningIn] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('config')
   const [showTemplatePicker, setShowTemplatePicker] = useState(false)
@@ -229,17 +220,10 @@ export function BotsView({
     el.style.height = `${nextH}px`
     el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden'
   }, [chatInput])
-  const [sendTarget, setSendTarget] = useState<string>('') // '' = main chat, hostId = remote/background job
-  const [backgroundMode, setBackgroundMode] = useState(false)
   const [sending, setSending] = useState(false)
   const [resettingChat, setResettingChat] = useState(false)
   const chatScrollRef = useRef<HTMLDivElement | null>(null)
   const activeMainSidRef = useRef<string | null>(null)
-
-  // Composer model/agent override state synced to selected bot
-  const [composerAgentId, setComposerAgentId] = useState('codex')
-  const [composerModelId, setComposerModelId] = useState('')
-  const [composerEffort, setComposerEffort] = useState<string | null>(null)
 
   // Handoff state (inside drawer)
   const [handoffTo, setHandoffTo] = useState('')
@@ -256,10 +240,6 @@ export function BotsView({
   const [cfgHandle, setCfgHandle] = useState('')
   const [cfgDesc, setCfgDesc] = useState('')
   const [cfgRole, setCfgRole] = useState('')
-  const [cfgAgent, setCfgAgent] = useState('codex')
-  const [cfgModel, setCfgModel] = useState('')
-  const [cfgEffort, setCfgEffort] = useState<string | null>(null)
-  const [cfgTarget, setCfgTarget] = useState('local')
   const [cfgGrant, setCfgGrant] = useState<PeerGrantMode>('confirm_writes')
   const [cfgApproveWrites, setCfgApproveWrites] = useState(true)
   const [cfgPlatforms, setCfgPlatforms] = useState<string[]>([])
@@ -274,22 +254,19 @@ export function BotsView({
 
   const [creatingTpl, setCreatingTpl] = useState<string | null>(null)
 
-  const selectedBot: BotSummary | null = useMemo(
-    () => snapshot.bots.find((b) => b.id === selectedBotId) || snapshot.bots[0] || null,
-    [snapshot.bots, selectedBotId],
-  )
   const mainSession = loadedSession && loadedSession.id === selectedBot?.mainSessionId ? loadedSession : null
   const mainRunning = !!mainSession && loadedRunning
 
-  const activePeers = useMemo(() => peers.filter((p) => !p.revoked), [peers])
-  const peer = activePeers.find((p) => p.hostId === sendTarget)
-  const configPeer = activePeers.find((p) => p.hostId === cfgTarget)
-  const sendAgents = useTargetAgents(sendTarget, !!peer?.online, agents)
-  const configAgents = useTargetAgents(cfgTarget, !!configPeer?.online, agents)
-  const choice = targetChoice(sendAgents, composerAgentId, composerModelId, composerEffort)
-  const configChoice = targetChoice(configAgents, cfgAgent, cfgModel, cfgEffort)
-  const unavailable = !!sendTarget && (!peer || (peer.online && !sendAgents.length))
-  const allowAttachments = !sendTarget || (peer?.online && peer.grant !== 'readonly')
+  const { agents: hostAgents, loaded: agentsLoaded, reload: reloadAgents } = useServerAgents(hostId, !offline)
+  // Shown at once; the server confirms it with its next update.
+  const [baseDraft, setBaseDraft] = useState<{ botId: string; auto: boolean; id: string; model: string; effort: string | null } | null>(null)
+  useEffect(() => setBaseDraft(null), [selectedBot?.id, selectedBot?.updatedAt])
+  const baseAuto = baseDraft?.botId === selectedBotId ? baseDraft!.auto : selectedBot?.agentAuto !== false
+  const base = baseDraft && baseDraft.botId === selectedBotId ? baseDraft
+    : targetChoice(hostAgents, selectedBot?.agentId || '', selectedBot?.modelId || '', selectedBot?.effort ?? null)
+  const signedOut = (id: string) => snapshot.signIns?.[id] === false
+  const baseMissing = !offline && agentsLoaded && !!selectedBot && (baseAuto ? hostAgents.every((a) => signedOut(a.id)) : signedOut(base.id))
+  const allowAttachments = !offline && server?.grant !== 'readonly'
   const botPendingDrafts = useMemo(
     () => (selectedBot ? snapshot.drafts.filter((d) => d.botId === selectedBot.id && d.status === 'pending') : []),
     [snapshot.drafts, selectedBot?.id],
@@ -315,7 +292,7 @@ export function BotsView({
     }
     setLoadingSession(true)
     try {
-      const res = await rpc<{ session: AcpSessionDetail; running?: boolean }>('acp.getSession', { sessionId: sid })
+      const res = await rpc<{ session: AcpSessionDetail; running?: boolean }>('peers.sessionDetail', { hostId, sessionId: sid })
       if (activeMainSidRef.current === sid && sessionRevision.current === revision) {
         setMainSession(res.session || null)
         setMainRunning(Boolean(res.running))
@@ -330,14 +307,14 @@ export function BotsView({
         setLoadingSession(false)
       }
     }
-  }, [])
+  }, [hostId])
 
   useEffect(() => {
-    void refresh()
     return subscribeEvents(
       (ev) => {
-        if (ev.channel === 'acp:session') {
-          const evObj = ev as { sessionId?: string; running?: boolean; session?: AcpSessionDetail }
+        const own = ev.channel === 'peer:event' && ev.hostId === hostId ? ev.event : null
+        if (own?.channel === 'acp:session') {
+          const evObj = own as { sessionId?: string; running?: boolean; session?: AcpSessionDetail }
           const sid = String(evObj.sessionId || evObj.session?.id || '')
           if (sid && sid === activeMainSidRef.current) {
             if (evObj.session?.id === sid) {
@@ -351,7 +328,24 @@ export function BotsView({
       },
       () => {},
     )
-  }, [refresh])
+  }, [hostId])
+
+  useEffect(() => { onSelectBot(selectedBotId) }, [selectedBotId, onSelectBot])
+  const watchedSession = selectedBot?.mainSessionId ?? null
+  useEffect(() => {
+    if (!watchedSession || offline) return
+    onWatchSession({ hostId, sessionId: watchedSession })
+    return () => onWatchSession(null)
+  }, [hostId, watchedSession, offline, onWatchSession])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const outside = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false) }
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false) }
+    window.addEventListener('pointerdown', outside)
+    window.addEventListener('keydown', close)
+    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', close) }
+  }, [menuOpen])
 
   // Sync editor fields & main chat session when active bot changes
   useEffect(() => {
@@ -364,10 +358,6 @@ export function BotsView({
     setCfgHandle(selectedBot.handle)
     setCfgDesc(selectedBot.description)
     setCfgRole(selectedBot.roleMarkdown)
-    setCfgAgent(selectedBot.agentId || 'codex')
-    setCfgModel(selectedBot.modelId || '')
-    setCfgEffort(selectedBot.effort ?? null)
-    setCfgTarget(selectedBot.targetHostId || 'local')
     setCfgGrant(selectedBot.permissionCeiling || 'confirm_writes')
     setCfgApproveWrites(selectedBot.requireApprovalForWrites !== false)
     setCfgPlatforms(selectedBot.allowedPlatforms || [])
@@ -385,17 +375,11 @@ export function BotsView({
     setHandoffTo('')
     setChatAttachments([])
     setAttachmentMenu(false)
-    if (!selectedBot) return
-    setSendTarget('')
-    setBackgroundMode(false)
-    setComposerAgentId(selectedBot.agentId || 'codex')
-    setComposerModelId(selectedBot.modelId || '')
-    setComposerEffort(selectedBot.effort ?? null)
   }, [selectedBot?.id])
 
   useEffect(() => {
     void loadMainSession(selectedBot?.mainSessionId ?? null)
-  }, [selectedBot?.id, selectedBot?.mainSessionId, loadMainSession])
+  }, [selectedBot?.id, selectedBot?.mainSessionId, loadMainSession, offline])
 
   // Auto-scroll chat to bottom on new streaming messages
   useEffect(() => {
@@ -404,19 +388,13 @@ export function BotsView({
     el.scrollTo({ top: el.scrollHeight, behavior: mainRunning ? 'auto' : 'smooth' })
   }, [mainSession?.entries?.length, mainRunning, botPendingDrafts.length])
 
-  const targetLabel = (hostId: string) => {
-    if (!hostId || hostId === 'local') return t('本机', 'Local')
-    if (hostId === 'auto') return t('智能路由', 'Auto')
-    const found = activePeers.find((p) => p.hostId === hostId)
-    return found ? `${found.name}${found.online ? '' : t(' (离线)', ' (Offline)')}` : hostId.slice(0, 10)
-  }
-
   const createFromTemplate = async (tpl: BotTemplate) => {
     setCreatingTpl(tpl.id)
     try {
-      const preferredAgent = agents.find((a) => a.installed)?.id || 'codex'
-      const res = await rpc<{ bot: BotSummary }>('bots.save', {
+      const preferredAgent = hostAgents.find((a) => a.installed)?.id || 'codex'
+      const res = await call<{ bot: BotSummary }>('bots.save', {
         templateId: tpl.id,
+        agentAuto: true,
         agentId: preferredAgent,
       })
       setSelectedBotId(res.bot.id)
@@ -432,8 +410,8 @@ export function BotsView({
   const createCustomBot = async () => {
     setCreatingTpl('custom')
     try {
-      const preferredAgent = agents.find((a) => a.installed)?.id || 'codex'
-      const res = await rpc<{ bot: BotSummary }>('bots.save', {
+      const preferredAgent = hostAgents.find((a) => a.installed)?.id || 'codex'
+      const res = await call<{ bot: BotSummary }>('bots.save', {
         name: t('新助理', 'New Assistant'),
         handle: `bot-${Math.random().toString(36).slice(2, 6)}`,
         description: t('自定义个人 AI 助理', 'Custom personal AI assistant'),
@@ -462,7 +440,7 @@ export function BotsView({
       for (const file of files) {
         const id = crypto.randomUUID()
         uploadId.current = id
-        const saved = await uploadFile(sendTarget || 'local', file, undefined, id)
+        const saved = await uploadFile(hostId, file, undefined, id)
         if (currentBotId.current !== selectedBot?.id) return
         setChatAttachments((prev) => [...prev, saved])
       }
@@ -498,50 +476,23 @@ export function BotsView({
   const handleSendMessage = async () => {
     const text = chatInput.trim()
     const sendingAttachments = chatAttachments.map(({ previewUrl: _p, ...rest }) => rest)
-    if (!selectedBot || (!text && sendingAttachments.length === 0) || sending || uploadingFile || unavailable) return
-    if (sendingAttachments.some((a) => a.hostId !== (sendTarget || 'local'))) {
+    if (!selectedBot || (!text && sendingAttachments.length === 0) || sending || uploadingFile || offline) return
+    if (sendingAttachments.some((a) => (a.hostId || 'local') !== hostId)) {
       onToast('error', t('请重新选择目标设备的附件', 'Select attachments for this device'))
       return
     }
     setSending(true)
     try {
-      const res = await rpc<{
-        mode?: string
-        queued?: boolean
-        sessionId?: string | null
-        targetHostName?: string
-      }>('bots.chat', {
+      const res = await call<{ sessionId?: string | null }>('bots.chat', {
         botId: selectedBot.id,
         text,
         ...(sendingAttachments.length > 0 ? { attachmentIds: sendingAttachments.map((f) => f.id) } : {}),
-        agentId: choice.id,
-        modelId: choice.model,
-        effort: choice.effort,
-        targetHostId: sendTarget || 'local',
-        ...(backgroundMode ? { background: true } : {}),
+        targetHostId: 'local',
       })
       setChatInput((draft) => draft === chatInput ? '' : draft)
       if (currentBotId.current !== selectedBot.id) return
       setChatAttachments((items) => items.filter((a) => !sendingAttachments.some((sent) => sent.id === a.id)))
-      if (res.mode === 'main_chat' && res.sessionId) {
-        void loadMainSession(res.sessionId)
-      } else if (res.queued) {
-        onToast(
-          'info',
-          t(`目标节点离线，已加入 @${selectedBot.handle} 待办队列`, `Queued for @${selectedBot.handle}`),
-          t(`「${res.targetHostName || ''}」上线后自动执行`, `Runs once "${res.targetHostName || ''}" reconnects`),
-        )
-        setDrawerOpen(true)
-        setDrawerTab('tasks')
-      } else {
-        onToast(
-          'success',
-          t(`已派往后台执行`, `Dispatched to background`),
-          t(`执行节点：${res.targetHostName || '本机'}`, `Target: ${res.targetHostName || 'Local'}`),
-        )
-        setDrawerOpen(true)
-        setDrawerTab('tasks')
-      }
+      if (res.sessionId) void loadMainSession(res.sessionId)
     } catch (err) {
       onToast('error', t('发送失败', 'Send failed'), err instanceof Error ? err.message : String(err))
     } finally {
@@ -552,7 +503,7 @@ export function BotsView({
   const handleCancelMain = async () => {
     if (!selectedBot?.mainSessionId) return
     try {
-      await rpc('acp.cancel', { sessionId: selectedBot.mainSessionId })
+      await rpc('peers.cancel', { hostId, sessionId: selectedBot.mainSessionId })
     } catch {}
   }
 
@@ -560,11 +511,8 @@ export function BotsView({
     if (!selectedBot || resettingChat) return
     setResettingChat(true)
     try {
-      const res = await rpc<{ sessionId: string }>('bots.newChat', {
+      const res = await call<{ sessionId: string }>('bots.newChat', {
         botId: selectedBot.id,
-        agentId: composerAgentId,
-        modelId: composerModelId,
-        effort: composerEffort,
       })
       if (currentBotId.current !== selectedBot.id) return
       setMainSession(null)
@@ -581,7 +529,7 @@ export function BotsView({
     const sessionId = mainSession?.id
     if (!sessionId || sessionId !== selectedBot?.mainSessionId) return
     try {
-      const result = await rpc<{ ok: boolean }>('acp.permission', { sessionId, permissionId, decision })
+      const result = await rpc<{ ok: boolean }>('peers.permission', { hostId, sessionId, permissionId, decision })
       if (!result.ok) {
         if (activeMainSidRef.current === sessionId) void loadMainSession(sessionId)
         onToast('info', t('该审批已处理或已过期', 'Already handled or expired'))
@@ -591,19 +539,48 @@ export function BotsView({
     }
   }
 
+  const handleAnswerQuestion = async (questionId: string, action: 'accept' | 'decline' | 'cancel', answers?: Record<string, unknown>) => {
+    const sessionId = mainSession?.id
+    if (!sessionId) return
+    try {
+      await rpc('peers.answerQuestion', { hostId, sessionId, questionId, action: action === 'cancel' ? 'decline' : action, answers })
+    } catch (err) {
+      onToast('error', t('没有提交成功', 'Could not submit'), err instanceof Error ? err.message : String(err))
+      void loadMainSession(sessionId)
+    }
+  }
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true)
+    try {
+      const { url } = await rpc<{ url: string }>('google.signIn', { hostId })
+      openExternalUrl(url)
+    } catch (err) {
+      onToast('error', t('打不开 Google 登录', 'Could not open Google sign-in'), err instanceof Error ? err.message : String(err))
+    } finally { setSigningIn(false) }
+  }
+
+  const changeRoutine = (id: string, enabled: boolean | null) => {
+    if (!selectedBot) return
+    void call(enabled === null ? 'bots.routine.delete' : 'bots.routine.toggle', { botId: selectedBot.id, id, ...(enabled !== null && { enabled }) })
+      .catch((err) => onToast('error', t('没有保存', 'Not saved'), err instanceof Error ? err.message : String(err)))
+  }
+
   const handleResolveDraft = async (draft: BotDraftApproval, decision: 'approve' | 'reject') => {
     setResolvingDraftId(draft.id)
     try {
       const editedContent = editingDraftId === draft.id ? editingDraftContent : undefined
-      await rpc('bots.draft.resolve', { draftId: draft.id, decision, editedContent })
+      await call('bots.draft.resolve', { draftId: draft.id, decision, editedContent })
       setEditingDraftId(null)
       onToast(
         decision === 'approve' ? 'success' : 'info',
-        decision === 'approve' ? t('已通过草稿审批', 'Draft approved') : t('已驳回草稿', 'Draft rejected'),
+        draft.actionType === 'email'
+          ? decision === 'approve' ? t('已发送', 'Sent') : t('没有发送', 'Not sent')
+          : decision === 'approve' ? t('已同意', 'Approved') : t('已取消', 'Dismissed'),
         draft.title,
       )
     } catch (err) {
-      onToast('error', t('审批处理失败', 'Approval failed'), err instanceof Error ? err.message : String(err))
+      onToast('error', draft.actionType === 'email' ? t('没有发出去', 'Not sent') : t('处理失败', 'Failed'), err instanceof Error ? err.message : String(err))
     } finally {
       setResolvingDraftId(null)
     }
@@ -613,16 +590,12 @@ export function BotsView({
     if (!selectedBot || savingConfig) return
     setSavingConfig(true)
     try {
-      await rpc('bots.save', {
+      await call('bots.save', {
         id: selectedBot.id,
         name: cfgName.trim(),
         handle: cfgHandle.trim(),
         description: cfgDesc.trim(),
         roleMarkdown: cfgRole,
-        agentId: configChoice.id,
-        modelId: configChoice.model,
-        effort: configChoice.effort,
-        targetHostId: cfgTarget,
         permissionCeiling: cfgGrant,
         requireApprovalForWrites: cfgApproveWrites,
         allowedPlatforms: cfgPlatforms,
@@ -640,11 +613,41 @@ export function BotsView({
     }
   }
 
+  const saveBase = async (next: { auto: boolean; id?: string; model?: string; effort?: string | null }) => {
+    if (!selectedBot) return
+    const botId = selectedBot.id
+    const picked = { id: next.id ?? base.id, model: next.model ?? base.model, effort: next.effort === undefined ? base.effort : next.effort }
+    setBaseDraft({ botId, auto: next.auto, ...picked })
+    try {
+      await call('bots.save', { id: botId, agentAuto: next.auto, ...(!next.auto && { agentId: picked.id, modelId: picked.model, effort: picked.effort }) })
+    } catch (err) {
+      setBaseDraft(null)
+      onToast('error', t('底座没有换成', 'The base was not changed'), err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const basePicker = (placement: 'top' | 'bottom', label?: string) => !hostAgents.length ? null : (
+    <AgentModelPicker
+      agents={hostAgents}
+      providerHostId={hostId}
+      label={label}
+      auto={{ on: baseAuto, onSelect: () => void saveBase({ auto: true }) }}
+      selectedAgentId={base.id}
+      selectedModelId={base.model}
+      selectedEffort={base.effort}
+      disabled={offline}
+      placement={placement}
+      onRefreshAgents={() => reloadAgents(true)}
+      onSelectAgentModel={(id, model, effort) => void saveBase({ auto: false, id, model, effort: effort ?? null })}
+      onChangeEffort={(effort) => void saveBase({ auto: false, effort })}
+    />
+  )
+
   const handleAddMemory = async () => {
     if (!selectedBot || !memoryText.trim() || savingMemory) return
     setSavingMemory(true)
     try {
-      await rpc('bots.memory.add', {
+      await call('bots.memory.add', {
         botId: selectedBot.id,
         text: memoryText.trim(),
         category: memoryCategory,
@@ -662,7 +665,7 @@ export function BotsView({
     if (!selectedBot || !handoffTo || !handoffPrompt.trim() || handingOff) return
     setHandingOff(true)
     try {
-      const res = await rpc<{ queued?: boolean; botHandle?: string; targetHostName?: string }>('bots.handoff', {
+      const res = await call<{ queued?: boolean; botHandle?: string; targetHostName?: string }>('bots.handoff', {
         fromBotId: selectedBot.id,
         toBotHandle: handoffTo,
         prompt: handoffPrompt.trim(),
@@ -682,7 +685,7 @@ export function BotsView({
 
   const toggleBotEnabled = async (bot: BotSummary) => {
     try {
-      await rpc('bots.toggle', { id: bot.id, enabled: !bot.enabled })
+      await call('bots.toggle', { id: bot.id, enabled: !bot.enabled })
     } catch (err) {
       onToast('error', t('切换状态失败', 'Failed to toggle'), err instanceof Error ? err.message : String(err))
     }
@@ -690,7 +693,7 @@ export function BotsView({
 
   const resetBreaker = async (bot: BotSummary) => {
     try {
-      await rpc('bots.resetBreaker', { id: bot.id })
+      await call('bots.resetBreaker', { id: bot.id })
       onToast('success', t('已解除风控熔断', 'Circuit breaker cleared'), `@${bot.handle}`)
     } catch (err) {
       onToast('error', t('解除熔断失败', 'Failed to reset breaker'), err instanceof Error ? err.message : String(err))
@@ -700,9 +703,8 @@ export function BotsView({
   const deleteBot = (bot: BotSummary) => {
     const run = async () => {
       try {
-        await rpc('bots.delete', { id: bot.id })
-        const remaining = snapshot.bots.filter((b) => b.id !== bot.id)
-        setSelectedBotId((cur) => (cur === bot.id ? (remaining[0]?.id ?? null) : cur))
+        await call('bots.delete', { id: bot.id })
+        choose(hostId, null)
         onToast('info', t('已移除助理', 'Removed'), `@${bot.handle}`)
       } catch (err) {
         onToast('error', t('移除失败', 'Delete failed'), err instanceof Error ? err.message : String(err))
@@ -724,14 +726,9 @@ export function BotsView({
     }
   }
 
-  const openJobSession = (targetHostId: string, sessionId: string) => {
-    if (!targetHostId || targetHostId === 'local') {
-      onOpenSession(sessionId)
-    } else if (onOpenRemoteSession) {
-      onOpenRemoteSession(targetHostId, sessionId)
-    } else {
-      onToast('info', t('请前往「设备」查看远端会话', 'Open the Devices view to inspect remote sessions'))
-    }
+  const openJobSession = (jobHostId: string, sessionId: string) => {
+    const targetHostId = !jobHostId || jobHostId === 'local' ? hostId : jobHostId
+    onOpenRemoteSession(targetHostId, sessionId)
   }
 
   const renderChatEntries = (entries: AcpEntry[]) => {
@@ -758,7 +755,7 @@ export function BotsView({
                       <button
                         key={att.id}
                         type="button"
-                        onClick={() => { const target = attachmentTarget(att); if (target) onOpenFilePreview(target) }}
+                        onClick={() => { const target = attachmentTarget(att); if (target) onOpenFilePreview(target, hostId) }}
                         title={t(`预览「${att.name}」`, `Preview ${att.name}`)}
                         className="inline-flex items-center gap-1.5 rounded-[9px] border px-2.5 py-1 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
                         style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-default)', color: 'var(--text-primary)' }}
@@ -797,7 +794,9 @@ export function BotsView({
                 <div className="mt-2 rounded-[9px] px-3 py-2 text-[12px]" style={{ background: 'var(--bg-card-soft)', color: 'var(--text-secondary)' }}>
                   {entry.command || t('确认后继续执行', 'Approve to continue')}
                 </div>
-                {entry.status === 'pending' ? (
+                {entry.status === 'pending' && entry.localOnly ? (
+                  <div className="mt-1.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>{t('只能在那台设备上确认', 'Can only be approved on that device')}</div>
+                ) : entry.status === 'pending' ? (
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     <button type="button" onClick={() => void handleRespondPermission(entry.id, 'allow_once')} className="hs-btn-primary h-7 px-3 text-[11.5px]">
                       {t('允许一次', 'Allow Once')}
@@ -816,6 +815,9 @@ export function BotsView({
                 )}
               </div>
             )
+          }
+          if (entry.kind === 'question') {
+            return <AgentQuestionCard key={entry.id} entry={entry} disabled={offline} onSubmit={(id, action, answers) => void handleAnswerQuestion(id, action, answers)} />
           }
           if (entry.kind === 'error') {
             return (
@@ -841,7 +843,7 @@ export function BotsView({
                   void navigator.clipboard?.writeText(code)
                   onToast('info', t('已复制代码', 'Copied'))
                 }}
-                onPreviewFile={(target) => onOpenFilePreview(target, 'local', mainSession?.id)}
+                onPreviewFile={(target) => onOpenFilePreview(target, hostId, mainSession?.id)}
               />
               {files.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -851,7 +853,7 @@ export function BotsView({
                       <button
                         key={fileRef}
                         type="button"
-                        onClick={() => onOpenFilePreview(fileRef, 'local', mainSession?.id)}
+                        onClick={() => onOpenFilePreview(fileRef, hostId, mainSession?.id)}
                         className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
                         style={{ borderColor: 'var(--border-default)', background: 'var(--bg-card)', color: 'var(--accent)' }}
                       >
@@ -873,6 +875,9 @@ export function BotsView({
                 ? t(`正在执行：${runningTools[runningTools.length - 1].title || '工具调用'}…`, `Running: ${runningTools[runningTools.length - 1].title || 'tool'}…`)
                 : t('思考中…', 'Thinking…')}
             </span>
+            {browserInUse && (
+              <button type="button" onClick={onWatchBrowser} className="hs-btn-surface ml-1 h-6.5 px-2.5 text-[11.5px]">{t('看它操作', 'Watch')}</button>
+            )}
           </div>
         )}
       </>
@@ -884,29 +889,37 @@ export function BotsView({
   return (
     <div className="relative flex h-full min-h-0 w-full overflow-hidden">
       <section className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--bg-app)' }}>
-        {!selectedBot ? (
+        {!selectedBot && waiting ? (
+          <div className="flex flex-1 items-center justify-center" style={{ color: 'var(--text-tertiary)' }}><Loader2 size={18} className="animate-spin" /></div>
+        ) : !selectedBot ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl text-white" style={{ background: '#18181B' }}>
-              <Sparkles size={26} />
+              {servers.length ? <Sparkles size={26} /> : <Server size={24} />}
             </div>
             <h2 className="mt-4 text-[20px] font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {t('随时开聊的个人 Agent', 'Your Personal AI Agent')}
+              {!servers.length ? t('助理住在云服务器上', 'Your assistant lives on a cloud server')
+                : offline ? t('连不上服务器', 'Server unreachable') : t('还没有助理', 'No assistant yet')}
             </h2>
-            <p className="mt-1.5 max-w-sm text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-              {t('持续记住你的偏好、生成可预览报告、提交审批草稿并跨设备执行任务。', 'Persistent chat, automatic memory, inline draft approvals, and cross-host tasks.')}
+            <p className="mt-1.5 max-w-sm text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+              {!servers.length ? t('这台电脑关了，它也照样工作。添加一台服务器，助理会自动装好。', 'It keeps working when this computer is off. Add a server and the assistant comes with it.')
+                : offline ? t(`「${server?.name}」恢复后会自动连上。`, `${server?.name} connects by itself once it is back.`)
+                  : t(`它会一直在「${server?.name}」上运行。`, `It keeps running on ${server?.name}.`)}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                const assistantTpl = snapshot.templates.find((x) => x.id === 'assistant') || snapshot.templates[0]
-                if (assistantTpl) void createFromTemplate(assistantTpl)
-                else setShowTemplatePicker(true)
-              }}
-              className="hs-btn-primary mt-5 flex h-9 items-center gap-2 px-5 text-[13px]"
-            >
-              <Sparkles size={14} />
-              <span>{t('启用我的私人助理', 'Start Personal Assistant')}</span>
-            </button>
+            {!servers.length ? (
+              <button type="button" onClick={() => setAddingServer(true)} className="hs-btn-primary mt-5 flex h-9 items-center gap-2 px-5 text-[13px]">
+                <Plus size={14} />{t('添加服务器', 'Add a server')}
+              </button>
+            ) : !offline && (
+              <button type="button" disabled={creatingTpl !== null}
+                onClick={() => {
+                  const personal = snapshot.templates.find((x) => x.id === 'assistant')
+                  if (personal) void createFromTemplate(personal)
+                  else setShowTemplatePicker(true)
+                }}
+                className="hs-btn-primary mt-5 flex h-9 items-center gap-2 px-5 text-[13px]">
+                {creatingTpl ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t('启用助理', 'Start the assistant')}
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -922,58 +935,47 @@ export function BotsView({
                 >
                   {botAvatarIcon(selectedBot.avatar, 15)}
                 </div>
-                <select value={selectedBot.id} aria-label={t('切换个人助理', 'Switch assistant')}
-                  title={`@${selectedBot.handle}`} onChange={(e) => setSelectedBotId(e.target.value)}
-                  className="min-w-0 max-w-48 truncate bg-transparent py-1 text-[14px] font-semibold text-[var(--text-primary)]">
-                  {snapshot.bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}{!bot.enabled ? t(' · 已暂停', ' · Paused') : ''}</option>)}
-                </select>
-                <button type="button" title={t('添加助理或专职分身', 'Add assistant')}
-                  onClick={() => setShowTemplatePicker(true)} className="hs-icon-btn !h-7 !w-7"><Plus size={14} /></button>
-                <button type="button" title={t('刷新助理', 'Refresh assistants')} onClick={() => void refresh()}
-                  className="hs-icon-btn !hidden !h-7 !w-7 @[560px]:!inline-flex"><RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} /></button>
+                <div className="min-w-0">
+                  <div className="truncate text-[14px] leading-tight font-semibold" style={{ color: 'var(--text-primary)' }}>{selectedBot.name}</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-tight" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: offline ? 'var(--danger)' : selectedBot.enabled ? 'var(--success)' : 'var(--text-disabled)' }} />
+                    <span className="truncate">
+                      {!selectedBot.enabled ? t('已暂停', 'Paused')
+                        : offline ? t('连不上服务器，恢复后自动继续', 'Server unreachable. It resumes by itself')
+                          : t(`一直在线 · ${server?.name}`, `Always on · ${server?.name}`)}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {botPendingDrafts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrawerOpen(true)
-                      setDrawerTab('approvals')
-                    }}
-                    className="rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                    style={{ background: 'var(--attention-tint)', color: 'var(--attention-text)' }}
-                  >
-                    {t(`${botPendingDrafts.length} 待审批`, `${botPendingDrafts.length} pending`)}
-                  </button>
+              <div className="relative flex shrink-0 items-center" ref={menuRef}>
+                <button type="button" onClick={() => setMenuOpen((v) => !v)} aria-haspopup="menu" aria-expanded={menuOpen}
+                  aria-label={t('更多', 'More')} title={t('更多', 'More')} className="hs-icon-btn !h-8 !w-8"><Ellipsis size={16} /></button>
+                {menuOpen && (
+                  <div role="menu" className="ks-picker-popover absolute top-[calc(100%+6px)] right-0 z-50 w-52 p-1.5 text-[13px]">
+                    {assistants.length > 1 && (
+                      <>
+                        {assistants.map((a) => (
+                          <button key={`${a.hostId}:${a.bot.id}`} type="button" role="menuitemradio" aria-checked={a.bot.id === selectedBot.id && a.hostId === hostId}
+                            onClick={() => { choose(a.hostId, a.bot.id); setMenuOpen(false) }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]">
+                            <span className="min-w-0 flex-1 truncate">{a.bot.name}{servers.length > 1 && <span style={{ color: 'var(--text-tertiary)' }}> · {a.hostName}</span>}</span>
+                            {a.bot.id === selectedBot.id && a.hostId === hostId && <Check size={13} className="shrink-0" />}
+                          </button>
+                        ))}
+                        <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                      </>
+                    )}
+                    {([
+                      [t('新对话', 'New chat'), () => void handleResetMainChat(), resettingChat || isStreaming || offline],
+                      [t('助理设置', 'Assistant settings'), () => setDrawerOpen(true), false],
+                      [t('添加助理', 'Add assistant'), () => setShowTemplatePicker(true), offline],
+                    ] as const).map(([label, run, disabled]) => (
+                      <button key={label} type="button" role="menuitem" disabled={disabled} onClick={() => { setMenuOpen(false); run() }}
+                        className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-45">{label}</button>
+                    ))}
+                  </div>
                 )}
-                <button
-                  type="button"
-                  disabled={resettingChat || isStreaming}
-                  onClick={() => void handleResetMainChat()}
-                  className="hs-btn-surface flex h-8 items-center gap-1.5 px-2.5 text-[12px] disabled:opacity-45"
-                  title={t('开启新对话（保留全部长期记忆）', 'New chat (keeps memory)')}
-                >
-                  <RotateCcw size={12.5} />
-                  <span className="hidden @[480px]:inline">{t('新对话', 'New Chat')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen((v) => !v)}
-                  className="hs-btn-surface flex h-8 items-center gap-1.5 px-2.5 text-[12px]"
-                  title={t('人设 / 记忆 / 任务 / 审批', 'Inspector')}
-                >
-                  {drawerOpen ? <PanelRightClose size={13.5} /> : <PanelRightOpen size={13.5} />}
-                  <span className="hidden @[480px]:inline">{t('助理设置', 'Inspector')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteBot(selectedBot)}
-                  className="hs-icon-btn !h-8 !w-8 hover:text-[var(--danger)]"
-                  title={t(`删除助理「${selectedBot.name}」`, `Delete "${selectedBot.name}"`)}
-                >
-                  <Trash2 size={14} />
-                </button>
               </div>
             </header>
 
@@ -1018,7 +1020,7 @@ export function BotsView({
                   )}
                   <button
                     type="button"
-                    onClick={() => void rpc('bots.clearNotice', { id: selectedBot.id }).catch(() => {})}
+                    onClick={() => void call('bots.clearNotice', { id: selectedBot.id }).catch(() => {})}
                     className="hs-icon-btn !h-6 !w-6"
                   >
                     <X size={12} />
@@ -1047,8 +1049,10 @@ export function BotsView({
                     <h3 className="mt-4 text-[22px] font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
                       {t(`嗨，我是${selectedBot.name}`, `Hi, I'm ${selectedBot.name}`)}
                     </h3>
-                    <p className="mt-1.5 max-w-md text-[13px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-                      {selectedBot.description || t('直接像聊天一样说你的目标，我会记住偏好并持续跟进。', 'Tell me what you need — I remember your preferences and follow through.')}
+                    <p className="mt-1.5 max-w-lg text-[13px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                      {selectedBot.templateId === 'assistant' || !selectedBot.description
+                        ? t('想到什么直接说。邮件、日程、查资料、写代码、做文档，都可以。', 'Just say it. Mail, calendar, research, code or documents.')
+                        : selectedBot.description}
                     </p>
                     <div className="mt-6 grid w-full max-w-[600px] grid-cols-1 gap-2 sm:grid-cols-2">
                       {starterPromptsForBot(selectedBot, isEn).map((p) => (
@@ -1071,84 +1075,69 @@ export function BotsView({
                   renderChatEntries(mainSession.entries)
                 )}
 
-                {/* Inline Pending Draft Approval Cards right inside chat flow */}
+                {baseMissing && (
+                  <div className="flex items-center gap-3 rounded-[14px] border p-4" style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}>
+                    <Server size={18} className="shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {baseAuto ? t('还差一步：给底座配一个账号', 'One more step: give the base an account')
+                          : t(`服务器上的 ${hostAgents.find((a) => a.id === base.id)?.name ?? base.id} 还没有账号`, `${hostAgents.find((a) => a.id === base.id)?.name ?? base.id} has no account on the server`)}
+                      </div>
+                      <div className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('填一个 API Key 就能用', 'An API key is enough')}</div>
+                    </div>
+                    <button type="button" onClick={() => onOpenAgentAccounts(hostId, baseAuto ? hostAgents.find((a) => signedOut(a.id))?.id ?? base.id : base.id)} className="hs-btn-primary h-8 shrink-0 px-4 text-[12.5px]">{t('去设置', 'Set up')}</button>
+                  </div>
+                )}
+
+                {selectedBot.needs?.some((n) => n.kind === 'google') && (
+                  <div className="flex items-center gap-3 rounded-[14px] border p-4" style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}>
+                    <Mail size={18} className="shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Gmail 和日历', 'Gmail and Calendar')}</div>
+                      <div className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{t('登录一次，以后都能用', 'Sign in once')}</div>
+                    </div>
+                    <button type="button" disabled={signingIn || offline} onClick={() => void handleGoogleSignIn()} className="hs-btn-primary h-8 px-4 text-[12.5px] disabled:opacity-45">
+                      {signingIn ? <Loader2 size={13} className="animate-spin" /> : t('登录', 'Sign in')}
+                    </button>
+                  </div>
+                )}
+
+                {/* Drafts wait inside the conversation */}
                 {botPendingDrafts.map((draft) => {
                   const isEditing = editingDraftId === draft.id
+                  const mail = draft.actionType === 'email' ? draft.email : null
+                  const busy = resolvingDraftId === draft.id || offline
                   return (
-                    <div
-                      key={draft.id}
-                      className="space-y-2.5 rounded-[14px] border p-4"
-                      style={{
-                        background: 'var(--bg-card)',
-                        borderColor: 'rgb(250 86 21 / 38%)',
-                        boxShadow: 'var(--shadow-card)',
-                      }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold" style={{ background: 'var(--attention-tint)', color: 'var(--attention-text)' }}>
-                            {t('待审批草稿', 'Draft Approval')}
-                          </span>
-                          <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            {draft.title}
-                          </span>
-                          {draft.platform && (
-                            <span className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                              {draft.platform}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isEditing) {
-                              setEditingDraftId(null)
-                            } else {
-                              setEditingDraftId(draft.id)
-                              setEditingDraftContent(draft.content)
-                            }
-                          }}
-                          className="text-[11.5px] font-medium"
-                          style={{ color: 'var(--accent)' }}
-                        >
-                          {isEditing ? t('完成编辑', 'Done') : t('微调内容', 'Edit')}
-                        </button>
+                    <div key={draft.id} className="rounded-[14px] border p-4" style={{ background: 'var(--bg-card)', borderColor: 'rgb(250 86 21 / 38%)', boxShadow: 'var(--shadow-card)' }}>
+                      <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {draft.title}
+                        {draft.platform && !mail && <span className="ml-1.5 text-[11.5px] font-normal" style={{ color: 'var(--text-tertiary)' }}>{draft.platform}</span>}
                       </div>
-                      {isEditing ? (
-                        <textarea
-                          rows={5}
-                          value={editingDraftContent}
-                          onChange={(e) => setEditingDraftContent(e.target.value)}
-                          className="hs-input w-full rounded-[10px] p-2.5 text-[12.5px] leading-relaxed"
-                        />
-                      ) : (
-                        <pre className="max-h-[200px] overflow-y-auto whitespace-pre-wrap rounded-[10px] p-3 font-sans text-[12.5px] leading-relaxed" style={{ background: 'var(--bg-card-soft)', color: 'var(--text-primary)' }}>
-                          {draft.content}
-                        </pre>
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                          {formatRelTime(draft.createdAt, isEn)}
-                        </span>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            disabled={resolvingDraftId === draft.id}
-                            onClick={() => void handleResolveDraft(draft, 'reject')}
-                            className="hs-btn-surface h-7.5 px-3 text-[12px]"
-                          >
-                            {t('驳回', 'Reject')}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={resolvingDraftId === draft.id}
-                            onClick={() => void handleResolveDraft(draft, 'approve')}
-                            className="hs-btn-primary flex h-7.5 items-center gap-1 px-3.5 text-[12px]"
-                          >
-                            <CheckCircle2 size={12.5} />
-                            <span>{t('批准通过', 'Approve')}</span>
-                          </button>
+                      {mail && (
+                        <div className="mt-1 text-[12px] break-all" style={{ color: 'var(--text-secondary)' }}>
+                          <div>{t('发给', 'To')} {mail.to.join('、')}</div>
+                          {mail.cc.length > 0 && <div>{t('抄送', 'Cc')} {mail.cc.join('、')}</div>}
+                          {!!mail.bcc?.length && <div>{t('密送', 'Bcc')} {mail.bcc.join('、')}</div>}
                         </div>
+                      )}
+                      {isEditing ? (
+                        <textarea rows={6} autoFocus aria-label={t('正文', 'Text')} value={editingDraftContent} onChange={(e) => setEditingDraftContent(e.target.value)}
+                          className="hs-input mt-2.5 w-full rounded-[10px] p-2.5 text-[13px] leading-relaxed" />
+                      ) : (
+                        <pre className="mt-2.5 max-h-[260px] overflow-y-auto font-sans text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>{draft.content}</pre>
+                      )}
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button type="button" disabled={busy} onClick={() => void handleResolveDraft(draft, 'approve')} className="hs-btn-primary flex h-8 items-center gap-1.5 px-4 text-[12.5px] disabled:opacity-45">
+                          {resolvingDraftId === draft.id && <Loader2 size={12.5} className="animate-spin" />}
+                          {mail ? t('发送', 'Send') : t('同意', 'Approve')}
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => {
+                          setEditingDraftId(isEditing ? null : draft.id)
+                          setEditingDraftContent(draft.content)
+                        }} className="hs-btn-surface h-8 px-3.5 text-[12.5px]">{isEditing ? t('不改了', 'Discard changes') : t('修改', 'Edit')}</button>
+                        <button type="button" disabled={busy} onClick={() => void handleResolveDraft(draft, 'reject')} className="hs-btn-surface h-8 px-3.5 text-[12.5px]">
+                          {mail ? t('不发', "Don't send") : t('不用了', 'Dismiss')}
+                        </button>
                       </div>
                     </div>
                   )
@@ -1267,90 +1256,28 @@ export function BotsView({
                       void handleSendMessage()
                     }
                   }}
-                  placeholder={t(`给 ${selectedBot.name} 发消息…`, `Message ${selectedBot.name}…`)}
+                  placeholder={t('想让我做什么？', 'What can I do for you?')}
+                  aria-label={t('给助理发消息', 'Message the assistant')}
                   className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none"
                   style={{ color: 'var(--text-primary)' }}
                 />
 
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {(!sendTarget || peer?.online) && <div className="relative" ref={attachmentRef}>
+                    <div className="relative" ref={attachmentRef}>
                       <button type="button" onClick={() => setAttachmentMenu((v) => !v)} aria-expanded={attachmentMenu}
                         title={t('添加附件', 'Add attachments')} className="hs-icon-btn !h-7 !w-7"><Plus size={16} /></button>
                       {attachmentMenu && <div className="ks-picker-popover absolute bottom-[calc(100%+8px)] left-0 z-50 max-h-[40vh] w-64 overflow-auto p-1.5">
-                        <AttachmentActions key={sendTarget} hostId={sendTarget || 'local'} attachments={chatAttachments}
+                        <AttachmentActions key={hostId} hostId={hostId} attachments={chatAttachments}
                           busy={uploadingFile || sending} writable={!!allowAttachments}
                           onUpload={() => { setAttachmentMenu(false); botFileInputRef.current?.click() }}
                           onChoose={(file) => { setChatAttachments((prev) => [...prev, file]); setAttachmentMenu(false) }} />
                       </div>}
-                    </div>}
-                    {sendTarget && !sendAgents.length ? (
-                      <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {!peer ? t('请重新选择设备', 'Choose a device') : peer.online
-                          ? t('未获取到可用 Agent', 'No agents available')
-                          : `${choice.id} · ${choice.model || t('默认模型', 'Default model')}`}
-                      </span>
-                    ) : <AgentModelPicker
-                      agents={sendAgents}
-                      selectedAgentId={choice.id}
-                      selectedModelId={choice.model}
-                      selectedEffort={choice.effort}
-                      placement="top"
-                      onSelectAgentModel={(aid, mid, eff) => {
-                        setComposerAgentId(aid)
-                        setComposerModelId(mid)
-                        setComposerEffort(eff ?? null)
-                      }}
-                      onChangeEffort={(eff) => setComposerEffort(eff)}
-                    />}
-
-                    <select
-                      disabled={sending || uploadingFile || !!chatAttachments.length}
-                      value={sendTarget}
-                      onChange={(e) => {
-                        setSendTarget(e.target.value)
-                        setComposerAgentId(selectedBot.agentId)
-                        setComposerModelId(selectedBot.modelId)
-                        setComposerEffort(selectedBot.effort ?? null)
-                      }}
-                      className="hs-input h-7 rounded-full px-2.5 text-[11.5px]"
-                      title={t('选择直接对话或派往其他电脑后台执行', 'Chat locally or dispatch to another host')}
-                    >
-                      <option value="">{backgroundMode ? t('后台任务 · 本机', 'Local task') : t('主对话 · 本机', 'Main Chat')}</option>
-                      {sendTarget && !peer && <option value={sendTarget} disabled>{t('配对失效', 'Pairing expired')}</option>}
-                      {activePeers.map((p) => (
-                        <option key={p.hostId} value={p.hostId}>
-                          {p.name} {p.online ? t('(后台执行)', '(Remote)') : t('(离线排队)', '(Queue)')}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button type="button"
-                      className="hs-btn-surface flex h-7 items-center gap-1 px-2 text-[11.5px] disabled:opacity-50"
-                      disabled={unavailable || sending || uploadingFile || !!chatAttachments.length}
-                      title={t('带入草稿，在所选设备新建独立任务', 'Start a separate task on the selected device with this draft')}
-                      onClick={() => onOpenTask(sendTarget || 'local', chatInput, choice)}>
-                      <FolderOpen size={13} />
-                      {t('项目会话', 'Project chat')}
-                    </button>
-                    {!sendTarget && (
-                      <button
-                        type="button"
-                        onClick={() => setBackgroundMode((v) => !v)}
-                        className="h-7 rounded-full border px-2.5 text-[11px] font-medium transition"
-                        style={{
-                          borderColor: backgroundMode ? 'var(--accent)' : 'var(--border-subtle)',
-                          background: backgroundMode ? 'var(--accent-soft)' : 'transparent',
-                          color: backgroundMode ? 'var(--accent)' : 'var(--text-tertiary)',
-                        }}
-                        title={t('开启后将在独立后台会话执行，不打断当前对话', 'Run in a separate background session')}
-                      >
-                        {backgroundMode ? t('后台任务', 'Background') : t('连续对话', 'Continuous')}
-                      </button>
-                    )}
+                    </div>
+                    {basePicker('top', t('底座', 'Base'))}
                   </div>
 
-                  {isStreaming && !sendTarget && !backgroundMode ? (
+                  {isStreaming && !chatInput.trim() && !chatAttachments.length ? (
                     <button
                       type="button"
                       onClick={() => void handleCancelMain()}
@@ -1363,7 +1290,7 @@ export function BotsView({
                   ) : (
                     <button
                       type="button"
-                      disabled={!selectedBot.enabled || sending || uploadingFile || unavailable || (!chatInput.trim() && chatAttachments.length === 0)}
+                      disabled={!selectedBot.enabled || sending || uploadingFile || offline || (!chatInput.trim() && chatAttachments.length === 0)}
                       onClick={() => void handleSendMessage()}
                       className="flex h-8 w-8 items-center justify-center rounded-full text-white transition disabled:opacity-35"
                       style={{ background: 'var(--accent)' }}
@@ -1445,37 +1372,13 @@ export function BotsView({
                   <span style={{ color: 'var(--text-secondary)' }}>{t('简介', 'Description')}</span>
                   <input value={cfgDesc} onChange={(e) => setCfgDesc(e.target.value)} className="hs-input h-8 w-full px-2.5 text-[12px]" />
                 </label>
-                <label className="block space-y-1 text-[11.5px]">
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('默认模型', 'Default Agent & Model')}</span>
-                  {cfgTarget !== 'local' && cfgTarget !== 'auto' && !configAgents.length
-                    ? <div>{cfgAgent} · {t('设备连接后可选模型', 'Connect to choose a model')}</div>
-                    : <AgentModelPicker
-                    agents={configAgents}
-                    selectedAgentId={configChoice.id}
-                    selectedModelId={configChoice.model}
-                    selectedEffort={configChoice.effort}
-                    placement="bottom"
-                    onSelectAgentModel={(aid, mid, eff) => {
-                      setCfgAgent(aid)
-                      setCfgModel(mid)
-                      setCfgEffort(eff ?? null)
-                    }}
-                    onChangeEffort={(eff) => setCfgEffort(eff)}
-                  />}
-                </label>
-                <label className="block space-y-1 text-[11.5px]">
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('默认多机路由', 'Default Host')}</span>
-                  <select value={cfgTarget} onChange={(e) => setCfgTarget(e.target.value)} className="hs-input h-8 w-full px-2 text-[12px]">
-                    <option value="local">{t('本机执行', 'Local Host')}</option>
-                    <option value="auto">{t('智能路由', 'Auto Route')}</option>
-                    {cfgTarget !== 'local' && cfgTarget !== 'auto' && !configPeer && <option value={cfgTarget} disabled>{t('配对失效', 'Pairing expired')}</option>}
-                    {activePeers.map((p) => (
-                      <option key={p.hostId} value={p.hostId}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="space-y-1 text-[11.5px]">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>{t('底座', 'Base')}</span>
+                    {!offline && hostAgents.length > 0 && <button type="button" onClick={() => onOpenAgentAccounts(hostId, base.id)} className="hover:underline" style={{ color: 'var(--accent)' }}>{t('账号和 API Key', 'Accounts and API keys')}</button>}
+                  </div>
+                  {basePicker('bottom') ?? <div style={{ color: 'var(--text-tertiary)' }}>{t('服务器连上后可选', 'Available once the server is connected')}</div>}
+                </div>
                 <label className="block space-y-1 text-[11.5px]">
                   <span style={{ color: 'var(--text-secondary)' }}>{t('角色指令 (ROLE.md)', 'Role Instructions')}</span>
                   <textarea rows={7} value={cfgRole} onChange={(e) => setCfgRole(e.target.value)} className="hs-input font-mono-code w-full resize-y px-2.5 py-2 text-[11.5px] leading-relaxed" />
@@ -1597,7 +1500,7 @@ export function BotsView({
                         </div>
                         <button
                           type="button"
-                          onClick={() => void rpc('bots.memory.delete', { botId: selectedBot.id, memoryId: mem.id }).catch(() => {})}
+                          onClick={() => void call('bots.memory.delete', { botId: selectedBot.id, memoryId: mem.id }).catch(() => {})}
                           className="hs-icon-btn !h-5.5 !w-5.5 shrink-0"
                         >
                           <X size={11} />
@@ -1611,6 +1514,21 @@ export function BotsView({
 
             {drawerTab === 'tasks' && (
               <div className="space-y-3">
+                {!!selectedBot.routines?.length && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>{t('定时', 'Scheduled')}</div>
+                    {selectedBot.routines.map((r) => (
+                      <div key={r.id} className="flex items-center gap-2 rounded-[10px] border p-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12px] font-medium" style={{ color: r.enabled ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>{r.title}</div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{r.scheduleText}{r.enabled ? '' : t(' · 已停', ' · Off')}</div>
+                        </div>
+                        <button type="button" onClick={() => changeRoutine(r.id, !r.enabled)} className="hs-btn-surface h-6.5 px-2 text-[11px]">{r.enabled ? t('停', 'Stop') : t('恢复', 'Resume')}</button>
+                        <button type="button" aria-label={t(`删除「${r.title}」`, `Delete ${r.title}`)} onClick={() => changeRoutine(r.id, null)} className="hs-icon-btn !h-6.5 !w-6.5"><Trash2 size={12} /></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {otherBots.length > 0 && (
                   <div className="space-y-1.5 rounded-[10px] border p-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}>
                     <div className="flex items-center gap-1 text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -1675,7 +1593,7 @@ export function BotsView({
                                     : t('执行中', 'Running')}
                           </span>
                           <span className="inline-flex items-center gap-1 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                            {job.targetHostId === 'local' ? <Monitor size={10} /> : <Server size={10} />}
+                            <Server size={10} />
                             {job.targetHostName}
                           </span>
                         </div>
@@ -1707,7 +1625,7 @@ export function BotsView({
                               <button
                                 key={art}
                                 type="button"
-                                onClick={() => onOpenFilePreview(art, job.targetHostId, job.sessionId)}
+                                onClick={() => onOpenFilePreview(art, job.targetHostId === 'local' ? hostId : job.targetHostId, job.sessionId)}
                                 className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px]"
                                 style={{ borderColor: 'var(--border-default)', color: 'var(--accent)' }}
                               >
@@ -1762,6 +1680,8 @@ export function BotsView({
           </div>
         </aside>
       )}
+
+      {addingServer && <AddServerDialog onCompleted={() => {}} onClose={() => setAddingServer(false)} />}
 
       {/* Template / New Assistant Modal */}
       {showTemplatePicker && (

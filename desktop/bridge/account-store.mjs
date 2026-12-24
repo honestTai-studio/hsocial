@@ -8,6 +8,7 @@ import { lstat, mkdir, open } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withFileTransaction, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { hsocialHome } from '../../dist/core/paths.js'
+import { parseRelaySetting } from './mobile-link.mjs'
 
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
 const ACCESS_KEY_RE = /^hrk_[A-Za-z0-9_-]{8,128}$/
@@ -53,8 +54,33 @@ export function splitRelayUrlAndKey(rawUrl, explicitKey = '') {
 
 export function maskSecretHint(secret) {
   if (!secret || typeof secret !== 'string') return null
-  if (secret.length <= 8) return '••••••••'
-  return `${secret.slice(0, 4)}••••${secret.slice(-4)}`
+  return '••••••••'
+}
+
+function profileTarget(profile) {
+  return parseRelaySetting(profile.accessKey ? `${profile.url}#key=${encodeURIComponent(profile.accessKey)}` : profile.url)
+}
+
+export function selectRelayTargets(saved, configured, live = [], removed = '') {
+  const profiles = new Map(saved.map((item) => [item.url, item]))
+  const extra = configured.filter(({ origin }, index) => !profiles.has(origin) && origin !== removed &&
+    configured.findIndex((item) => item.origin === origin) === index)
+  const current = new Map(live.map((item) => [item.url, item]))
+  const candidates = []
+  for (const profile of profiles.values()) {
+    let target
+    try { target = profileTarget(profile) } catch { continue }
+    if (!target) continue
+    const status = current.get(profile.url)
+    const ok = status?.connection === 'online' || profile.lastStatus === 'ok'
+    candidates.push({
+      target, ok,
+      latency: status?.latencyMs ?? profile.lastLatencyMs ?? Infinity,
+      checked: Date.parse(profile.lastCheckedAt) || 0,
+    })
+  }
+  candidates.sort((left, right) => Number(right.ok) - Number(left.ok) || left.latency - right.latency || right.checked - left.checked)
+  return [...extra, ...candidates.map((entry) => entry.target)].slice(0, 4)
 }
 
 function defaultState() {
@@ -97,10 +123,26 @@ export class AccountAndRelayStore {
     this.fetchImpl = fetchImpl
     this.state = defaultState()
     this._loaded = false
+    this._mtimeMs = 0
   }
 
   async _ensureLoaded() {
-    if (this._loaded) return this.state
+    try {
+      const parent = await lstat(this.dir)
+      if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error('配置目录禁止符号链接')
+      const st = await lstat(this.filePath)
+      if (!st.isFile() || st.isSymbolicLink() || st.nlink > 1) throw new Error('配置文件禁止链接')
+      if (this._loaded && st.mtimeMs === this._mtimeMs) return this.state
+      this._mtimeMs = st.mtimeMs
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        this.state = defaultState()
+        this._mtimeMs = 0
+        this._loaded = true
+        return this.state
+      }
+      throw err
+    }
     try {
       const parsed = await readPrivateJson(this.filePath)
       if (parsed && typeof parsed === 'object') {
@@ -115,7 +157,8 @@ export class AccountAndRelayStore {
         }
       }
     } catch {
-      this.state = defaultState()
+      this._loaded = false
+      throw new Error('无法读取中继配置')
     }
     this._loaded = true
     return this.state
@@ -128,6 +171,9 @@ export class AccountAndRelayStore {
       await this._ensureLoaded()
       const res = await fn(this.state)
       await writeFileAtomic(this.filePath, `${JSON.stringify(this.state, null, 2)}\n`)
+      try {
+        this._mtimeMs = (await lstat(this.filePath)).mtimeMs
+      } catch {}
       return res
     })
   }
@@ -139,54 +185,79 @@ export class AccountAndRelayStore {
     const activeUrl = String(mobileStatus?.relayUrl || '').trim()
     const relayConn = mobileStatus?.relayConnection || mobileStatus?.connection || 'off'
     const enabled = Boolean(mobileStatus?.enabled)
+    const states = new Map((mobileStatus?.relays ?? [{ url: activeUrl, connection: relayConn }]).map((entry) => [entry.url, entry]))
 
-    const items = this.state.relays.map((r) => ({
-      id: r.id,
-      name: r.name,
-      url: r.url,
-      region: r.region || '',
-      hasAccessKey: Boolean(r.accessKey),
-      keyHint: maskSecretHint(r.accessKey),
-      isActive: Boolean(enabled && activeUrl && activeUrl === r.url),
-      lastLatencyMs: typeof r.lastLatencyMs === 'number' ? r.lastLatencyMs : null,
-      lastCheckedAt: r.lastCheckedAt || null,
-      lastStatus: r.lastStatus || 'untested',
-      lastError: r.lastError || null,
-      createdAt: r.createdAt || null,
-      updatedAt: r.updatedAt || null,
-    }))
+    const items = this.state.relays.map((r) => {
+      const state = states.get(r.url)
+      let connection = enabled ? state?.connection ?? 'off' : 'off'
+      let error = state?.error ?? null
+      if (enabled && !state) {
+        try { profileTarget(r) } catch {
+          connection = 'error'
+          error = '中继地址或访问密钥格式不受支持，请检查 HTTPS 和密钥配置'
+        }
+      }
+      const profile = this._sanitizeRelay(r)
+      return {
+        ...profile, connection, error,
+        online: connection === 'online',
+        isActive: connection === 'online',
+        lastLatencyMs: state?.latencyMs ?? profile.lastLatencyMs,
+        lastError: error ?? profile.lastError,
+      }
+    })
 
     return {
       activeMode: !enabled ? 'off' : !activeUrl ? 'lan' : 'custom',
-      activeRelayUrl: activeUrl,
+      activeRelayUrl: '',
       defaultRelayUrl: '',
       relayConnection: relayConn,
       relays: items,
     }
   }
 
-  async saveRelay({ id = '', name = '', url = '', accessKey = '', clearAccessKey = false, region = '' } = {}) {
+  async syncMobileRelays(mobileLink, { removed, extra, enable = false } = {}) {
+    await this._ensureLoaded()
+    const configured = [...mobileLink.settings.relays]
+    if (extra) {
+      const target = parseRelaySetting(extra)
+      if (target) {
+        target.accessKey ||= configured.find((entry) => entry.origin === target.origin)?.accessKey || null
+        configured.unshift(target)
+      }
+    }
+    const targets = selectRelayTargets(this.state.relays, configured, mobileLink.status().relays, removed)
+    const status = await mobileLink.setRelays(targets)
+    return enable && !status.enabled ? mobileLink.setEnabled({ enabled: true }) : status
+  }
+
+  async saveRelay({ id = '', name = '', url = '', accessKey = '', clearAccessKey = false, region = '' } = {}, mobileLink) {
     const { origin, accessKey: parsedKey } = splitRelayUrlAndKey(url, accessKey)
     const cleanName = String(name || '').trim().slice(0, 48) || new URL(origin).hostname
     const cleanRegion = String(region || '').trim().slice(0, 32)
     const nowIso = new Date().toISOString()
 
-    return this._mutate((st) => {
+    let removed
+    const saved = await this._mutate((st) => {
       const existingIdx = id ? st.relays.findIndex((r) => r.id === id) : -1
       if (existingIdx >= 0) {
         const cur = st.relays[existingIdx]
-        const nextKey = clearAccessKey ? null : parsedKey || cur.accessKey || null
+        if (cur.url !== origin) {
+          if (st.relays.some((entry) => entry.url === origin)) throw new Error('该中继地址已存在')
+          removed = cur.url
+        }
+        const nextKey = clearAccessKey ? null : parsedKey || (!removed && cur.accessKey) || null
         st.relays[existingIdx] = {
           ...cur,
           name: cleanName,
           url: origin,
           region: cleanRegion,
           accessKey: nextKey,
+          ...(removed && { lastCheckedAt: null, lastLatencyMs: null, lastStatus: 'untested', lastError: null }),
           updatedAt: nowIso,
         }
         return this._sanitizeRelay(st.relays[existingIdx])
       }
-      if (st.relays.length >= 20) throw new Error('最多保存 20 个自定义中继服务器')
       const dupIdx = st.relays.findIndex((r) => r.url === origin)
       if (dupIdx >= 0) {
         const cur = st.relays[dupIdx]
@@ -199,6 +270,7 @@ export class AccountAndRelayStore {
         }
         return this._sanitizeRelay(st.relays[dupIdx])
       }
+      if (st.relays.length >= 20) throw new Error('最多保存 20 个自定义中继服务器')
       const created = {
         id: `relay_${randomUUID().slice(0, 10)}`,
         name: cleanName,
@@ -215,16 +287,22 @@ export class AccountAndRelayStore {
       st.relays.unshift(created)
       return this._sanitizeRelay(created)
     })
+    if (mobileLink) await this.syncMobileRelays(mobileLink, { removed })
+    return saved
   }
 
-  async deleteRelay(id) {
+  async deleteRelay(id, mobileLink) {
     const targetId = String(id || '').trim()
     if (!targetId) throw new Error('缺少中继 ID')
-    return this._mutate((st) => {
+    let removed
+    const result = await this._mutate((st) => {
+      removed = st.relays.find((entry) => entry.id === targetId)?.url
       const before = st.relays.length
       st.relays = st.relays.filter((r) => r.id !== targetId)
       return { ok: st.relays.length < before, id: targetId }
     })
+    if (mobileLink) await this.syncMobileRelays(mobileLink, { removed })
+    return result
   }
 
   /** Bridge-internal helper: returns `origin#key=...` for mobileLink.setEnabled, NEVER returned via RPC. */
@@ -271,18 +349,21 @@ export class AccountAndRelayStore {
         if ((res.status >= 200 && res.status < 400) || res.status === 401 || res.status === 403 || res.status === 426) {
           reachable = true
           try {
-            const txt = await res.text()
-            if (txt.startsWith('{')) {
-              const j = JSON.parse(txt)
-              if (typeof j.version === 'string') version = j.version
+            const reader = res.body?.getReader()
+            const first = await reader?.read()
+            void reader?.cancel().catch(() => {})
+            if (first?.value?.length <= 4096) {
+              const data = JSON.parse(new TextDecoder().decode(first.value))
+              if (typeof data?.version === 'string' && /^\d+\.\d+\.\d+$/.test(data.version)) version = data.version
             }
           } catch {}
           error = null
           break
         }
         error = `HTTP ${res.status}`
+        void res.body?.cancel().catch(() => {})
       } catch (err) {
-        error = err?.name === 'TimeoutError' || err?.name === 'AbortError' ? '连接超时 (5.5s)' : String(err?.message || '无法连接中继')
+        error = err?.name === 'TimeoutError' || err?.name === 'AbortError' ? '连接超时 (5.5s)' : '无法连接中继'
       }
     }
 
@@ -311,17 +392,18 @@ export class AccountAndRelayStore {
   }
 
   _sanitizeRelay(r) {
+    const safeText = (value) => String(value || '').replace(/hrk_[A-Za-z0-9_-]+/g, '••••••••')
     return {
       id: r.id,
-      name: r.name,
-      url: r.url,
-      region: r.region || '',
+      name: safeText(r.name),
+      url: normalizeOriginUrl(r.url),
+      region: safeText(r.region),
       hasAccessKey: Boolean(r.accessKey),
       keyHint: maskSecretHint(r.accessKey),
       lastLatencyMs: typeof r.lastLatencyMs === 'number' ? r.lastLatencyMs : null,
       lastCheckedAt: r.lastCheckedAt || null,
       lastStatus: r.lastStatus || 'untested',
-      lastError: r.lastError || null,
+      lastError: safeText(r.lastError) || null,
       createdAt: r.createdAt || null,
       updatedAt: r.updatedAt || null,
     }

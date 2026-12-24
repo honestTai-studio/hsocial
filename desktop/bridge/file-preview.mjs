@@ -668,23 +668,34 @@ export async function parsePptxBuffer(buf) {
   }
 }
 
-export async function resolvePreviewMediaFile(rawTarget) {
-  const { item } = await resolvePreviewTarget(rawTarget, { forceRefresh: false })
-  const liveStat = await lstat(item.realPath).catch(() => null)
-  if (!liveStat || !liveStat.isFile() || liveStat.isSymbolicLink()) {
-    throw new HsocialError('USAGE', `文件 ${item.name} 已被移除或不可读取`)
-  }
-  if (liveStat.size > 512 * 1024 * 1024) {
-    throw new HsocialError('USAGE', '视频文件超过 512 MB 预览上限，请使用系统播放器打开')
-  }
-  return {
-    realPath: item.realPath,
-    size: liveStat.size,
-    mime: item.mime,
-    name: item.name,
-    relPath: item.relPath,
-    dev: liveStat.dev,
-    ino: liveStat.ino,
+/** Files too big for one message. The panel reads them in pieces and plays them from memory. */
+const STREAM_KINDS = new Set(['video', 'audio', 'image', 'pdf', 'docx'])
+/** Tables and text are useful from the top, so a big one shows its beginning. */
+const HEAD_KINDS = new Set(['csv', 'text', 'markdown', 'json'])
+const MAX_STREAM_BYTES = 256 * 1024 * 1024
+const HEAD_BYTES = 2 * 1024 * 1024
+export const PREVIEW_CHUNK_BYTES = 4 * 1024 * 1024
+
+/** One piece of an already authorized file. `version` is the file the first piece came from. */
+export async function readItemChunk(item, offset, version) {
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new HsocialError('USAGE', '读取位置无效')
+  const handle = await open(item.realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > MAX_STREAM_BYTES || offset >= stat.size || (await realpath(item.realPath)) !== item.realPath ||
+        version !== `${new Date(stat.mtimeMs).toISOString()}:${stat.size}`) {
+      throw new HsocialError('USAGE', '预览文件已变更，请刷新后重试')
+    }
+    const buf = Buffer.alloc(Math.min(PREVIEW_CHUNK_BYTES, stat.size - offset))
+    let read = 0
+    while (read < buf.length) {
+      const { bytesRead } = await handle.read(buf, read, buf.length - read, offset + read)
+      if (!bytesRead) throw new HsocialError('USAGE', '预览文件读取不完整，请刷新后重试')
+      read += bytesRead
+    }
+    return { offset, data: buf.toString('base64') }
+  } finally {
+    await handle.close()
   }
 }
 
@@ -716,7 +727,12 @@ export async function readItemPayload(item, candidates = [], options = {}) {
     ambiguousCandidates: candidates.length > 1 ? candidates.map((c) => c.relPath) : undefined,
   }
 
-  if (liveStat.size > MAX_PREVIEW_BYTES) {
+  const oversized = liveStat.size > MAX_PREVIEW_BYTES
+  if (oversized && options.stream && STREAM_KINDS.has(item.kind) && liveStat.size <= MAX_STREAM_BYTES) {
+    return { file: publicMeta, encoding: 'stream' }
+  }
+  const headOnly = oversized && HEAD_KINDS.has(item.kind)
+  if (oversized && !headOnly) {
     throw new HsocialError(
       'USAGE',
       `文件 ${item.name} 体积 (${(liveStat.size / 1024 / 1024).toFixed(1)} MB) 超过右侧栏内联预览上限 (10 MB)，可点击右上角「外部打开」查看`,
@@ -733,7 +749,7 @@ export async function readItemPayload(item, candidates = [], options = {}) {
         stat.size !== liveStat.size || (await realpath(item.realPath)) !== item.realPath) {
       throw new HsocialError('USAGE', '预览文件已变更，请刷新后重试')
     }
-    buf = Buffer.alloc(stat.size)
+    buf = Buffer.alloc(headOnly ? HEAD_BYTES : stat.size)
     let offset = 0
     while (offset < buf.length) {
       const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset)
@@ -783,7 +799,9 @@ export async function readItemPayload(item, candidates = [], options = {}) {
   return {
     file: publicMeta,
     encoding: 'utf8',
-    text: buf.toString('utf8'),
+    // The cut can fall inside a line or a character.
+    text: headOnly ? buf.toString('utf8', 0, buf.lastIndexOf(10) + 1 || buf.length) : buf.toString('utf8'),
+    ...(headOnly && { truncated: true }),
   }
 }
 

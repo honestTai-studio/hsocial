@@ -78,13 +78,22 @@ const zh = (z) => z
 
 test('right rail keeps every tool slot and explains unavailable ones per host', () => {
   const local = railToolAvailability({ hostId: 'local', canInspect: true }, zh)
-  assert.deepEqual(Object.keys(local).sort(), ['browser', 'code', 'preview', 'terminal'])
+  assert.deepEqual(Object.keys(local).sort(), ['browser', 'code', 'computer', 'preview', 'simulator', 'terminal'])
   assert.ok(Object.values(local).every((a) => a.available))
+
+  const winLocal = railToolAvailability({ hostId: 'local', platform: 'win32', canInspect: true }, zh)
+  assert.equal(winLocal.computer.available, false)
+  assert.equal(winLocal.simulator.available, false)
+  assert.equal(winLocal.browser.available, true)
+  assert.equal(winLocal.terminal.available, true)
 
   const linux = railToolAvailability({ hostId: 'peer-1', hostName: 'build-server', headless: true, canInspect: true }, zh)
   assert.equal(linux.code.available, true)
   assert.equal(linux.preview.available, true)
-  for (const id of ['browser', 'terminal']) {
+  assert.equal(linux.terminal.available, true, 'a server has a terminal')
+  assert.equal(railToolAvailability({ hostId: 'peer-1', headless: true, canInspect: false }, zh).terminal.available, false)
+  assert.equal(railToolAvailability({ hostId: 'peer-3', canInspect: true }, zh).terminal.available, false, 'another computer uses Remote Desktop')
+  for (const id of ['browser', 'computer', 'simulator']) {
     assert.equal(linux[id].available, false, id)
     assert.ok(linux[id].reason && linux[id].reason.length > 8, id)
   }

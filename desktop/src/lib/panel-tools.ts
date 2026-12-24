@@ -1,11 +1,11 @@
 // Right-side workbench rules (design v1 §03): fixed tool slots whose availability is
 // decided by the session's host, plus a single width model with two snap points.
 
-export type RailToolId = 'code' | 'preview' | 'browser' | 'terminal'
+export type RailToolId = 'code' | 'preview' | 'browser' | 'computer' | 'simulator' | 'terminal'
 
 export const RAIL_TOOL_ORDER: RailToolId[][] = [
   ['code', 'preview'],
-  ['browser', 'terminal'],
+  ['browser', 'computer', 'simulator', 'terminal'],
 ]
 
 export interface ToolHostInfo {
@@ -13,6 +13,7 @@ export interface ToolHostInfo {
   hostId: string
   hostName?: string | null
   headless?: boolean
+  platform?: string | null
   /** Peer granted full access (always true for the local host). */
   canInspect: boolean
 }
@@ -38,10 +39,23 @@ export function railToolAvailability(info: ToolHostInfo, t: T): Record<RailToolI
         ),
       }
   if (local) {
+    const isMac = !info.platform || info.platform === 'darwin'
     return {
       code,
       preview: ok,
       browser: ok,
+      computer: isMac
+        ? ok
+        : {
+            available: false,
+            reason: t('软件操作投影目前仅支持 macOS。', 'Live app projection currently requires macOS.'),
+          },
+      simulator: isMac
+        ? ok
+        : {
+            available: false,
+            reason: t('iOS 模拟器目前仅支持 macOS（需安装 Xcode）。', 'iOS Simulator currently requires macOS with Xcode.'),
+          },
       terminal: ok,
     }
   }
@@ -60,13 +74,28 @@ export function railToolAvailability(info: ToolHostInfo, t: T): Record<RailToolI
             'Remote browser streaming is not available yet; the browser works in local sessions only.',
           ),
     },
-    terminal: {
+    computer: {
       available: false,
       reason: t(
-        `远端终端还在开发中，目前只有本机会话可以打开终端。`,
-        'Remote terminals are not available yet; terminals work in local sessions only.',
+        '远端设备请使用「远程桌面」，右侧软件投影目前仅支持本机会话。',
+        'Use Remote Desktop for remote hosts; side-panel app projection is available in local sessions only.',
       ),
     },
+    simulator: {
+      available: false,
+      reason: t(
+        '远端设备的 iOS 模拟器预览暂未开放，目前仅支持本机会话。',
+        'Remote iOS Simulator preview is not available yet; it works in local sessions only.',
+      ),
+    },
+    terminal: info.headless && info.canInspect
+      ? ok
+      : {
+          available: false,
+          reason: info.headless
+            ? t(`「${name}」只授予了只读访问，不能打开终端。`, `"${name}" only granted read-only access, so it has no terminal here.`)
+            : t('这里只能打开本机和服务器的终端。另一台电脑请用「远程桌面」。', 'Terminals open for this computer and servers. Use Remote Desktop for another computer.'),
+        },
   }
 }
 

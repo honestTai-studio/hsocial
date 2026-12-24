@@ -5,6 +5,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { redact } from '../../dist/core/log.js'
 import { buildAgentEnv } from './cli-runner.mjs'
 
+// node-pty ships no Linux binaries, so servers carry the prebuilt edition of the same library.
+const loadPty = async () => (await import('node-pty').catch(() => import('@lydell/node-pty')).catch(() => { throw new Error('这台设备缺少终端组件，请更新 hsocial') })).default
+
 const bufferLimit = 512 * 1024
 const dimension = (n, fallback) => Number.isInteger(n) && n >= 2 && n <= 600 ? n : fallback
 
@@ -32,7 +35,7 @@ export class WorkspaceTerminals {
       // The command stays on this computer: phones list terminals through describe().
       .map((s) => ({ ...this.describe(s), ...(s.command ? { command: redact(s.command) } : {}), startedAt: s.startedAt })) }
     if (action === 'run') {
-      const { default: pty } = await import('node-pty')
+      const pty = await loadPty()
       const cwd = await scope.cwd()
       scope.check()
       // A command the user ran from a reply: whole script, own process, shows its exit code.

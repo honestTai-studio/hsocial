@@ -17,7 +17,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
+import { googleClientDefine } from './google-client-define.mjs'
 import { preparePty } from './prepare-pty.mjs'
+import { SIMULATOR_CLANG_ARGS } from '../bridge/simulator-stream.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DESKTOP_ROOT = resolve(__dirname, '..')
@@ -97,6 +99,7 @@ const { metafile } = await esbuild.build({
   define: {
     __HSOCIAL_PACKAGED_RELEASE__: 'true',
     __HSOCIAL_LINUX_NODE_RUNTIME__: 'false',
+    __HSOCIAL_GOOGLE_CLIENT__: googleClientDefine(),
   },
   dropLabels: ['HSOCIAL_DEVELOPMENT'],
   minify: false,
@@ -123,7 +126,7 @@ const { metafile } = await esbuild.build({
   collectJs(RUNTIME_OUT)
   for (const jsPath of emittedJsFiles) {
     const raw = readFileSync(jsPath, 'utf8').replace(/^#!.*\n/, '')
-    if (/HSOCIAL_TEST_SKIP_UPDATER|HSOCIAL_PORTAL_SERVER|HSOCIAL_UPDATER_PUBKEY_SPKI_B64|__HSOCIAL_PACKAGED_RELEASE__|__HSOCIAL_LINUX_NODE_RUNTIME__|HSOCIAL_DEVELOPMENT/.test(raw)) {
+    if (/HSOCIAL_TEST_SKIP_UPDATER|HSOCIAL_PORTAL_SERVER|HSOCIAL_UPDATER_PUBKEY_SPKI_B64|__HSOCIAL_PACKAGED_RELEASE__|__HSOCIAL_LINUX_NODE_RUNTIME__|__HSOCIAL_GOOGLE_CLIENT__|HSOCIAL_DEVELOPMENT/.test(raw)) {
       throw new Error(`Unexpected development-only override survived in ${jsPath}`)
     }
   }
@@ -216,11 +219,13 @@ if (process.platform === 'darwin') {
     [control, 'WorkspaceControl', null],
     [join(RUNTIME_OUT, 'remote-desktop'), 'RemoteDesktop', null],
     [voice, 'VoiceInput', entitlements],
+    [join(RUNTIME_OUT, 'simulator-stream'), 'SimulatorStream', null],
   ]
   // Without a target they would only run on the macOS version of the build machine.
   const target = `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx13.0`
   for (const [out, name] of helpers) {
-    execFileSync('/usr/bin/swiftc', ['-O', '-target', target, join(DESKTOP_ROOT, `native/${name}.swift`), '-o', out], { stdio: 'inherit' })
+    if (name === 'SimulatorStream') execFileSync('/usr/bin/clang', [...SIMULATOR_CLANG_ARGS, '-target', target, join(DESKTOP_ROOT, `native/${name}.m`), '-o', out], { stdio: 'inherit' })
+    else execFileSync('/usr/bin/swiftc', ['-O', '-target', target, join(DESKTOP_ROOT, `native/${name}.swift`), '-o', out], { stdio: 'inherit' })
   }
   const signingIdentity = process.env.APPLE_SIGNING_IDENTITY?.trim()
   if (signingIdentity && signingIdentity !== '-') {
@@ -238,6 +243,20 @@ if (process.platform === 'darwin') {
   if (typeof state.trusted !== 'boolean') throw new Error('Invalid macOS Accessibility driver')
   const voiceState = JSON.parse(execFileSync(voice, ['--status'], { encoding: 'utf8' }))
   if (voiceState.supported !== true) throw new Error('Invalid macOS VoiceInput helper')
+}
+
+// Installing a server sends it this package, so it always runs the same version as this app.
+{
+  const parent = mkdtempSync(join(tmpdir(), 'hsocial-linux-node-'))
+  try {
+    const bundle = join(parent, 'bundle')
+    execFileSync(process.execPath, [join(__dirname, 'pack-linux-daemon.mjs'), '--portable', '--out', bundle], {
+      stdio: 'inherit', env: { ...process.env, HSOCIAL_SKIP_ROOT_BUILD: '1' },
+    })
+    // Without this, macOS tar adds its own metadata files.
+    execFileSync('tar', ['--no-xattrs', '-czf', 'linux-node.tgz', '-C', 'bundle', '.'], { cwd: parent, stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } })
+    cpSync(join(parent, 'linux-node.tgz'), join(RUNTIME_OUT, 'linux-node.tgz'))
+  } finally { rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 }
 assertNoSymlinks(RUNTIME_OUT)
 

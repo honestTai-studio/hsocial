@@ -75,16 +75,30 @@ export function sanitizeSessionUsage(raw) {
 
 const PLAN_STATUS = new Set(['pending', 'in_progress', 'completed'])
 
-/** The agent's own step list (ACP `plan`, Codex `turn/plan/updated`, exec `todo_list`). */
+function normalizePlanStatus(rawStatus, completedFlag) {
+  if (typeof rawStatus === 'string') {
+    const s = rawStatus.trim().toLowerCase().replace(/[\s-]+/g, '_')
+    if (s === 'completed' || s === 'done' || s === 'complete' || s === 'finished' || s === 'skipped') return 'completed'
+    if (s === 'in_progress' || s === 'inprogress' || s === 'running' || s === 'active' || s === 'working') return 'in_progress'
+    if (s === 'pending' || s === 'todo' || s === 'queued' || s === 'not_started') return 'pending'
+  }
+  if (completedFlag === true) return 'completed'
+  return 'pending'
+}
+
+/** The agent's own step list (ACP `plan`, Codex `turn/plan/updated`, exec `todo_list`, tool calls). */
 export function sanitizePlan(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries)) return null
   const entries = raw.entries
     .slice(0, 50)
-    .map((e) => ({
-      content: cleanText(e?.content, 300),
-      status: PLAN_STATUS.has(e?.status) ? e.status : 'pending',
-      ...(e?.priority === 'high' || e?.priority === 'low' ? { priority: e.priority } : {}),
-    }))
+    .map((e) => {
+      const status = PLAN_STATUS.has(e?.status) ? e.status : normalizePlanStatus(e?.status, e?.completed)
+      return {
+        content: cleanText(e?.content, 300),
+        status,
+        ...(e?.priority === 'high' || e?.priority === 'low' ? { priority: e.priority } : {}),
+      }
+    })
     .filter((e) => e.content)
   if (!entries.length) return null
   const explanation = cleanText(raw.explanation, 600)
@@ -164,6 +178,58 @@ export function planFromCodex(params) {
 export function planFromCodexTodo(item) {
   if (!item || !Array.isArray(item.items)) return null
   return { entries: item.items.map((t) => ({ content: t?.text, status: t?.completed ? 'completed' : 'pending' })) }
+}
+
+const PLAN_TOOL_RE = /(?:^|[\s:/._-])(todowrite|todo_write|write_todos|update_steps|update_plan|plan_write|set_plan|set_steps)$/i
+
+/**
+ * Extracts a structured plan from common agent step/todo tool calls
+ * (Claude Code `TodoWrite`, Gemini/Antigravity `update_steps` / `write_todos`, Codex `update_plan`).
+ */
+export function planFromToolInput(toolName, rawInput) {
+  let input = rawInput
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { return null }
+  }
+  if (!input || typeof input !== 'object') return null
+
+  const name = String(toolName || '').trim()
+  const rawList = Array.isArray(input.steps)
+    ? input.steps
+    : Array.isArray(input.todos)
+      ? input.todos
+      : Array.isArray(input.plan)
+        ? input.plan
+        : null
+
+  if (!rawList || rawList.length === 0) return null
+  // Require either a known plan tool name OR items that clearly carry step/status fields.
+  const looksLikePlan = PLAN_TOOL_RE.test(name) || rawList.every(
+    (item) => item && typeof item === 'object' && (
+      typeof item.status === 'string' || typeof item.completed === 'boolean' || typeof item.done === 'boolean'
+    ) && Boolean(item.content || item.title || item.step || item.text || item.subject),
+  )
+  if (!looksLikePlan) return null
+
+  const entries = rawList
+    .map((item) => {
+      if (typeof item === 'string') return item.trim() ? { content: item, status: 'pending' } : null
+      if (!item || typeof item !== 'object') return null
+      const content = item.content ?? item.title ?? item.step ?? item.text ?? item.subject ?? item.activeForm
+      if (typeof content !== 'string' || !content.trim()) return null
+      return {
+        content,
+        status: normalizePlanStatus(item.status, item.completed ?? item.done),
+        ...(item.priority === 'high' || item.priority === 'low' ? { priority: item.priority } : {}),
+      }
+    })
+    .filter(Boolean)
+
+  if (!entries.length) return null
+  return {
+    ...(typeof input.explanation === 'string' && input.explanation.trim() ? { explanation: input.explanation } : {}),
+    entries,
+  }
 }
 
 /** Codex exec JSON `turn.completed` event. */

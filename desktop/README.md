@@ -61,7 +61,8 @@ The hsocial desktop application connects your macOS/Windows computers, headless 
 | `bridge/workspace-tools.mjs`, `bridge/workspace-{terminals,browser,computer}.mjs`, `native/WorkspaceControl.swift` | Project PTY terminals, embedded browser automation & silent macOS window control |
 | `bridge/execution-context.mjs`, `bridge/acp-host.mjs` | Workspace isolation, permission enforcement, retries & Agent adapters |
 | `bridge/file-transfers.mjs`, `bridge/file-preview.mjs`, `src-tauri/src/downloads.rs` | Chunked Noise file transfers, SHA-256 checks, multi-format previews & native save |
-| `bridge/bot-manager.mjs`, `bridge/agent-collab-mcp.mjs` | Persistent assistants, background tasks & `workbench_agents` cross-host MCP |
+| `bridge/bot-manager.mjs`, `bridge/agent-collab-mcp.mjs` | Persistent assistants (run on servers only), background tasks & `workbench_agents` cross-host MCP |
+| `bridge/bot-routines.mjs`, `bridge/google-{auth,connect,mcp}.mjs`, `bridge/mcp-hub.mjs` | Assistant routines, Google sign-in & official MCP servers, MCP servers shared by everything on one machine |
 | `bridge/workbench-manager.mjs`, `bridge/provider-switch.mjs` | Projects, Marketplace plugins/MCP, skills & model provider switching |
 
 ---

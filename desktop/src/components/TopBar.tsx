@@ -57,9 +57,8 @@ const TAB_TITLES: Record<NavTab, { title: string; enTitle: string; subtitle?: st
   bots: {
     title: '个人助理',
     enTitle: 'Assistants',
-    subtitle: '持久主对话 · 自动记忆 · 内联审批与跨设备协作',
-    enSubtitle: 'Persistent chat · Auto memory · Inline approvals & multi-host routing',
   },
+  artifacts: { title: 'Artifact', enTitle: 'Artifacts' },
   projects: {
     title: '项目',
     enTitle: 'Projects',
@@ -69,20 +68,18 @@ const TAB_TITLES: Record<NavTab, { title: string; enTitle: string; subtitle?: st
   marketplace: {
     title: '市场',
     enTitle: 'Marketplace',
-    subtitle: '官方插件市场、MCP 服务器与统一技能库',
-    enSubtitle: 'Official plugin marketplace, MCP servers & unified skills',
+    subtitle: '添加一次，所有助理和智能体都能用',
+    enSubtitle: 'Add once, use with every assistant and agent',
   },
   usage: {
     title: '用量',
     enTitle: 'Usage',
-    subtitle: '本机智能体 Token 用量直读（零代理上传）',
+    subtitle: '只在你的设备上统计，不上传',
     enSubtitle: 'Direct local token usage analytics',
   },
   mobile: {
     title: '设备互联',
     enTitle: 'Devices & Nodes',
-    subtitle: '多电脑 / Linux 服务器 / 手机端双向加密互联',
-    enSubtitle: 'Multi-computer, Linux server & mobile E2E mesh',
   },
   settings: {
     title: '设置',

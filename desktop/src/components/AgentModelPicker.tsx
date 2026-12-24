@@ -127,6 +127,10 @@ interface AgentModelPickerProps {
   onUpdateAgent?: (agentId: string) => void
   onCancelAgentJob?: (agentId: string) => void
   onCopyInstallCmd?: (cmd: string) => void
+  /** Adds an "automatic" choice above the agents. on: it is the one in use. */
+  auto?: { on: boolean; onSelect: () => void }
+  /** Says what is being chosen, in front of the current choice. */
+  label?: string
 }
 
 function splitModelLabel(name: string, id: string): { primary: string; provider: string | null } {
@@ -155,6 +159,8 @@ export function AgentModelPicker({
   onUpdateAgent,
   onCancelAgentJob,
   providerHostId,
+  auto,
+  label,
 }: AgentModelPickerProps) {
   const { isEn, t } = useDesktopI18n()
   const [open, setOpen] = useState(false)
@@ -331,18 +337,19 @@ export function AgentModelPicker({
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-haspopup="dialog"
-          title={currentAgent ? `${currentAgent.name} · ${currentModel?.name || selectedModelId}` : t('选择 AI 代理与模型', 'Select AI agent & model')}
+          title={auto?.on ? t('自动挑一个有余量的智能体', 'Picks an agent with usage left') : currentAgent ? `${currentAgent.name} · ${currentModel?.name || selectedModelId}` : t('选择 AI 代理与模型', 'Select AI agent & model')}
           className="flex h-full min-w-[132px] max-w-[176px] @[440px]:min-w-[162px] @[440px]:max-w-[236px] items-center gap-1.5 px-2 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
           style={{ color: 'var(--text-primary)' }}
         >
-          <AgentMark agentId={currentAgent?.id || selectedAgentId} size={14} />
-          {currentAgent && (
+          {label && <span className="shrink-0" style={{ color: 'var(--text-secondary)' }}>{label}</span>}
+          {auto?.on ? <Sparkles size={13} className="shrink-0" /> : <AgentMark agentId={currentAgent?.id || selectedAgentId} size={14} />}
+          {currentAgent && !auto?.on && (
             <span className="hidden shrink-0 text-[11.5px] font-semibold @[520px]:inline" style={{ color: 'var(--text-primary)' }}>
               {currentAgent.name}
             </span>
           )}
           <span className="truncate" style={{ color: currentAgent ? 'var(--text-secondary)' : 'var(--text-primary)' }}>
-            {triggerLabel}
+            {auto?.on ? t('自动', 'Automatic') : triggerLabel}
           </span>
           <ChevronDown
             size={12}
@@ -351,7 +358,7 @@ export function AgentModelPicker({
           />
         </button>
 
-        {activeEffort.efforts.length > 0 && (
+        {!auto?.on && activeEffort.efforts.length > 0 && (
           <>
             <span className="h-3.5 w-px shrink-0" style={{ background: 'var(--border-default)' }} />
             <button
@@ -383,6 +390,15 @@ export function AgentModelPicker({
             style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
           >
             <div className="space-y-2 overflow-y-auto pr-0.5">
+              {auto && (
+                <button type="button" aria-pressed={auto.on} onClick={() => { setOpen(false); auto.onSelect() }}
+                  title={t('自动挑一个有余量的智能体', 'Picks an agent with usage left')}
+                  className="flex h-[32px] w-full items-center justify-between rounded-[8px] px-2 text-left text-[12.5px] font-medium transition hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-primary)' }}>
+                  <span className="flex items-center gap-2"><Sparkles size={14} />{t('自动', 'Automatic')}</span>
+                  {auto.on && <Check size={13} />}
+                </button>
+              )}
               <div>
                 <div className="flex items-center justify-between px-2 pb-1">
                   <span className="text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
@@ -404,7 +420,7 @@ export function AgentModelPicker({
                 <div className="space-y-0.5">
                   {installedAgents.map((ag) => {
                     const isPreview = previewAgent?.id === ag.id
-                    const isActive = currentAgent?.id === ag.id
+                    const isActive = !auto?.on && currentAgent?.id === ag.id
                     return (
                       <button
                         key={ag.id}

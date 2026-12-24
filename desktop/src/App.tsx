@@ -18,6 +18,7 @@ import { useToolActivity } from './lib/tool-activity'
 import { firstLine, type IslandRun } from './lib/island-queue'
 import { attentionFromDigest, attentionFromEntries, collectNeeds } from './lib/session-attention'
 import { installSelectScope } from './lib/select-scope'
+import { summarizePlan } from './components/StepProgressRing'
 import { useIsland, useIslandScreen } from './lib/use-island'
 import { ToastStack, type ToastItem } from './components/Toast'
 import { useComputerStatus, stopComputer } from './lib/computer'
@@ -61,6 +62,7 @@ import type {
   AgentOneClickSetupResponse,
   AuthHealthResponse,
   BotsSnapshot,
+  BotSummary,
   CatalogResponse,
   DoctorCheck,
   NavTab,
@@ -70,6 +72,7 @@ import type {
   ThemeMode,
   WorkbenchProject,
 } from './types'
+import { ArtifactsView } from './views/ArtifactsView'
 import { BotsView } from './views/BotsView'
 import { MarketplaceView } from './views/MarketplaceView'
 import { MobileView } from './views/MobileView'
@@ -288,26 +291,19 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [acpAgents, setAcpAgents] = useState<AcpAgentInfo[]>([])
   const [acpSessions, setAcpSessions] = useState<AcpSessionSummary[]>([])
   const [botSessionIds, setBotSessionIds] = useState<Set<string>>(() => new Set())
-  const [bots, setBots] = useState<BotsSnapshot>({ bots: [], drafts: [], templates: [], pendingDraftCount: 0 })
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const botsRevision = useRef(0)
-  const [loadingBots, setLoadingBots] = useState(true)
+  // Assistants made on this computer before they moved to servers: their chats stay out of the session list.
   const applyBots = useCallback((data: BotsSnapshot) => {
     botsRevision.current++
-    setBots(data)
-    setSelectedBotId((id) => data.bots.some((bot) => bot.id === id) ? id : data.bots[0]?.id ?? null)
     setBotSessionIds(new Set(data.bots.flatMap((bot) => bot.mainSessionId ? [bot.mainSessionId] : [])))
-    setLoadingBots(false)
   }, [])
   const refreshBots = useCallback(async () => {
     const request = ++botsRevision.current
-    setLoadingBots(true)
     try {
       const data = await rpc<BotsSnapshot>('bots.list')
       if (botsRevision.current === request) applyBots(data)
-    } catch {
-      if (botsRevision.current === request) setLoadingBots(false)
-    }
+    } catch {}
   }, [applyBots])
   const [activeSession, setActiveSession] = useState<AcpSessionDetail | null>(null)
   const composingNew = activeTab === 'new-session' || (activeTab === 'session' && !activeSession)
@@ -389,6 +385,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   // Global overlays
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
+  /** Opens the settings at the accounts of one agent on a paired server. */
+  const [settingsStart, setSettingsStart] = useState<{ hostId: string; agentId: string } | null>(null)
+  useEffect(() => { if (!settingsModalOpen) setSettingsStart(null) }, [settingsModalOpen])
   const [accountsModal, setAccountsModal] = useState<{ open: boolean; platformId: string | null }>({
     open: false,
     platformId: null,
@@ -816,6 +815,19 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     }
   }, [])
 
+  // One conversation per device can be live. The assistant page borrows the slot and gives it back.
+  const beforeBotRef = useRef<{ hostId: string; sessionId: string } | null | undefined>(undefined)
+  const watchBotSession = useCallback((next: { hostId: string; sessionId: string } | null) => {
+    setBotSession(next)
+    if (next && beforeBotRef.current === undefined) beforeBotRef.current = subscribedPeerRef.current
+    syncPeerSubscription(next ? (next.hostId === 'local' ? null : next) : beforeBotRef.current ?? null)
+    if (!next) beforeBotRef.current = undefined
+  }, [syncPeerSubscription])
+  const watchBotBrowser = useCallback(() => {
+    setBotPreviewHostId('local')
+    openSidePanel('browser')
+  }, [openSidePanel])
+
   const refreshPeerSessions = useCallback(async (hostId: string) => {
     if (!hostId || hostId === 'local') return
     try {
@@ -842,6 +854,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : new Date().toISOString(),
           ...attentionFromDigest(s),
           entryCount: typeof s.entryCount === 'number' ? s.entryCount : 0,
+          ...(s.plan && Array.isArray((s.plan as { entries?: unknown }).entries) ? { plan: s.plan as AcpSessionSummary['plan'] } : {}),
         }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       const running = raw.filter((s) => s && typeof s.id === 'string' && s.running === true).map((s) => String(s.id))
@@ -893,7 +906,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   }, [navigate, refreshPeerAgents, refreshPeerSessions, syncPeerSubscription])
 
   const localTools = (composingNew && selectedHostId === 'local') || (activeTab === 'session' && !!activeSession && activeSessionHostId === 'local')
-  const toolSession = activeTab === 'session' ? activeSession?.id ?? null : null
+  const [botSession, setBotSession] = useState<{ hostId: string; sessionId: string } | null>(null)
+  const toolSession = activeTab === 'session' ? activeSession?.id ?? null
+    : activeTab === 'bots' && botSession?.hostId === 'local' ? botSession.sessionId : null
   const showTerminal = useCallback((id: string) => {
     setFocusTerminal((prev) => ({ id, seq: (prev?.seq ?? 0) + 1, sessionId: activeSessionIdRef.current }))
     openSidePanel('terminal')
@@ -1210,6 +1225,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       title: x.title,
       where: [islandHostName(hostId), x.projectName].filter(Boolean).join(' · '),
       startedAt: runStartsRef.current[`${hostId}:${x.id}`] ?? null,
+      plan: summarizePlan(x.plan),
     })
     return [
       ...visibleAcpSessions.filter((x) => runningSessionIds.has(x.id)).map((x) => row('local', x)),
@@ -1311,20 +1327,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     onOpen: (hostId, sessionId) => openSessionRef.current(hostId, sessionId),
   })
   announceRef.current = announce
-
-  const sidebarBots = useMemo(() => {
-    const sessions = new Map(acpSessions.map((session) => [session.id, session]))
-    return bots.bots.map((bot) => {
-      const main = bot.mainSessionId ? sessions.get(bot.mainSessionId) : undefined
-      return {
-        id: bot.id, name: bot.name, handle: bot.handle, enabled: bot.enabled, accent: bot.accent,
-        pending: (main?.pendingCount ?? 0) + bot.pendingDraftsCount,
-        running: main ? runningSessionIds.has(main.id) : !!bot.mainRunning,
-        jobs: bot.workLedger.filter((job) => job.status === 'running').length,
-        paused: !!bot.circuitBreaker?.tripped,
-      }
-    })
-  }, [bots, acpSessions, runningSessionIds])
 
   const lastEventSeqRef = useRef<Map<string, number>>(new Map())
   const gapSyncInFlightRef = useRef<Set<string>>(new Set())
@@ -1543,6 +1545,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               updatedAt: s.updatedAt,
               ...attentionFromEntries(s.entries),
               entryCount: Array.isArray(s.entries) ? s.entries.length : 0,
+              ...(s.plan ? { plan: s.plan } : {}),
             }
             setAcpSessions((prev) => [summary, ...prev.filter((item) => item.id !== summary.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
           }
@@ -1576,6 +1579,24 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           const ch = inner.channel
           if (ch === 'projects:changed' && typeof inner.projectId === 'string' && /^[\w-]{1,64}$/.test(inner.projectId)) {
             notifyProjectChange(hostId, inner.projectId)
+          } else if (ch === 'bots:updated' && Array.isArray(inner.bots)) {
+            const ns = notifySettingsRef.current
+            for (const bot of inner.bots as BotSummary[]) {
+              for (const item of bot.workLedger || []) {
+                const key = `${hostId}:${item.id}`
+                const prevStatus = notifiedBotJobsRef.current.get(key)
+                notifiedBotJobsRef.current.set(key, item.status)
+                if (prevStatus && prevStatus !== item.status && (item.status === 'done' || item.status === 'failed') && ns.botSessions) {
+                  void dispatchDesktopNotification({
+                    title: item.status === 'failed' ? t(`个人助理出错：${bot.name || bot.id}`, `Assistant failed: ${bot.name || bot.id}`) : t(`个人助理已完成：${bot.name || bot.id}`, `Assistant finished: ${bot.name || bot.id}`),
+                    body: String(item.summary || '').slice(0, 80) || t('点击查看工作台账', 'Open Assistants to inspect'),
+                    kind: item.status === 'failed' ? 'error' : 'bot',
+                    settings: ns,
+                    onInAppNotify: pushToast,
+                  })
+                }
+              }
+            }
           } else if (ch === 'acp:session') {
             const sid = typeof inner.sessionId === 'string' ? inner.sessionId : ''
             const isRun = Boolean(inner.running)
@@ -1679,22 +1700,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         } else if (ev.channel === 'bots:updated') {
           if (!Array.isArray(ev.bots)) return
           applyBots(ev)
-          const ns = notifySettingsRef.current
-          for (const bot of ev.bots) {
-            for (const item of bot.workLedger || []) {
-              const prevStatus = notifiedBotJobsRef.current.get(item.id)
-              notifiedBotJobsRef.current.set(item.id, item.status)
-              if (prevStatus && prevStatus !== item.status && (item.status === 'done' || item.status === 'failed') && ns.botSessions) {
-                void dispatchDesktopNotification({
-                  title: item.status === 'failed' ? t(`个人助理出错：${bot.name || bot.id}`, `Assistant failed: ${bot.name || bot.id}`) : t(`个人助理已完成：${bot.name || bot.id}`, `Assistant finished: ${bot.name || bot.id}`),
-                  body: String(item.summary || '').slice(0, 80) || t('点击查看工作台账', 'Open Assistants to inspect'),
-                  kind: item.status === 'failed' ? 'error' : 'bot',
-                  settings: ns,
-                  onInAppNotify: pushToast,
-                })
-              }
-            }
-          }
         } else if (ev.channel === 'transfers:changed') {
           window.dispatchEvent(new Event(inboxChanged))
           if (ev.incoming && ev.added) pushToast('info', t('收到新文件', 'File received'), t('在左侧「文件互传」的本机收件箱中查看', 'Open the local inbox in Transfers'))
@@ -1962,7 +1967,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       : (peerRunningIdsByHost[activeSessionHostId] ?? []).includes(activeSession.id)
     : false
 
-  const toolActivity = useToolActivity(localTools ? toolSession : null, activeSessionRunning)
+  const toolActivity = useToolActivity(localTools || activeTab === 'bots' ? toolSession : null, activeTab === 'bots' ? !!toolSession && runningSessionIds.has(toolSession) : activeSessionRunning)
   // The agent is stuck on something only the user can do there.
   useEffect(() => {
     if (toolActivity.ask) openSidePanel('browser')
@@ -2411,7 +2416,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const platforms = catalog?.platforms ?? []
   const isCompactSidebar = viewportWidth < 940
   const showRightToolRail = activeTab === 'session' || activeTab === 'new-session' || activeTab === 'bots'
-  const showSidePanel = sidePanelOpen && (activeTab === 'session' || activeTab === 'new-session' || (activeTab === 'bots' && sidePanelTab === 'preview'))
+  const showSidePanel = sidePanelOpen && (activeTab === 'session' || activeTab === 'new-session' || (activeTab === 'bots' && (sidePanelTab === 'preview' || (sidePanelTab === 'browser' && !!toolSession))))
   const panelHostId = composingNew ? selectedHostId : activeTab === 'session' ? activeSessionHostId
     : activeTab === 'bots' ? botPreviewHostId : 'local'
   const panelPeer = remotePeers.find((p) => p.hostId === panelHostId)
@@ -2422,6 +2427,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     hostId: panelHostId,
     hostName: panelPeer?.name,
     headless: panelPeer?.headless,
+    platform: panelHostId === 'local' ? catalog?.platform : panelPeer?.platform,
     canInspect: panelCeiling === 'full',
   }, t)
   const panelAgentName = activeTab === 'session' && activeSession
@@ -2556,7 +2562,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       setSettingsModalOpen(false)
       navigate('bots')
     },
-    botsCount: sidebarBots.length,
     onOpenAccounts: () => {
       setSettingsModalOpen(false)
       setAccountsModal({ open: true, platformId: null })
@@ -2719,6 +2724,16 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
 
             {computer?.active && !(activeTab === 'session' && activeSession?.id === computer.active.session) && <div className="flex items-center justify-center gap-2 bg-[var(--fox-soft)] p-1.5 text-xs text-[var(--fox-ink)]">
               <span className="truncate">{computer.active.held ? t('已接管', 'Paused') : computer.active.whole ? t('正在控制这台电脑', 'Controlling this computer') : t('正在共享窗口', 'Sharing window')} · {computer.active.name}</span>
+              <button
+                className="shrink-0 font-semibold underline"
+                onClick={() => {
+                  const sid = computer.active?.session
+                  if (sid) void handleSelectAcpSession(sid)
+                  openSidePanel('computer')
+                }}
+              >
+                {t('观看', 'Watch')}
+              </button>
               <button className="shrink-0 font-semibold underline" onClick={() => void stopComputer().catch((err) => pushToast('error', String(err)))}>{t('停止控制', 'Stop')}</button>
             </div>}
             {viewers.length > 0 && <div role="status" className="flex items-center justify-center gap-2 bg-[var(--fox-soft)] p-1.5 text-xs text-[var(--fox-ink)]">
@@ -2917,6 +2932,10 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                 />
               )}
 
+              {activeTab === 'artifacts' && (
+                <ArtifactsView onOpenSession={(sid) => void handleSelectAcpSession(sid)} onToast={pushToast} />
+              )}
+
               {activeTab === 'marketplace' && (
                 <MarketplaceView
                   agents={acpAgents}
@@ -2929,6 +2948,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               {activeTab === 'usage' && (
                 <UsageView
                   agents={acpAgents}
+                  peers={remotePeers}
                   onToast={pushToast}
                   onUsageLoaded={(snap) => setTodayTokens(snap.today?.totalTokens ?? 0)}
                 />
@@ -2936,29 +2956,16 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
 
               {activeTab === 'bots' && (
                 <BotsView
-                  snapshot={bots}
-                  selectedBotId={selectedBotId}
-                  setSelectedBotId={setSelectedBotId}
+                  onSelectBot={setSelectedBotId}
+                  onWatchSession={watchBotSession}
+                  onWatchBrowser={watchBotBrowser}
+                  browserInUse={!!toolActivity.browser}
                   peers={remotePeers}
-                  refresh={refreshBots}
-                  loading={loadingBots}
-                  agents={acpAgents}
-                  platforms={platforms}
-                  onOpenTask={(hostId, text, choice) => {
-                    openNewSessionStage(hostId)
-                    setDraftAcpPrompt(text)
-                    if (!choice.id) return
-                    if (hostId === 'local') {
-                      setSelectedAgentId(choice.id)
-                      setSelectedModelId(choice.model)
-                      setSelectedEffort(choice.effort)
-                    } else {
-                      setPeerAgentPrefByHost((prev) => ({ ...prev, [hostId]: {
-                        agentId: choice.id, modelId: choice.model, effort: choice.effort,
-                      } }))
-                    }
+                  onOpenAgentAccounts={(hostId, agentId) => {
+                    setSettingsStart({ hostId, agentId })
+                    setSettingsModalOpen(true)
                   }}
-                  onOpenSession={(sid) => void handleSelectAcpSession(sid)}
+                  platforms={platforms}
                   onOpenRemoteSession={(hid, sid) => void handleSelectPeerSession(hid, sid)}
                   onOpenFilePreview={(path, hostId = 'local', sessionId) => {
                     setBotPreviewHostId(hostId)
@@ -3048,6 +3055,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               terminalSplit={terminalSplit}
               onToggleTerminalSplit={() => handleToggleTerminalSplit(effectivePanelTab)}
               previewOnly={activeTab === 'bots'}
+              previewBrowser={Boolean(toolSession)}
               changedCount={activeProjectIdForPanel && panelAvailability.code.available ? sideChangedCount : 0}
               terminalCount={sideTerminalCount}
               hasPreviewTarget={Boolean(previewTarget)}
@@ -3069,7 +3077,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
             style={{ background: 'var(--bg-app)', borderColor: 'var(--border-default)', boxShadow: 'var(--shadow-modal)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <SettingsView {...settingsProps} isModal onClose={() => setSettingsModalOpen(false)} />
+            <SettingsView {...settingsProps} isModal start={settingsStart} onClose={() => setSettingsModalOpen(false)} />
           </div>
         </div>
       )}
@@ -3110,6 +3118,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               : undefined
           }
           onBrowser={localTools ? () => openSidePanel('browser') : undefined}
+          onComputer={localTools && catalog?.platform === 'darwin' ? () => openSidePanel('computer') : undefined}
+          onSimulator={localTools && catalog?.platform === 'darwin' ? () => openSidePanel('simulator') : undefined}
           desktops={remotePeers.filter((p) => p.online && !p.revoked && p.platform === 'darwin').map((p) => ({ name: p.name, onRun: () => setDesktopHost({ hostId: p.hostId, name: p.name }) }))}
           onSelectTab={navigate}
           onNewSession={openNewSessionStage}

@@ -44,6 +44,9 @@ desktop/src-tauri/runtime/
 desktop/dist-linux/
 dist-plugins/
 
+# 官方构建内置的 Google 登录客户端，由发布者放入，不进仓库
+desktop/google-client.json
+
 # 官网构建产物与本地签名发布清单
 website/dist/
 website/.frames/

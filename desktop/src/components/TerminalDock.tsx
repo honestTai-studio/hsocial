@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { rpc } from '../lib/api'
-import { notifyProjectChange } from '../lib/execution'
+import { notifyProjectChange, workspaceRpc } from '../lib/execution'
 import { useDesktopI18n } from '../lib/i18n'
 import { notifyToolActivity } from '../lib/tool-activity'
 import type { AcpEntry, AcpSessionDetail } from '../types'
@@ -64,6 +64,8 @@ function formatToolDisplayCommand(entry: ToolEntry): string {
 }
 
 interface TerminalDockProps {
+  /** 'local' or the server the terminal runs on. */
+  hostId?: string
   projectId: string | null
   sessionId: string | null
   agentSession?: AcpSessionDetail | null
@@ -78,6 +80,7 @@ interface TerminalDockProps {
 }
 
 export function TerminalDock({
+  hostId = 'local',
   projectId,
   sessionId,
   agentSession = null,
@@ -113,7 +116,8 @@ export function TerminalDock({
   const isAgentTabActive = showAgentTab && (selected === AGENT_LIVE_TAB || (!selected && !tabs.length))
   const active = isAgentTabActive ? undefined : tabs.find((item) => item.id === selected) ?? tabs.at(-1)
   const send: Send = useCallback(<T,>(action: string, params = {}) =>
-    rpc<T>('workspace.terminal', { projectId, sessionId, action, ...params }), [projectId, sessionId])
+    hostId === 'local' ? rpc<T>('workspace.terminal', { projectId, sessionId, action, ...params })
+      : workspaceRpc<T>(hostId, 'remote.terminal', { projectId, action, ...params, ...(action === 'read' && { waitMs: 8000 }) }), [hostId, projectId, sessionId])
 
   useEffect(() => {
     const runningPtys = tabs.filter((item) => item.exitCode === null).length
@@ -351,7 +355,7 @@ export function TerminalDock({
           onStartShell={create}
         />
       ) : active ? (
-        <Shell key={active.id} tab={active} project={projectId} send={send} update={update} fail={setError} />
+        <Shell key={active.id} hostId={hostId} tab={active} project={projectId} send={send} update={update} fail={setError} />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-[11.5px] text-white/55">
           <SquareTerminal size={18} className="opacity-60" />
@@ -629,12 +633,14 @@ function AgentExecutionPane({
 }
 
 function Shell({
+  hostId,
   tab,
   project,
   send,
   update,
   fail,
 }: {
+  hostId: string
   tab: Tab
   project: string | null
   send: Send
@@ -680,7 +686,7 @@ function Shell({
         if (r.exitCode !== null && !r.more) {
           update({ id, name: r.name, held: r.held, agent, exitCode: r.exitCode })
           term.options.disableStdin = true
-          if (project) notifyProjectChange('local', project)
+          if (project) notifyProjectChange(hostId, project)
           return
         }
         timer = setTimeout(read, r.more ? 0 : document.hidden ? 700 : 85)
@@ -688,7 +694,7 @@ function Shell({
     }
     void read()
     return () => { alive = false; clearTimeout(timer); observer.disconnect(); term.dispose() }
-  }, [id, held, agent, send, update, fail, project])
+  }, [id, held, agent, send, update, fail, project, hostId])
   return (
     <div
       className="min-h-0 flex-1 bg-[#15171c] px-2 py-1.5"

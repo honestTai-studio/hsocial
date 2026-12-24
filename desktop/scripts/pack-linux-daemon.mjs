@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
+import { googleClientDefine } from './google-client-define.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DESKTOP_ROOT = resolve(__dirname, '..')
@@ -50,6 +51,8 @@ const packCfg = existsSync(packCfgPath)
   : { builtinPlatforms: [], obfuscate: false }
 
 const copyNodeModules = process.argv.includes('--with-node-modules')
+// What the desktop app sends to a new server: no node_modules, the server installs the ones for its own CPU.
+const portable = process.argv.includes('--portable')
 
 if (process.env.HSOCIAL_SKIP_ROOT_BUILD !== '1') {
   console.log('[pack-linux-daemon] Building root TypeScript sources...')
@@ -63,20 +66,31 @@ if (process.env.HSOCIAL_SKIP_ROOT_BUILD !== '1') {
 mkdirSync(RUNTIME_OUT, { recursive: true })
 
 const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
-writeFileSync(
-  join(RUNTIME_OUT, 'package.json'),
-  JSON.stringify(
-    {
-      name: 'hsocial-cli',
-      version: rootPkg.version || '0.6.0',
-      private: true,
-      type: 'module',
-      engines: rootPkg.engines || { node: '^22.22.2 || ^24.15.0 || >=26.0.0' },
-    },
-    null,
-    2,
-  ),
-)
+const runtimePkg = {
+  name: 'hsocial-cli',
+  version: rootPkg.version || '0.6.0',
+  private: true,
+  type: 'module',
+  engines: rootPkg.engines || { node: '^22.22.2 || ^24.15.0 || >=26.0.0' },
+}
+if (portable) {
+  // `npm ci` on the server then installs exactly the versions tested here.
+  const lock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'))
+  const desktopLock = JSON.parse(readFileSync(join(DESKTOP_ROOT, 'package-lock.json'), 'utf8'))
+  const sdk = 'node_modules/@agentclientprotocol/sdk'
+  runtimePkg.dependencies = { ...rootPkg.dependencies, '@agentclientprotocol/sdk': desktopLock.packages[sdk].version }
+  const packages = { '': { ...runtimePkg } }
+  for (const [path, entry] of Object.entries(lock.packages)) if (path && !entry.dev) packages[path] = entry
+  const pty = JSON.parse(readFileSync(join(DESKTOP_ROOT, 'scripts/linux-pty.lock.json'), 'utf8'))
+  runtimePkg.dependencies['@lydell/node-pty'] = pty['node_modules/@lydell/node-pty'].version
+  packages[''].dependencies = runtimePkg.dependencies
+  Object.assign(packages, pty)
+  const { dev: _dev, ...sdkEntry } = desktopLock.packages[sdk]
+  packages[sdk] = sdkEntry
+  writeFileSync(join(RUNTIME_OUT, 'package-lock.json'), JSON.stringify({ name: runtimePkg.name, version: runtimePkg.version, lockfileVersion: 3, requires: true, packages }))
+  cpSync(join(REPO_ROOT, 'deploy/linux-node/install-systemd.sh'), join(RUNTIME_OUT, 'install-systemd.sh'))
+}
+writeFileSync(join(RUNTIME_OUT, 'package.json'), JSON.stringify(runtimePkg, null, 2))
 writeFileSync(join(RUNTIME_OUT, 'pack.config.json'), JSON.stringify(packCfg, null, 2))
 
 mkdirSync(join(RUNTIME_OUT, 'assets'), { recursive: true })
@@ -114,6 +128,7 @@ const { metafile } = await esbuild.build({
   define: {
     __HSOCIAL_PACKAGED_RELEASE__: 'true',
     __HSOCIAL_LINUX_NODE_RUNTIME__: 'true',
+    __HSOCIAL_GOOGLE_CLIENT__: googleClientDefine(),
   },
   dropLabels: ['HSOCIAL_DEVELOPMENT'],
   minify: false,
@@ -134,7 +149,7 @@ if (process.platform !== 'win32') {
   }
 }
 
-if (copyNodeModules || verifyOnly) {
+if (copyNodeModules || verifyOnly || portable) {
   const searchRoots = [DESKTOP_ROOT, REPO_ROOT]
   const seedDeps = [...Object.keys(rootPkg.dependencies || {}), '@agentclientprotocol/sdk', 'qrcode']
   const visited = new Map()
@@ -295,6 +310,9 @@ try {
       return false
     }
   }
+
+  // Only needed for the checks above.
+  if (portable) rmSync(join(RUNTIME_OUT, 'node_modules'), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 
   if (!verifyOnly) {
     if (existsSync(FINAL_OUT)) {

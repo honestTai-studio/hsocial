@@ -79,7 +79,9 @@ export interface PreviewFileMeta {
 
 interface PreviewFilePayload {
   file: PreviewFileMeta
-  encoding: 'utf8' | 'base64' | 'xlsx' | 'pptx' | 'binary'
+  encoding: 'utf8' | 'base64' | 'xlsx' | 'pptx' | 'binary' | 'stream'
+  /** A big file, read in pieces. */
+  blob?: Blob
   text?: string
   base64?: string
   sheets?: XlsxSheetData[]
@@ -89,6 +91,48 @@ interface PreviewFilePayload {
 }
 
 const TABLE_PAGE_SIZE = 200
+
+/** Files over the size of one message arrive in pieces. */
+async function readInPieces(payload: PreviewFilePayload, signal: AbortSignal, onProgress: (ratio: number) => void): Promise<PreviewFilePayload> {
+  const { file } = payload
+  const parts: BlobPart[] = []
+  for (let offset = 0; offset < file.size;) {
+    const res = await rpc<{ data: string }>('files.readChunk', { target: file.id, offset, version: `${file.updatedAt}:${file.size}` }, signal)
+    const bytes = base64ToUint8Array(res.data)
+    if (!bytes.length) throw new Error('文件读取不完整')
+    parts.push(bytes.buffer as ArrayBuffer)
+    offset += bytes.length
+    onProgress(offset / file.size)
+  }
+  const blob = new Blob(parts, { type: file.mime })
+  if (file.kind !== 'pdf' && file.kind !== 'docx') return { ...payload, blob }
+  const url = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+  return { ...payload, encoding: 'base64', base64: url.slice(url.indexOf(',') + 1) }
+}
+
+/** An object URL for the bytes on screen, released when they change. */
+function useMediaUrl(payload: PreviewFilePayload | null): string | null {
+  const [url, setUrl] = useState<string | null>(null)
+  const { blob, base64 } = payload ?? {}
+  const kind = payload?.file.kind
+  const mime = payload?.file.mime
+  useEffect(() => {
+    if (kind !== 'video' && kind !== 'audio' && kind !== 'image') return
+    if (!blob && !base64) return
+    const next = URL.createObjectURL(blob ?? new Blob([base64ToUint8Array(base64!).buffer as ArrayBuffer], { type: mime }))
+    setUrl(next)
+    return () => {
+      URL.revokeObjectURL(next)
+      setUrl(null)
+    }
+  }, [blob, base64, kind, mime])
+  return url
+}
 
 // Module-level bounded local file cache so switching right-board tabs never loses opened local files (R2-M1)
 const PERSISTENT_LOCAL_PAYLOADS = new Map<string, PreviewFilePayload>()
@@ -259,34 +303,20 @@ function PptxSlideStage({ slides, totalSlides, truncated }: { slides: PptxSlideD
 /**
  * Native Video (.mp4 / .webm / .mov) preview stage with safe Blob URL lifecycle cleanup.
  */
-function VideoPreviewStage({ base64, mime, name }: { base64: string; mime: string; name: string }) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
-
-  useEffect(() => {
-    const bytes = base64ToUint8Array(base64)
-    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime || 'video/mp4' })
-    const url = URL.createObjectURL(blob)
-    setBlobUrl(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [base64, mime])
-
+function VideoPreviewStage({ url, name }: { url: string | null; name: string }) {
+  const { t } = useDesktopI18n()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [url])
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-5" style={{ background: '#0b0c10' }}>
-      {blobUrl ? (
-        <video
-          key={blobUrl}
-          src={blobUrl}
-          controls
-          playsInline
-          preload="metadata"
-          className="max-h-full max-w-full rounded-[12px] bg-black shadow-lg"
-        />
+      {failed ? (
+        <div className="text-[12.5px] text-white/80">{t('这个视频的编码不能在这里播放，请用右上角的系统应用打开。', 'This video format cannot play here. Open it with the system app, top right.')}</div>
+      ) : url ? (
+        <video key={url} src={url} controls playsInline preload="metadata" onError={() => setFailed(true)} className="max-h-full min-h-0 max-w-full rounded-[12px] bg-black" />
       ) : (
         <Loader2 size={20} className="animate-spin text-white/60" />
       )}
-      <div className="text-[11.5px] text-white/60">{name}</div>
+      <div className="shrink-0 text-[11.5px] text-white/60">{name}</div>
     </div>
   )
 }
@@ -636,6 +666,8 @@ export const FilePreviewPane = memo(function FilePreviewPane({
   const [payload, setPayload] = useState<PreviewFilePayload | null>(null)
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<string[] | null>(null)
   const [loading, setLoading] = useState(false)
+  const [progress, setProgress] = useState<number | null>(null)
+  const mediaUrl = useMediaUrl(payload)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered')
   const [zoom, setZoom] = useState(1)
@@ -776,15 +808,16 @@ export const FilePreviewPane = memo(function FilePreviewPane({
     setPdfPages(null)
     setErrorMsg(null)
     setAmbiguousCandidates(null)
+    setProgress(null)
     setLoading(true)
 
     void (async () => {
       try {
         const attachmentId = attachmentTargetId(previewTarget)
-        const data = attachmentId
+        const first = attachmentId
           ? await workspaceRpc<PreviewFilePayload>(remoteHostId || 'local', 'transfers.preview', { id: attachmentId })
           : isAgentFileTarget(previewTarget)
-          ? await workspaceRpc<PreviewFilePayload>(remoteHostId || 'local', 'files.readAgent', { target: previewTarget })
+          ? await workspaceRpc<PreviewFilePayload>(remoteHostId || 'local', 'files.readAgent', { target: previewTarget, stream: !remoteHostId })
           : remoteHostId
           ? await rpc<PreviewFilePayload>(
               'peers.fileRead',
@@ -793,9 +826,14 @@ export const FilePreviewPane = memo(function FilePreviewPane({
             )
           : await rpc<PreviewFilePayload>(
               'files.read',
-              { target: previewTarget, forceRefresh },
+              { target: previewTarget, forceRefresh, stream: true },
               controller.signal,
             )
+        if (!mountedRef.current || controller.signal.aborted || seq !== loadSeqRef.current) return
+        if (first.encoding === 'stream') setSelectedMeta(first.file)
+        const data = first.encoding === 'stream'
+          ? await readInPieces(first, controller.signal, (ratio) => { if (seq === loadSeqRef.current) setProgress(ratio) })
+          : first
         if (!mountedRef.current || controller.signal.aborted || seq !== loadSeqRef.current) return
         setSelectedMeta(data.file)
         setPayload(data)
@@ -847,10 +885,11 @@ export const FilePreviewPane = memo(function FilePreviewPane({
           if (previewTarget && isAgentFileTarget(previewTarget) && payload) {
             const { id, updatedAt, size } = payload.file
             const next = await workspaceRpc<PreviewFilePayload & { unchanged?: boolean }>(remoteHostId || 'local', 'files.readAgent', {
-              target: isAgentFileTarget(id) ? id : previewTarget, known: `${updatedAt}:${size}`,
+              target: isAgentFileTarget(id) ? id : previewTarget, known: `${updatedAt}:${size}`, stream: !remoteHostId,
             }).catch(() => null)
             if (controller.signal.aborted) return
-            if (next?.file) setPayload({ ...next, file: { ...next.file, ambiguousCandidates: payload.file.ambiguousCandidates } })
+            if (next?.encoding === 'stream') setReloadNonce((value) => value + 1)
+            else if (next?.file) setPayload({ ...next, file: { ...next.file, ambiguousCandidates: payload.file.ambiguousCandidates } })
           } else if (exported && payload) {
             const next = list.find((file) => file.id === payload.file.id)
             if (next && (next.updatedAt !== payload.file.updatedAt || next.size !== payload.file.size)) {
@@ -1053,7 +1092,12 @@ export const FilePreviewPane = memo(function FilePreviewPane({
     }
   }, [payload])
 
-  const combinedStripFiles = useMemo(() => (isRemoteFile ? files : [...localFiles, ...files]), [isRemoteFile, localFiles, files])
+  const combinedStripFiles = useMemo(() => {
+    // An artifact of this conversation has its own row above; the folder listing would repeat it.
+    const own = new Set(artifacts.map((a) => (a.projectId ? `project-exports/${a.projectId}/${a.relPath.replace(/^exports\//, '')}` : `workspace/${a.relPath}`)))
+    const rest = files.filter((f) => !own.has(f.relPath))
+    return isRemoteFile ? rest : [...localFiles, ...rest]
+  }, [isRemoteFile, localFiles, files, artifacts])
   const duplicateNames = useMemo(() => {
     const seen = new Set<string>()
     const duplicates = new Set<string>()
@@ -1069,7 +1113,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
       return (
         <div className="flex h-full items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--text-tertiary)' }}>
           <Loader2 size={15} className="animate-spin" />
-          <span>正在加载文档内容…</span>
+          <span className="tabular">{progress === null ? t('正在加载…', 'Loading…') : t(`正在加载 ${Math.round(progress * 100)}%`, `Loading ${Math.round(progress * 100)}%`)}</span>
         </div>
       )
     }
@@ -1221,13 +1265,13 @@ export const FilePreviewPane = memo(function FilePreviewPane({
     if (activeFile.kind === 'pptx' && payload.slides) {
       return <PptxSlideStage slides={payload.slides} totalSlides={payload.totalSlides} truncated={payload.truncated} />
     }
-    if (activeFile.kind === 'video' && payload.base64) {
-      return <VideoPreviewStage base64={payload.base64} mime={activeFile.mime} name={activeFile.name} />
+    if (activeFile.kind === 'video') {
+      return <VideoPreviewStage url={mediaUrl} name={activeFile.name} />
     }
-    if (activeFile.kind === 'audio' && payload.base64) {
+    if (activeFile.kind === 'audio') {
       return (
         <div className="flex h-full items-center justify-center p-6">
-          <audio controls src={`data:${activeFile.mime};base64,${payload.base64}`} className="w-full max-w-[520px]" />
+          <audio controls src={mediaUrl ?? undefined} className="w-full max-w-[520px]" />
         </div>
       )
     }
@@ -1278,11 +1322,11 @@ export const FilePreviewPane = memo(function FilePreviewPane({
         </div>
       )
     }
-    if (activeFile.kind === 'image' && payload.base64) {
+    if (activeFile.kind === 'image') {
       return (
         <div className="flex h-full w-full items-center justify-center overflow-auto p-4" style={{ background: 'var(--bg-subtle)' }}>
           <img
-            src={`data:${activeFile.mime};base64,${payload.base64}`}
+            src={mediaUrl ?? undefined}
             alt={activeFile.name}
             style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
             className="max-h-full max-w-full rounded-lg object-contain shadow-md transition-transform"
@@ -1589,6 +1633,12 @@ export const FilePreviewPane = memo(function FilePreviewPane({
           </div>
         )}
       </div>
+
+      {payload?.truncated && payload.encoding === 'utf8' && (
+        <div className="shrink-0 border-b px-3 py-1.5 text-[11.5px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+          {t('文件较大，这里只显示开头 2 MB。完整内容请用系统应用打开。', 'Large file: only the first 2 MB are shown. Open it with the system app for the rest.')}
+        </div>
+      )}
 
       {ambiguousCandidates && ambiguousCandidates.length > 1 && (
         <div

@@ -1,5 +1,5 @@
 import {
-  ArrowUpCircle, Bell, Download, ExternalLink, Globe, LayoutGrid, Loader2, MousePointerClick, Plus,
+  ArrowUpCircle, Bell, Brain, Download, ExternalLink, Globe, LayoutGrid, Loader2, MousePointerClick, Plus,
   RefreshCw, Search, SlidersHorizontal, Store, Trash2, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -11,7 +11,8 @@ import { openExternalUrl, rpc } from '../lib/api'
 import { workspaceRpc } from '../lib/execution'
 import { ComputerSettings } from '../components/ComputerSettings'
 import { Block, Card, Good, PageHead, Row, Segmented, Toggle, ToggleRow } from '../components/settings/kit'
-import { PROVIDER_AGENTS, ProvidersPage, type ProvidersState } from '../components/settings/ProvidersPage'
+import { AgentAccount, AgentBehaviour, MemoryPage } from '../components/settings/AgentSettings'
+import { ProvidersPage, type ProvidersState } from '../components/settings/ProvidersPage'
 import { useDesktopI18n } from '../lib/i18n'
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
@@ -33,9 +34,9 @@ import type {
   ThemeMode,
 } from '../types'
 
-type SettingsSection = 'general' | 'notifications' | 'computer' | 'agents' | 'network' | 'extensions' | 'updates' | `provider:${string}`
+type SettingsSection = 'general' | 'notifications' | 'computer' | 'agents' | 'memory' | 'network' | 'extensions' | 'updates' | `provider:${string}`
 /** Pages that can also configure a paired computer. */
-const REMOTE_SECTIONS: SettingsSection[] = ['agents', 'network', 'extensions', 'updates']
+const REMOTE_SECTIONS: SettingsSection[] = ['agents', 'memory', 'network', 'extensions', 'updates']
 
 interface SettingsViewProps {
   updater: ReturnType<typeof useUpdater>
@@ -55,7 +56,6 @@ interface SettingsViewProps {
   onOpenDevices?: () => void
   onOpenUsage?: () => void
   onOpenMobileBots?: () => void
-  botsCount?: number
   onOpenAccounts?: () => void
   sidebarAutoHide?: boolean
   onToggleSidebarAutoHide?: (enabled: boolean) => void
@@ -75,6 +75,8 @@ interface SettingsViewProps {
   onTestNotification?: () => void
   onPreviewSound?: (kind: NotificationSoundKind) => void
   isModal?: boolean
+  /** Open at the accounts of this agent on a paired computer. */
+  start?: { hostId: string; agentId: string } | null
   onClose?: () => void
 }
 
@@ -109,7 +111,6 @@ export function SettingsView({
   onOpenDevices,
   onOpenUsage,
   onOpenMobileBots: _onOpenMobileBots,
-  botsCount: _botsCount = 0,
   onOpenAccounts,
   sidebarAutoHide = true,
   onToggleSidebarAutoHide,
@@ -129,10 +130,11 @@ export function SettingsView({
   onTestNotification,
   onPreviewSound,
   isModal = false,
+  start = null,
   onClose,
 }: SettingsViewProps) {
   const { lang, isEn, setLang, t } = useDesktopI18n()
-  const [section, setSection] = useState<SettingsSection>('general')
+  const [section, setSection] = useState<SettingsSection>(start?.agentId ? `provider:${start.agentId}` : start ? 'agents' : 'general')
   const [providersByHost, setProvidersByHost] = useState<Record<string, ProvidersState>>({})
   const [providersError, setProvidersError] = useState('')
   const [found, setFound] = useState('')
@@ -156,7 +158,7 @@ export function SettingsView({
   }, [])
 
   // Target Host ("Applies to": local OR any paired Mac/Windows/Linux node)
-  const [targetHostId, setTargetHostId] = useState<string>('local')
+  const [targetHostId, setTargetHostId] = useState<string>(start?.hostId ?? 'local')
   const targetHostRef = useRef(targetHostId)
   targetHostRef.current = targetHostId
   const visiblePeers = useMemo(() => remotePeers.filter((p) => !p.revoked), [remotePeers])
@@ -207,6 +209,7 @@ export function SettingsView({
 
   const pages: Array<{ id: SettingsSection; label: string; icon: typeof Bell; dot?: boolean }> = [
     { id: 'agents', label: t('智能体管理', 'Agents'), icon: LayoutGrid, dot: agents.some((a) => a.installed && a.supportsAutoUpdate && a.updateAvailable) },
+    { id: 'memory', label: t('记忆', 'Memory'), icon: Brain },
     { id: 'general', label: t('通用', 'General'), icon: SlidersHorizontal },
     { id: 'notifications', label: t('通知', 'Notifications'), icon: Bell },
     { id: 'computer', label: t('电脑控制', 'Computer control'), icon: MousePointerClick },
@@ -214,7 +217,8 @@ export function SettingsView({
     { id: 'extensions', label: t('插件市场', 'Marketplace'), icon: Store },
     { id: 'updates', label: t('更新与诊断', 'Updates & checks'), icon: ArrowUpCircle, dot: updateReady },
   ]
-  const providerAgents = effectiveAgents.filter((a) => a.installed && PROVIDER_AGENTS.includes(a.id))
+  // Every installed agent has a page: its account, its behaviour and, where it can switch, its providers.
+  const providerAgents = effectiveAgents.filter((a) => a.installed)
   const settingsIndex: Array<[SettingsSection, string]> = [
     ...providerAgents.map((a): [SettingsSection, string] => [`provider:${a.id}`, t(`${a.name} 供应商`, `${a.name} providers`)]),
     ...pages.map((x): [SettingsSection, string] => [x.id, x.label]),
@@ -244,6 +248,8 @@ export function SettingsView({
   }, [found, section])
 
   // The CLI's own config can change outside this window, so read it again on focus.
+  const [providersSeq, setProvidersSeq] = useState(0)
+  const reloadProviders = useCallback(() => setProvidersSeq((n) => n + 1), [])
   useEffect(() => {
     setProvidersError('')
     if (remoteOffline) return
@@ -254,7 +260,7 @@ export function SettingsView({
     load()
     window.addEventListener('focus', load)
     return () => { live = false; window.removeEventListener('focus', load) }
-  }, [targetHostId, remoteOffline])
+  }, [targetHostId, remoteOffline, providersSeq])
 
   useEffect(() => {
     if (targetHostId !== 'local' && !visiblePeers.some((p) => p.hostId === targetHostId)) {
@@ -728,6 +734,18 @@ export function SettingsView({
           notice={activePeer && !remoteOffline && activePeer.grant !== 'full' ? activePeer.headless
               ? t(`要更改供应商，先在「${activePeer.name}」上运行 daemon.mjs devices 查到这台电脑的 ID，再运行 daemon.mjs set-grant <ID> full。`, `To change providers, run "daemon.mjs devices" on ${activePeer.name} to find this computer's ID, then "daemon.mjs set-grant <ID> full".`)
               : t(`要更改供应商，先在「${activePeer.name}」的设备页把这台电脑的权限改成「完全访问」。`, `To change providers, give this computer full access on the Devices page of ${activePeer.name}.`) : undefined}
+          devices={!activePeer ? visiblePeers.filter((p) => p.online && p.grant === 'full') : []}
+          top={<>
+            <AgentAccount key={`${targetHostId}:${providerAgent.id}:${providersByHost[targetHostId]?.agents[providerAgent.id]?.current}`} agent={providerAgent} hostId={targetHostId} hostName={activePeer?.name} locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))}
+              usesProvider={providersByHost[targetHostId]?.agents[providerAgent.id]?.current !== 'official'} onToast={onToast}
+              onChanged={() => { reloadProviders(); if (activePeer) { void loadRemoteAgents(true); onRefreshPeerAgents?.(activePeer.hostId) } else void onRefreshAgents() }} />
+            <AgentBehaviour agent={providerAgent} locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))} onSave={async (prefs) => {
+              try {
+                await callHostRpc('acp.updateAgentSettings', { agentId: providerAgent.id, prefs })
+                if (activePeer) { await loadRemoteAgents(false); onRefreshPeerAgents?.(activePeer.hostId) } else await onRefreshAgents()
+              } catch (err) { onToast('error', t('没有保存', 'Not saved'), err instanceof Error ? err.message : String(err)) }
+            }} />
+          </>}
           state={providersByHost[targetHostId] ?? null} onState={(next) => setProvidersByHost((all) => ({ ...all, [targetHostId]: next }))} onToast={onToast} closeButton={closeButton}
           onSwitched={() => { if (activePeer) { void loadRemoteAgents(true); onRefreshPeerAgents?.(activePeer.hostId) } else void onRefreshAgents() }}
           onOpenUsage={!activePeer && onOpenUsage && ['claude-code', 'codex'].includes(providerAgent.id) ? leave(onOpenUsage) : undefined} /> : <>
@@ -742,6 +760,7 @@ export function SettingsView({
             {remoteable && activePeer && (remoteOffline || remoteReadOnly || remoteError) && <p role="alert" className="set-note-bad">{remoteOffline ? t(`${activePeer.name} 不在线，暂时不能配置。`, `${activePeer.name} is offline.`) : remoteError || t(`${activePeer.name} 只允许查看，不能修改。`, `${activePeer.name} only allows viewing.`)}</p>}
             {onProviders && !remoteOffline && <p className="set-row-detail">{remoteLoading || !effectiveAgents.length ? t('正在读取…', 'Loading…') : t('这台设备没有安装这个智能体，请在左侧选择其他的。', 'This agent is not installed there. Pick another on the left.')}</p>}
             {section === 'agents' && agentsPage()}
+            {section === 'memory' && !remoteOffline && <MemoryPage key={targetHostId} hostId={targetHostId} locked={Boolean(activePeer && activePeer.grant !== 'full')} onToast={onToast} />}
             {section === 'general' && generalPage()}
             {section === 'notifications' && notificationsPage()}
             {section === 'computer' && <ComputerSettings onOpenDevices={onOpenDevices} />}

@@ -13,6 +13,7 @@ import { redact } from '../../dist/core/log.js'
 import { withFileTransaction, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { hsocialHome } from '../../dist/core/paths.js'
 import { artifactPaths } from './artifact-paths.mjs'
+import { nextRun, parseSchedule, pickAgent, scheduleText, stillUseful } from './bot-routines.mjs'
 import { classifyPreviewExtension } from './file-preview.mjs'
 import { ensureSecurePrivateDir, readPrivateJsonStrict } from './mobile-link.mjs'
 
@@ -28,12 +29,15 @@ const MAX_LEDGER_PER_BOT = 80
 const MAX_DRAFTS = 80
 const MAX_PROCESSED_ENTRIES = 100
 const MAX_HANDOFF_DEPTH = 4
+const MAX_ROUTINES = 20
+const ROUTINE_CHECK_MS = 20_000
+const QUOTA_WAIT_MS = 1500
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{1,23}$/
 const VALID_GRANTS = new Set(['readonly', 'confirm_writes', 'full'])
 const GRANT_RANK = { readonly: 0, confirm_writes: 1, full: 2 }
 const VALID_MEM_CATEGORIES = new Set(['style', 'lead', 'rule', 'fact'])
-const VALID_DRAFT_ACTIONS = new Set(['publish', 'comment', 'reply_dm', 'outreach', 'report'])
-const BOT_ACTION_TAG_RE = /<<<BOT_(MEMORY|DRAFT|HANDOFF):([\s\S]*?)>>>/g
+const VALID_DRAFT_ACTIONS = new Set(['publish', 'comment', 'reply_dm', 'outreach', 'report', 'email'])
+const BOT_ACTION_TAG_RE = /<<<BOT_(MEMORY|DRAFT|HANDOFF|ROUTINE|ROUTINE_OFF):([\s\S]*?)>>>/g
 
 function cleanStr(raw, max = 120) {
   return String(raw || '')
@@ -129,7 +133,7 @@ export const CORE_BOT_TEMPLATES = [
     name: '私人助理',
     avatar: 'sparkles',
     accent: '#18181B',
-    description: '写代码、制作 PPT 和文档、通过授权的 MCP 管理自媒体账号，记住你的偏好并跨设备协作。',
+    description: '想到什么直接说。邮件、日程、查资料、写代码、做文档，都可以。',
     permissionCeiling: 'confirm_writes',
     requireApprovalForWrites: true,
     targetHostId: 'local',
@@ -140,15 +144,18 @@ export const CORE_BOT_TEMPLATES = [
       '',
       '## 风格与沟通',
       '- 直接、利落、像靠谱的真人搭档一样对话，先给结论再展开细节，绝不官僚或铺垫废话。',
+      '- 能自己决定和查到的不要问用户。发送、发布、付款、删除和改账号一定先得到同意，其他直接做完再汇报。',
       '- 记住用户提到的偏好、技术栈、常用文档模板、语气与安全红线；连续追问时自然衔接上下文。',
       '',
       '## 核心能力',
       '- **开发与项目**：阅读与修改本地项目代码、排查 Bug、运行测试、审查 GitHub PR 与 Issue。',
       '- **办公与文档**：撰写 Word 方案/纪要、制作 PPT 汇报大纲或 `.pptx`、生成 Excel/CSV 表格与 PDF 报告。',
-      '- **邮箱与日程**：若已接入 Gmail / 日历插件，检索并总结未读邮件、提取待办，**发信前必须提交审批草稿**。',
+      '- **邮箱、日程与 Google 文件**：用 hsocial_google 工具（先 find_tools，再 read 或 write）。没登录时用户会看到登录按钮，请简短说明后停下。写好回信后直接用 write 调用 gmail.reply 或 gmail.send_message，用户会看到可以修改和发送的卡片，点发送后才会真正发出，不要再问一遍。',
+      '- **查资料与操作网页**：用 workbench_agents 的 browser 工具打开网页核实，注明来源，用户能实时看到。',
+      '- **安排别的智能体**：适合分头做的事，用 workbench_agents 的 start_session 交给其他智能体，你负责汇总结果。',
       '- 通过当前设备已授权的第三方 MCP 读取账号数据和管理自媒体内容。修改账号或发布前先确认账号、目标平台与内容。',
       '- 将报告、文档、幻灯片等成品保存在当前工作目录的 `exports/` 下，回复相对路径。',
-      '- 当用户提出明确长期偏好或规则时，自动用 `<<<BOT_MEMORY:...>>>` 记住；需要公开发布/发邮件/发评论/发私信前，用 `<<<BOT_DRAFT:...>>>` 提交审批草稿；需要专职分身配合时，用 `<<<BOT_HANDOFF:...>>>` 转派。',
+      '- 当用户提出明确长期偏好或规则时，自动用 `<<<BOT_MEMORY:...>>>` 记住；需要公开发布/发评论/发私信前，用 `<<<BOT_DRAFT:...>>>` 提交审批草稿；要定时做的事用 `<<<BOT_ROUTINE:...>>>`；需要专职分身配合时，用 `<<<BOT_HANDOFF:...>>>` 转派。',
       '',
       '## 安全红线',
       '- 严禁编造数据或跳过安全/权限确认；如遇风控或授权失效，立即停止并如实说明。',
@@ -297,6 +304,11 @@ function normalizeBotRecord(raw, existing = null) {
     ? (existing?.processedEntryIds ?? raw?.processedEntryIds).map((x) => cleanStr(x, 80)).filter(Boolean).slice(-MAX_PROCESSED_ENTRIES)
     : []
   const lastNotice = existing?.lastNotice ?? raw?.lastNotice ?? null
+  const routines = (Array.isArray(existing?.routines ?? raw?.routines) ? (existing?.routines ?? raw?.routines) : [])
+    .filter((r) => r?.id && r.prompt && parseSchedule(r.schedule)).slice(0, MAX_ROUTINES)
+  // Choosing an agent in the settings turns automatic choice off.
+  const chosen = existing && ((raw?.agentId !== undefined && raw.agentId !== existing.agentId) || (raw?.modelId !== undefined && raw.modelId !== (existing.modelId ?? '')))
+  const agentAuto = raw?.agentAuto !== undefined ? Boolean(raw.agentAuto) : existing?.agentAuto !== false && !chosen
 
   return {
     id,
@@ -327,6 +339,9 @@ function normalizeBotRecord(raw, existing = null) {
     mainSessionContextRev,
     processedEntryIds,
     lastNotice,
+    routines,
+    agentAuto,
+    needs: Array.isArray(existing?.needs ?? raw?.needs) ? (existing?.needs ?? raw?.needs) : [],
     createdAt: existing?.createdAt || raw?.createdAt || now,
     updatedAt: now,
   }
@@ -342,6 +357,12 @@ export class BotManager {
     localPlatform = process.platform,
     localHeadless = false,
     autoSeedDefault = false,
+    /** false: nothing starts by itself, neither timers nor queued work. */
+    autonomous = true,
+    sendMail = null,
+    readQuotas = null,
+    readSignIns = null,
+    googleConnected = () => false,
     emitEvent = () => {},
     log = () => {},
   }) {
@@ -353,6 +374,15 @@ export class BotManager {
     this.localPlatform = localPlatform
     this.localHeadless = Boolean(localHeadless)
     this.autoSeedDefault = Boolean(autoSeedDefault)
+    this.autonomous = Boolean(autonomous)
+    /** (draft) => Promise. Sends exactly the mail the user approved. */
+    this.sendMail = sendMail
+    this.readQuotas = readQuotas
+    /** (agentIds) => Promise<{ [agentId]: true | false | null }> */
+    this.readSignIns = readSignIns
+    this.signIns = {}
+    this.googleConnected = googleConnected
+    this.sending = new Set()
     this.emitEvent = typeof emitEvent === 'function' ? emitEvent : () => {}
     this.log = typeof log === 'function' ? log : () => {}
 
@@ -459,6 +489,10 @@ export class BotManager {
       await this._persist()
     }
     this._emitUpdated()
+    if (this.autonomous) {
+      this._routineTimer = setInterval(() => void this.runDueRoutines(), ROUTINE_CHECK_MS)
+      this._routineTimer.unref?.()
+    }
     return this.getSnapshot()
   }
 
@@ -471,8 +505,147 @@ export class BotManager {
     return 'codex'
   }
 
+  async _installedAgents() {
+    if (typeof this.acpHost?.listAgents !== 'function') return []
+    const catalog = await Promise.resolve(this.acpHost.listAgents()).catch(() => null)
+    const list = Array.isArray(catalog) ? catalog : catalog?.agents ?? []
+    return list.filter((a) => a?.installed).map((a) => String(a.id))
+  }
+
+  /** Looks again which agents have an account, so the user is told before a message fails. */
+  async refreshSignIns() {
+    if (!this.readSignIns) return
+    const next = await Promise.resolve(this.readSignIns(await this._installedAgents())).catch(() => null)
+    if (!next || JSON.stringify(next) === JSON.stringify(this.signIns)) return
+    this.signIns = next
+    this._emitUpdated()
+  }
+
+  /** The user never has to choose: see pickAgent. */
+  async _agentFor(bot) {
+    const fallback = bot.agentId || this._pickPreferredAgentId()
+    if (bot.agentAuto === false || typeof this.acpHost?.listAgents !== 'function') return fallback
+    await this.refreshSignIns()
+    const installed = await this._installedAgents()
+    if (!installed.length) return fallback
+    const session = bot.mainSessionId ? this.acpHost.store?.getSession?.(bot.mainSessionId) : null
+    const last = session?.entries?.at?.(-1)
+    // Reading limits can be slow. A message never waits long for it.
+    const quotas = this.readQuotas
+      ? await Promise.race([
+        Promise.resolve(this.readQuotas()).then((q) => q?.providers ?? [], () => []),
+        new Promise((done) => { setTimeout(() => done([]), QUOTA_WAIT_MS).unref?.() }),
+      ])
+      : []
+    return pickAgent({ installed, current: session?.agentId || '', preferred: bot.agentId, quotas, signIns: this.signIns, failed: last?.kind === 'error' ? session.agentId : '' }) || fallback
+  }
+
+  /** @returns whether this conversation belongs to an assistant */
+  isAssistantSession(sessionId) {
+    return this.activeSessionMap.has(String(sessionId))
+  }
+
+  /** An agent wrote a mail. The user sees it as a card and decides. */
+  async addMailDraft(sessionId, { tool, input, to, cc, bcc, subject, body }) {
+    const bot = this.bots.find((b) => b.id === this.activeSessionMap.get(String(sessionId))?.botId)
+    if (!bot) return false
+    await this.createDraft({
+      botId: bot.id, sessionId, platform: 'gmail', actionType: 'email', content: body,
+      title: tool === 'send_message' ? `发送：${subject || '（无主题）'}` : subject,
+    }, { email: { to, cc, ...(bcc.length && { bcc }), subject }, mail: { tool, input } })
+    return true
+  }
+
+  /** Show a sign-in card, and remember what to continue afterwards. */
+  needGoogle(sessionId) {
+    const bot = this.bots.find((b) => b.id === this.activeSessionMap.get(String(sessionId))?.botId)
+    if (!bot || bot.needs?.length) return
+    bot.needs = [{ kind: 'google', title: 'Gmail 和日历', sessionId: String(sessionId) }]
+    void this._persist().catch(() => {})
+    this._emitUpdated()
+  }
+
+  /** Signed in: finish what was asked before, without the user repeating it. */
+  async onGoogleConnected() {
+    for (const bot of this.bots) {
+      const need = bot.needs?.find((n) => n.kind === 'google')
+      if (!need) continue
+      bot.needs = []
+      if (need.sessionId === bot.mainSessionId && bot.enabled) {
+        const session = this.acpHost.store?.getSession?.(need.sessionId)
+        void this.acpHost.sendPrompt({ sessionId: need.sessionId, text: '我已登录 Google，请继续刚才的事。', permissionMode: session?.permissionMode })
+          .catch((err) => this.log('bot-manager continue after sign-in failed', err?.message))
+      }
+    }
+    await this._persist().catch(() => {})
+    this._emitUpdated()
+  }
+
+  // ---- Routines
+
+  async setRoutine(botId, { title, prompt, ...when } = {}) {
+    const bot = this.getBot(botId)
+    if (!bot) throw Object.assign(new Error('未找到指定的助理'), { code: 'NOT_FOUND' })
+    const schedule = parseSchedule(when)
+    const [name, text] = [cleanStr(title, 40), cleanMultiline(prompt, 2000)]
+    if (!schedule || !name || !text || nextRun(schedule) === null) throw Object.assign(new Error('定时的时间或内容无效'), { code: 'USAGE' })
+    const old = bot.routines.find((r) => r.title === name)
+    if (!old && bot.routines.length >= MAX_ROUTINES) throw Object.assign(new Error(`最多 ${MAX_ROUTINES} 个定时`), { code: 'USAGE' })
+    const routine = { id: old?.id ?? `rt_${randomUUID().slice(0, 8)}`, title: name, prompt: text, schedule, enabled: true, nextAt: nextRun(schedule), lastAt: old?.lastAt ?? null }
+    bot.routines = [...bot.routines.filter((r) => r !== old), routine]
+    return this._routinesChanged(bot, routine)
+  }
+
+  async toggleRoutine(botId, id, enabled) {
+    const bot = this.getBot(botId)
+    const routine = bot?.routines.find((r) => r.id === id || r.title === id)
+    if (!routine) throw Object.assign(new Error('没有找到这个定时'), { code: 'NOT_FOUND' })
+    routine.enabled = Boolean(enabled)
+    routine.nextAt = routine.enabled ? nextRun(routine.schedule) : null
+    return this._routinesChanged(bot, routine)
+  }
+
+  async deleteRoutine(botId, id) {
+    const bot = this.getBot(botId)
+    const before = bot?.routines.length ?? 0
+    if (bot) bot.routines = bot.routines.filter((r) => r.id !== id)
+    if (!bot || bot.routines.length === before) return false
+    await this._routinesChanged(bot)
+    return true
+  }
+
+  async _routinesChanged(bot, routine = null) {
+    // The next message tells the agent about the new list.
+    bot.contextRevision = (bot.contextRevision || 1) + 1
+    bot.updatedAt = new Date().toISOString()
+    await this._persist()
+    this._emitUpdated()
+    return routine
+  }
+
+  async runDueRoutines(now = Date.now()) {
+    if (this.disposed) return
+    for (const bot of this.bots) {
+      for (const routine of bot.routines ?? []) {
+        if (!routine.enabled || !routine.nextAt || routine.nextAt > now) continue
+        const due = routine.nextAt
+        // Saved before it runs: a crash must not send the same thing twice.
+        routine.lastAt = now
+        routine.nextAt = nextRun(routine.schedule, now)
+        if (!routine.nextAt) routine.enabled = false
+        await this._persist().catch(() => {})
+        if (!bot.enabled || bot.circuitBreaker?.tripped || !stillUseful(due, now)) continue
+        // In the main conversation, where the user looks and can answer.
+        await this.sendChatMessage({ botId: bot.id, text: `[定时：${routine.title}] ${routine.prompt}`, routine: true, permissionCeiling: 'full' })
+          .catch((err) => this.recordRoutineResult({ botId: bot.id, routineName: routine.title, status: 'error', error: err?.message }).catch(() => {}))
+      }
+    }
+    this._emitUpdated()
+  }
+
   dispose() {
     this.disposed = true
+    clearInterval(this._routineTimer)
     this.activeSessionMap.clear()
   }
 
@@ -484,6 +657,8 @@ export class BotManager {
       bots: this.bots,
       drafts: this.drafts,
     })
+    // Masking would change the mail that is sent. This file is private.
+    payload.drafts = payload.drafts.map((d, i) => (this.drafts[i].mail ? this.drafts[i] : d))
     const text = `${JSON.stringify(payload, null, 2)}\n`
     const op = this.saveChain.then(async () => {
       await ensureSecurePrivateDir(this.dir)
@@ -521,9 +696,11 @@ export class BotManager {
         : null
       const mainRunning = Boolean(mainLive?.running)
       const pendingDraftsCount = this.drafts.filter((d) => d.botId === b.id && d.status === 'pending').length
-      const { processedEntryIds: _ignored, ...publicBot } = b
+      const { processedEntryIds: _ignored, needs, ...publicBot } = b
       return {
         ...publicBot,
+        routines: (b.routines || []).map((r) => ({ ...r, scheduleText: scheduleText(r.schedule) })),
+        needs: this.googleConnected() ? [] : needs || [],
         stats: {
           ...b.stats,
           todayRuns,
@@ -538,9 +715,10 @@ export class BotManager {
     })
     return {
       bots,
-      drafts: this.drafts.slice(0, MAX_DRAFTS),
+      drafts: this.drafts.slice(0, MAX_DRAFTS).map(({ mail: _mail, ...d }) => d),
       templates: this.listTemplates(),
       pendingDraftCount: this.drafts.filter((d) => d.status === 'pending').length,
+      signIns: this.signIns,
     }
   }
 
@@ -664,11 +842,13 @@ export class BotManager {
     return true
   }
 
-  async createDraft({ botId, title, platform = '', actionType = 'publish', content, targetUrl = '', sessionId = null, metadata = null }) {
+  async createDraft({ botId, title, platform = '', actionType = 'publish', content, targetUrl = '', sessionId = null, metadata = null }, card = null) {
     const bot = this.getBot(botId)
     if (!bot) throw Object.assign(new Error('未找到指定的助理'), { code: 'NOT_FOUND' })
-    const body = cleanMultiline(content, 6000)
-    if (!body) throw Object.assign(new Error('草稿内容不能为空'), { code: 'USAGE' })
+    // A mail card carries what will really be sent. Only the Google tools can make one.
+    if (!card && actionType === 'email') actionType = 'publish'
+    const body = actionType === 'email' ? String(content ?? '').slice(0, 100_000) : cleanMultiline(content, 6000)
+    if (!body && actionType !== 'email') throw Object.assign(new Error('草稿内容不能为空'), { code: 'USAGE' })
     const draft = {
       id: `drf_${randomUUID().slice(0, 10)}`,
       botId: bot.id,
@@ -681,6 +861,7 @@ export class BotManager {
       targetUrl: cleanStr(targetUrl, 300),
       sessionId: sessionId ? cleanStr(sessionId, 64) : null,
       metadata: metadata && typeof metadata === 'object' ? redact(metadata) : null,
+      ...card,
       status: 'pending',
       createdAt: new Date().toISOString(),
       resolvedAt: null,
@@ -701,7 +882,16 @@ export class BotManager {
     }
     const approve = decision === 'approve' || decision === 'allow' || decision === 'allow_once'
     if (editedContent !== null && editedContent !== undefined && String(editedContent).trim()) {
-      draft.content = cleanMultiline(editedContent, 6000)
+      draft.content = draft.actionType === 'email' ? String(editedContent).slice(0, 100_000) : cleanMultiline(editedContent, 6000)
+    }
+    if (approve && draft.actionType === 'email') {
+      if (this.sending.has(id)) throw Object.assign(new Error('正在发送，请稍等'), { code: 'BUSY' })
+      if (!this.sendMail) throw Object.assign(new Error('这台设备不能发送邮件'), { code: 'UNAVAILABLE' })
+      this.sending.add(id)
+      try {
+        // Not sent means still pending: the user can fix it or try again.
+        await this.sendMail(draft)
+      } finally { this.sending.delete(id) }
     }
     draft.status = approve ? 'approved' : 'rejected'
     draft.resolvedAt = new Date().toISOString()
@@ -806,6 +996,10 @@ export class BotManager {
       '',
       '=== 自主动作协议（可选，仅在确实需要时附加在回复末尾，系统会自动隐藏标签并执行）===',
       '- 记住用户长期偏好/规则/事实：`<<<BOT_MEMORY:{"category":"style|rule|lead|fact","text":"简洁结论"}>>>`',
+      `- 定时做一件事（现在是 ${new Date().toLocaleString('zh-CN', { hour12: false, weekday: 'short' })}）：\`<<<BOT_ROUTINE:{"title":"短名称","time":"08:00","days":[1,2,3,4,5],"prompt":"到点要做的事，写完整"}>>>\`。days 省略表示每天，0 是周日；只做一次用 "date":"YYYY-MM-DD"；隔几小时做一次用 "everyHours":2 代替 time。同名会覆盖，用来改时间。`,
+      '- 停掉定时：`<<<BOT_ROUTINE_OFF:{"title":"短名称"}>>>`',
+      ...(bot.routines?.length ? [`- 已有定时：${bot.routines.map((r) => `${r.title}（${scheduleText(r.schedule)}${r.enabled ? '' : '，已停'}）`).join('；')}`] : []),
+      '- 用户明确要求定时时直接设置。觉得某件事值得每天做，先用一句话问，用户同意后再设置。',
       '- 提交需要用户审批的公开发帖/评论/私信草稿：`<<<BOT_DRAFT:{"title":"标题","platform":"<platform>","actionType":"publish|comment|reply_dm|outreach","content":"完整正文"}>>>`',
       ...(siblings.length > 0
         ? ['- 将子任务委派给其他启用中的助理：`<<<BOT_HANDOFF:{"to":"handle","prompt":"具体任务说明"}>>>`']
@@ -901,6 +1095,7 @@ export class BotManager {
     effort = null,
     permissionMode = null,
     permissionCeiling = 'confirm_writes',
+    routine = false,
   }) {
     if (this.disposed) throw Object.assign(new Error('助理服务已关闭'), { code: 'DISPOSED' })
     const bot = this.getBot(botId)
@@ -941,18 +1136,21 @@ export class BotManager {
       tighterGrant(permissionCeiling, permissionMode || bot.permissionCeiling),
       bot.requireApprovalForWrites && bot.permissionCeiling === 'full' ? 'confirm_writes' : bot.permissionCeiling,
     )
-    const effectiveAgent = agentId || bot.agentId || this._pickPreferredAgentId()
-    const effectiveModel = modelId !== null ? modelId : bot.modelId || ''
-    const effectiveEffort = effort !== null ? effort : bot.effort ?? null
+    const effectiveAgent = agentId || await this._agentFor(bot)
+    const own = effectiveAgent === bot.agentId
+    const effectiveModel = modelId !== null ? modelId : own ? bot.modelId || '' : ''
+    const effectiveEffort = effort !== null ? effort : own ? bot.effort ?? null : null
 
     // Sync Bot's preferred model when user switches it right from the chat composer.
     if (agentId || modelId !== null || effort !== null) {
+      // Older phones send the agent they already show with every message.
+      if (bot.agentId !== effectiveAgent || (bot.modelId || '') !== effectiveModel) bot.agentAuto = false
       bot.agentId = effectiveAgent
       bot.modelId = effectiveModel
       bot.effort = effectiveEffort
     }
 
-    this._checkAndRecordRateLimit(bot)
+    if (!routine) this._checkAndRecordRateLimit(bot)
     const { sessionId } = await this.ensureMainSession(bot.id, {
       agentId: effectiveAgent,
       modelId: effectiveModel,
@@ -1261,6 +1459,7 @@ export class BotManager {
 
   /** 当某台休眠的 Mac/Windows 节点重新上线时，自动派发其离线队列中的 Bot 任务。 */
   async flushOfflineQueue(hostId) {
+    if (!this.autonomous) return 0
     if (this.disposed) return 0
     const id = cleanStr(hostId, 64)
     if (!id || id === 'local' || this.flushingHosts.has(id)) return 0
@@ -1318,6 +1517,12 @@ export class BotManager {
             sessionId,
           })
           summaries.push(`已提交草稿审批：${draft.title}`)
+        } else if (act.kind === 'ROUTINE') {
+          const routine = await this.setRoutine(bot.id, act.payload)
+          summaries.push(`已设置定时：${routine.title}，${scheduleText(routine.schedule)}`)
+        } else if (act.kind === 'ROUTINE_OFF' && act.payload.title) {
+          const routine = await this.toggleRoutine(bot.id, String(act.payload.title), false)
+          summaries.push(`已停掉定时：${routine.title}`)
         } else if (act.kind === 'HANDOFF' && act.payload.to && act.payload.prompt) {
           const targetHandle = normalizeHandle(act.payload.to)
           const res = await this.handoffToBot({

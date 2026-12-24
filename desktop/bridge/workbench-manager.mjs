@@ -9,9 +9,9 @@
 //   支持一键开关与按 Agent 作用域挂载；
 // - Community Social Pack（social-pack）：严格作为可选扩展插件存在，按需插拔。
 import { MAX_ARTIFACT_GUIDE } from './artifacts.mjs'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants, existsSync } from 'node:fs'
+import { constants, existsSync, readdirSync } from 'node:fs'
 import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
@@ -595,6 +595,19 @@ export const BUILTIN_PLUGINS = [
     },
   },
   {
+    id: 'xcode',
+    name: 'Xcode 与 iOS 模拟器',
+    enName: 'Xcode & iOS Simulator',
+    category: 'developer',
+    description: '使用 Xcode 27 自带的官方工具编译、运行应用，并点按、滑动和检查 iOS 模拟器。在含 Xcode 工程的项目中自动启用。',
+    enDescription: 'Build, run and operate apps in the iOS Simulator with the tools that ship with Xcode 27. Active in projects with an Xcode project.',
+    defaultEnabled: true,
+    capabilities: ['build', 'simulator', 'preview', 'tests'],
+    setupHint: '首次使用时 Xcode 会弹窗询问是否允许该智能体，同意即可。',
+    enSetupHint: 'Xcode asks once whether to allow the agent.',
+    runtimeServer: { name: 'xcode', command: '/usr/bin/xcrun', args: ['mcpbridge'], env: {} },
+  },
+  {
     id: 'office-docs',
     name: '办公文档套件',
     enName: 'Office Docs',
@@ -620,33 +633,24 @@ export const BUILTIN_PLUGINS = [
     enSetupHint: 'Run `gh auth login` in your terminal to connect automatically (tokens are never read or returned).',
     runtimeServer: null,
   },
-  {
-    id: 'gmail',
-    name: 'Gmail 邮箱',
-    enName: 'Gmail',
-    category: 'workspace',
-    description: '检索与总结未读邮件、提取待办与附件、起草回复（发送前强制人工确认）。',
-    enDescription: 'Search & summarize inbox, extract action items, and draft replies (confirm before sending).',
-    defaultEnabled: false,
-    capabilities: ['search_mail', 'summarize', 'draft_reply', 'attachments'],
-    setupHint: '可在「MCP 服务器」中挂载 Gmail MCP 服务，启用后自动软链路至全部智能体。',
-    enSetupHint: 'Attach a Gmail MCP server in the MCP tab; once enabled it soft-links automatically to all agents.',
-    runtimeServer: null,
-  },
-  {
-    id: 'google-workspace',
-    name: 'Google 网盘与日历',
-    enName: 'Drive & Calendar',
-    category: 'workspace',
-    description: '读写 Drive 云端文档、检索资料并安排日程与提醒。',
-    enDescription: 'Read/search Google Drive files and coordinate Calendar events & reminders.',
-    defaultEnabled: false,
-    capabilities: ['drive', 'docs', 'calendar'],
-    setupHint: '可在「MCP 服务器」中接入 Google Workspace 服务。',
-    enSetupHint: 'Connect a Google Workspace server in the MCP tab.',
-    runtimeServer: null,
-  },
 ]
+
+let xcodeTools = null
+/** Xcode 27 and later. Asked once: a new Xcode is picked up when the app restarts. */
+function hasXcodeTools() {
+  if (process.platform !== 'darwin') return false
+  try { xcodeTools ??= Boolean(execFileSync('/usr/bin/xcrun', ['--find', 'mcpbridge'], { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).length) } catch { xcodeTools = false }
+  return xcodeTools
+}
+
+/** Its fifty tools only help where there is something to build. Looks a few folders deep. */
+export function hasXcodeProject(dir, depth = 3) {
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return false }
+  const folders = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !/^(?:node_modules|Pods|build|dist|target|DerivedData|vendor)$/.test(e.name))
+  return folders.some((e) => /\.(?:xcodeproj|xcworkspace)$/.test(e.name)) ||
+    (depth > 1 && folders.slice(0, 60).some((e) => hasXcodeProject(join(dir, e.name), depth - 1)))
+}
 
 async function probeGitRepo(dirPath) {
   try {
@@ -1119,8 +1123,47 @@ async function probeMcpStdioServer({ command, args = [], env = {}, timeoutMs = 1
   })
 }
 
+/** What a server really is, whatever name it was given: its address, its package, or its program. */
+export function mcpSignature({ url = '', command = '', args = [] } = {}) {
+  const target = url || (args.includes('mcp-remote') ? args.find((a) => /^https?:\/\//i.test(a)) : '')
+  if (target) return `url:${target.toLowerCase().replace(/\/+$/, '')}`
+  const program = basename(String(command)).replace(/\.(?:cmd|exe)$/i, '').toLowerCase()
+  const rest = args.map(String)
+  if (['npx', 'bunx', 'pnpx', 'uvx', 'pipx'].includes(program)) {
+    const pkg = rest.find((a) => !a.startsWith('-') && !['run', 'dlx', 'exec'].includes(a))
+    // Same package with other options can be another account or database.
+    const options = rest.slice(rest.indexOf(pkg) + 1).filter((a) => !/^--?(?:y|yes|stdio)$/.test(a))
+    return `pkg:${String(pkg ?? '').replace(/(.)@[^/@]*$/, '$1').toLowerCase()} ${options.join(' ')}`.trim()
+  }
+  return `run:${program} ${rest.join(' ')}`.trim()
+}
+
+/** An MCP published in the marketplace, in the shape of the built-in catalogue. */
+function marketEntry(item) {
+  const spec = item?.kind === 'mcp' ? item.mcpSpec : null
+  if (!spec?.url && !spec?.command) return null
+  return {
+    id: item.id, name: item.name, description: item.description || '',
+    transport: spec.transport || (spec.url ? 'http' : 'stdio'),
+    url: spec.url || '', command: spec.command || '', args: Array.isArray(spec.args) ? spec.args : [],
+    env: { ...Object.fromEntries((Array.isArray(spec.requiredEnvKeys) ? spec.requiredEnvKeys : []).map((key) => [key, ''])), ...sanitizeEnvMap(spec.env) },
+  }
+}
+
+/** Two entries for one server. Different keys or headers mean different accounts, and both stay. */
+export function isSameMcp(a, b) {
+  const agree = (x = {}, y = {}) => Object.entries(x).every(([k, v]) => !v || !y[k] || y[k] === v)
+  return mcpSignature(a) === mcpSignature(b) && agree(a.env, b.env) && agree(a.headers, b.headers)
+}
+
 export class WorkbenchManager {
-  constructor({ homeDir, skillRoots = null, emitEvent = () => {}, log = () => {} }) {
+  constructor({ homeDir, skillRoots = null, emitEvent = () => {}, log = () => {}, autoImport = false, onToolsChanged = () => {} }) {
+    this.autoImport = autoImport
+    this.onToolsChanged = onToolsChanged
+    /** Servers the user removed. They are not picked up again from an agent's settings. */
+    this.dismissedMcps = []
+    /** Shared Google sign-in, see google-connect.mjs. */
+    this.google = null
     this.dir = homeDir
     this.customSkillRoots = Array.isArray(skillRoots) ? skillRoots : null
     this.checkProjectAccess = process.platform === 'darwin' ? macProjectAccess() : null
@@ -1179,8 +1222,10 @@ export class WorkbenchManager {
         ? { ...saved.skillAgents }
         : {}
       this.customPlugins = Array.isArray(saved.customPlugins) ? saved.customPlugins.slice(0, MAX_CUSTOM_PLUGINS) : []
+      this.dismissedMcps = Array.isArray(saved.dismissedMcps) ? saved.dismissedMcps.filter((x) => typeof x === 'string').slice(-200) : []
     }
     await Promise.all([this.refreshProbes(), this.scanSkills(), this.scanAgentMcps()])
+    if (this.autoImport) await this.mergeAgentMcps().catch((err) => this.log('merging MCP servers failed', err?.message))
     this._emitUpdated()
     return this.getSnapshot()
   }
@@ -1205,6 +1250,7 @@ export class WorkbenchManager {
       skillStates: this.skillStates,
       skillAgents: this.skillAgents,
       customPlugins: this.customPlugins,
+      dismissedMcps: this.dismissedMcps,
     }
     const text = `${JSON.stringify(payload, null, 2)}\n`
     const op = this.saveChain.then(async () => {
@@ -1327,6 +1373,7 @@ export class WorkbenchManager {
         status: this.isPluginEnabled('playwright') ? (hasNpx ? 'connected' : 'needs_setup') : 'disabled',
         npx: hasNpx,
       },
+      xcode: { status: !hasXcodeTools() ? 'not_installed' : this.isPluginEnabled('xcode') ? 'connected' : 'disabled' },
       github: {
         status: hasGh ? (ghAuthed ? 'connected' : 'needs_auth') : 'not_installed',
         cliInstalled: hasGh,
@@ -1337,16 +1384,6 @@ export class WorkbenchManager {
         python3: hasPython3,
         node: hasNode,
         libreOffice: hasLibreOffice,
-      },
-      gmail: {
-        status: this.customPlugins.some((p) => p.enabled !== false && /gmail/i.test(`${p.name} ${p.command} ${(p.args || []).join(' ')}`))
-          ? 'connected'
-          : 'unconfigured',
-      },
-      'google-workspace': {
-        status: this.customPlugins.some((p) => p.enabled !== false && /gdrive|google.*workspace|calendar/i.test(`${p.name} ${p.command} ${(p.args || []).join(' ')}`))
-          ? 'connected'
-          : 'unconfigured',
       },
       'social-pack': {
         status: !isSocialPluginInstalled()
@@ -1402,7 +1439,7 @@ export class WorkbenchManager {
       const key = norm.name.toLowerCase()
       let item = aggregated.get(key)
       if (!item) {
-        item = { spec: norm, sources: [] }
+        item = { spec: norm, sources: [], native: [] }
         aggregated.set(key, item)
       } else {
         // Merge non-empty env keys if another agent had richer definition
@@ -1410,6 +1447,7 @@ export class WorkbenchManager {
           item.spec = { ...item.spec, env: { ...norm.env, ...item.spec.env } }
         }
       }
+      if (!norm.disabled) item.native.push([sourceMeta.agentId, norm])
       if (!item.sources.some((s) => s.agentId === sourceMeta.agentId && s.configPath === sourceMeta.label)) {
         item.sources.push({
           agentId: sourceMeta.agentId,
@@ -1434,6 +1472,21 @@ export class WorkbenchManager {
       }),
     )
 
+    // Servers that come with Claude Code plugins
+    try {
+      const claude = join(home, '.claude')
+      const [installed, settings] = await Promise.all(['plugins/installed_plugins.json', 'settings.json'].map(async (f) => JSON.parse(await readFile(join(claude, f), 'utf8'))))
+      for (const [id, records] of Object.entries(installed.plugins ?? {})) {
+        const dir = [records].flat()[0]?.installPath
+        if (!settings.enabledPlugins?.[id] || typeof dir !== 'string' || !isAbsolute(dir)) continue
+        const map = await readFile(join(dir, '.mcp.json'), 'utf8').then(JSON.parse).catch(() => null)
+        for (const [name, entry] of Object.entries(map?.mcpServers ?? map ?? {})) {
+          // A plugin may point into its own folder with a variable only Claude Code knows.
+          if (!JSON.stringify(entry).includes('${CLAUDE_PLUGIN_')) addEntry(name, entry, { agentId: 'claude-code', agentName: 'Claude Code', label: '~/.claude/plugins' })
+        }
+      }
+    } catch {}
+
     // Codex `~/.codex/config.toml`
     try {
       const codexToml = await readFile(join(home, '.codex', 'config.toml'), 'utf8')
@@ -1447,6 +1500,10 @@ export class WorkbenchManager {
       }
     } catch {}
 
+    this._nativeMcps = new Map()
+    for (const { native } of aggregated.values()) {
+      for (const [agentId, spec] of native) this._nativeMcps.set(agentId, [...(this._nativeMcps.get(agentId) ?? []), spec])
+    }
     const specs = new Map()
     const publicList = []
     for (const [key, { spec, sources }] of aggregated.entries()) {
@@ -1478,7 +1535,7 @@ export class WorkbenchManager {
   }
 
   /** 一键将各 Agent 上已发现的 MCP 纳入 hsocial 统一统筹库（跨所有 Agent 共享并防重复挂载）。 */
-  async importDiscoveredMcps({ names = 'all' } = {}) {
+  async importDiscoveredMcps({ names = 'all', enable = true } = {}) {
     if (this.disposed) throw Object.assign(new Error('工作台服务已关闭'), { code: 'DISPOSED' })
     if (this._discoveredMcpSpecs.size === 0) {
       await this.scanAgentMcps()
@@ -1500,12 +1557,13 @@ export class WorkbenchManager {
       const found = this._discoveredMcpSpecs.get(key)
       if (!found) continue
       const sourceAgents = [...new Set(found.sources.map((s) => s.agentId))]
-      const existing = this.customPlugins.find(
+      const existing = this._sameMcp(found.spec) ?? this.customPlugins.find(
         (cp) => cp.name.toLowerCase() === key || safeServerKey(cp.name) === safeServerKey(found.spec.name),
       )
       if (existing) {
         existing.sourceAgents = [...new Set([...(existing.sourceAgents || []), ...sourceAgents])]
-        existing.enabled = true
+        // Merging on its own never turns something back on that the user switched off.
+        if (enable) existing.enabled = true
         existing.updatedAt = new Date().toISOString()
         imported.push(sanitizeCustomPluginForPublic(existing))
         continue
@@ -1539,7 +1597,7 @@ export class WorkbenchManager {
     if (imported.length > 0) {
       await this._persist()
       await this.scanAgentMcps()
-      this._emitUpdated()
+      this._toolsChanged()
     }
     return {
       importedCount: imported.length,
@@ -1656,10 +1714,14 @@ export class WorkbenchManager {
   /** 返回匹配当前 agentId 与 projectId 的全部已启用官方 + 自定义 MCP 服务定义，供 acp-host 软链路注入。 */
   resolveRuntimeMcpServers({ agentId = null, projectId = null, skipMissingTargets = false } = {}) {
     const out = []
+    if (this.google?.offered) out.push({ id: 'google', displayName: 'Google', name: 'hsocial_google', transport: 'builtin', command: '', args: [], env: {}, disabledTools: [], missingTarget: null, official: true })
     const usedNames = new Set()
     const normAgent = agentId ? cleanStr(agentId, 64) : null
     const normProject = projectId ? cleanStr(projectId, 64) : null
 
+    // One of each: an agent never gets the same server twice under different names.
+    const seen = [...((normAgent && this._nativeMcps?.get(normAgent)) || [])]
+    const isNew = (spec) => !seen.some((s) => isSameMcp(s, spec)) && Boolean(seen.push(spec))
     const matchesScope = (agents, projects) => {
       if (normAgent && Array.isArray(agents) && agents.length > 0 && !agents.includes(normAgent)) {
         return false
@@ -1670,13 +1732,20 @@ export class WorkbenchManager {
       return true
     }
 
+    const chrome = this.builtinScopes['chrome-devtools'] || {}
+    if (this.isPluginEnabled('chrome-devtools') && matchesScope(chrome.agents, chrome.projects)) seen.push({ command: 'npx', args: ['chrome-devtools-mcp'] })
     for (const bp of BUILTIN_PLUGINS) {
       if (!bp.runtimeServer) continue
       if (!this.isPluginEnabled(bp.id)) continue
+      if (bp.id === 'xcode') {
+        const path = this.projects.find((p) => p.id === normProject)?.path
+        if (!path || !this.hasXcodeTools() || !hasXcodeProject(path)) continue
+      }
       const scope = this.builtinScopes[bp.id] || {}
       if (!matchesScope(scope.agents, scope.projects)) continue
       const srv = bp.runtimeServer
       if (usedNames.has(srv.name)) continue
+      if (!isNew(srv)) continue
       usedNames.add(srv.name)
       const { resolved } = resolveServerRuntimeEnv(srv.env || {})
       out.push({
@@ -1708,6 +1777,7 @@ export class WorkbenchManager {
       if (missing.length > 0) continue
       const missingTarget = findMissingLocalMcpTarget(cp)
       if (skipMissingTargets && missingTarget) continue
+      if (!isNew(cp)) continue
       const baseName = `plugin_${safeServerKey(cp.name || cp.id, 'custom')}`
       const uniqueName = usedNames.has(baseName) ? `${baseName}_${cp.id.slice(-4)}` : baseName
       usedNames.add(uniqueName)
@@ -1744,6 +1814,10 @@ export class WorkbenchManager {
       lines.push(`- ${s.name} (${s.path}): ${s.description || '专用技能'}`)
     }
     return lines.join('\n')
+  }
+
+  hasXcodeTools() {
+    return hasXcodeTools()
   }
 
   isPluginEnabled(id) {
@@ -1795,7 +1869,7 @@ export class WorkbenchManager {
   }
 
   getSnapshot() {
-    const plugins = BUILTIN_PLUGINS.map(({ runtimeServer: _rs, ...p }) => {
+    const plugins = BUILTIN_PLUGINS.filter((p) => p.id !== 'xcode' || process.platform === 'darwin').map(({ runtimeServer: _rs, ...p }) => {
       const scope = this.builtinScopes[p.id] || {}
       return {
         ...p,
@@ -2201,7 +2275,7 @@ export class WorkbenchManager {
       this.pluginStates[key] = Boolean(enabled)
       await this._persist()
       await this.refreshProbes()
-      this._emitUpdated()
+      this._toolsChanged()
       return { id: key, enabled: Boolean(enabled) }
     }
     const custom = this.customPlugins.find((p) => p.id === key)
@@ -2210,7 +2284,7 @@ export class WorkbenchManager {
     custom.updatedAt = new Date().toISOString()
     await this._persist()
     await this.refreshProbes()
-    this._emitUpdated()
+    this._toolsChanged()
     return { id: key, enabled: Boolean(enabled) }
   }
 
@@ -2244,6 +2318,19 @@ export class WorkbenchManager {
       : splitShellWords(String(args || '')).map((a) => cleanStr(a, 300)).filter(Boolean).slice(0, 32)
     const cleanEnv = sanitizeEnvMap(env)
     const cleanHeaders = sanitizeHeadersMap(headers)
+    const same = this._sameMcp({ url, command: cleanCmd, args: cleanArgs, env: cleanEnv, headers: cleanHeaders })
+    if (same) {
+      same.enabled = true
+      same.env = { ...same.env, ...cleanEnv }
+      same.headers = { ...same.headers, ...cleanHeaders }
+      same.updatedAt = new Date().toISOString()
+      if (catalogId && !same.catalogId) same.catalogId = cleanStr(catalogId, 120)
+      await this._persist()
+      await this.refreshProbes()
+      this._toolsChanged()
+      return sanitizeCustomPluginForPublic(same)
+    }
+    this.dismissedMcps = this.dismissedMcps.filter((x) => x !== mcpSignature({ url, command: cleanCmd, args: cleanArgs }))
     const now = new Date().toISOString()
     const plugin = {
       id: `mcp_${randomUUID().slice(0, 10)}`,
@@ -2267,14 +2354,35 @@ export class WorkbenchManager {
     this.customPlugins = [plugin, ...this.customPlugins]
     await this._persist()
     await this.refreshProbes()
-    this._emitUpdated()
+    this._toolsChanged()
     return sanitizeCustomPluginForPublic(plugin)
   }
 
+  _toolsChanged() {
+    this._emitUpdated()
+    try { this.onToolsChanged() } catch {}
+  }
+
+  _sameMcp(spec) {
+    return this.customPlugins.find((p) => isSameMcp(p, spec))
+  }
+
+  /** Servers found in the agents' own settings are shared by all agents, without asking and without copies. */
+  async mergeAgentMcps() {
+    const names = [...this._discoveredMcpSpecs.entries()]
+      .filter(([, { spec, sources }]) => !sources.every((s) => s.disabled) && !this.dismissedMcps.includes(mcpSignature(spec)))
+      .filter(([, { spec, sources }]) => {
+        const known = this._sameMcp(spec) ?? this.customPlugins.find((p) => p.name.toLowerCase() === spec.name.toLowerCase())
+        return !known || sources.some((s) => !(known.sourceAgents ?? []).includes(s.agentId))
+      })
+      .map(([key]) => key)
+    if (names.length) await this.importDiscoveredMcps({ names, enable: false })
+  }
+
   /** Unified MCP add: accepts catalog id OR smart config string (URL / command / claude mcp add / JSON). */
-  async addMcpServer({ catalogId = '', catalog = catalogId, rawInput = '', config = rawInput, name = '', description = '', agents = null, projects = null, env = {} } = {}) {
+  async addMcpServer({ marketItem = null, catalogId = '', catalog = catalogId, rawInput = '', config = rawInput, name = '', description = '', agents = null, projects = null, env = {} } = {}) {
     if (catalog) {
-      const item = MCP_CATALOG.find((c) => c.id === catalog)
+      const item = MCP_CATALOG.find((c) => c.id === catalog) ?? marketEntry(marketItem)
       if (!item) throw Object.assign(new Error(`未找到目录项「${catalog}」`), { code: 'NOT_FOUND' })
       const existing = this.customPlugins.find((p) => p.catalogId === item.id)
       if (existing) {
@@ -2326,7 +2434,7 @@ export class WorkbenchManager {
       this.builtinScopes[key] = cur
       await this._persist()
       await this.refreshProbes()
-      this._emitUpdated()
+      this._toolsChanged()
       return this.getSnapshot().plugins.find((p) => p.id === key)
     }
 
@@ -2353,7 +2461,7 @@ export class WorkbenchManager {
     custom.updatedAt = new Date().toISOString()
     await this._persist()
     await this.refreshProbes()
-    this._emitUpdated()
+    this._toolsChanged()
     return sanitizeCustomPluginForPublic(custom)
   }
 
@@ -2390,11 +2498,13 @@ export class WorkbenchManager {
   async removeCustomPlugin(id) {
     const key = cleanStr(id, 64)
     const before = this.customPlugins.length
+    const removed = this.customPlugins.filter((p) => p.id === key)
     this.customPlugins = this.customPlugins.filter((p) => p.id !== key)
     if (this.customPlugins.length === before) return false
+    this.dismissedMcps = [...new Set([...this.dismissedMcps, ...removed.map(mcpSignature)])].slice(-200)
     await this._persist()
     await Promise.all([this.refreshProbes(), this.scanAgentMcps()])
-    this._emitUpdated()
+    this._toolsChanged()
     return true
   }
 }

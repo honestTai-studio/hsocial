@@ -254,6 +254,23 @@ const inUse = (slot, live) => live && (slot.items.find((x) => x.id === slot.curr
 const hostOf = (base) => { try { return new URL(base).host } catch { return '' } }
 const publicItem = ({ key, extra, ...item }) => ({ ...item, keyTail: key ? key.slice(-4) : '', custom: Boolean(extra?.ref || extra?.table || extra?.apiKeyHelper) })
 
+/** Where a provider may list its models: [address the CLI needs, path]. */
+function modelAddresses(base, protocol) {
+  if (protocol === 'gemini') return [[base, '/v1beta/models']]
+  const root = base.replace(/\/v1$/, '')
+  // Claude Code adds /v1 by itself; the others expect it in the address.
+  if (protocol === 'anthropic') return [[root, '/v1/models']]
+  return /\/v\d+\w*$/.test(base) ? [[base, '/models']] : [[base, '/models'], [`${base}/v1`, '/models']]
+}
+
+const FAMILY = { codex: /^(?:.*\/)?gpt-(\d+(?:\.\d+)?)(?!.*(?:image|audio|realtime|tts|transcribe|embedding|search))/i, gemini: /^(?:.*\/)?gemini-(\d+(?:\.\d+)?)(?!.*(?:image|tts|embedding|live))/i, kimi: /^(?:.*\/)?k(?:imi-k)?(\d+(?:\.\d+)?)/i, qwen: /^(?:.*\/)?qwen(\d+(?:\.\d+)?)(?!.*(?:image|tts|embedding|vl))/i }
+/** The newest model of the agent's own family, otherwise the first one offered. */
+export function pickModel(agentId, models) {
+  const own = models.map((id) => ({ id, v: Number(FAMILY[agentId]?.exec(id)?.[1]) })).filter((m) => m.v)
+  own.sort((a, b) => b.v - a.v || Number(/mini|nano|lite|flash/i.test(a.id)) - Number(/mini|nano|lite|flash/i.test(b.id)) || a.id.length - b.id.length)
+  return own[0]?.id ?? models[0] ?? ''
+}
+
 function clean(agentId, input, old) {
   const item = {
     id: old?.id || randomUUID().slice(0, 8),
@@ -364,6 +381,11 @@ export class ProviderSwitch {
     return { agents, ccSwitch: Boolean(await lstat(this.ccSwitchDb).catch(() => null)) }
   }
 
+  /** Whether the agent uses a provider instead of its official account. */
+  async active(agentId) {
+    return Boolean(adapter(agentId).read(await this._texts(agentId)))
+  }
+
   async save(agentId, input = {}) {
     let applied = false
     await this._tx(async (store) => {
@@ -430,21 +452,58 @@ export class ProviderSwitch {
     const key = str(input.key) || (old && norm(old.base) === base ? old.key : '')
     if (!/^https?:\/\/[^\s/]+/.test(base)) fail('请求地址要以 http:// 或 https:// 开头')
     if (!key) fail(old ? '改了地址后，请重新填写 API Key' : '请填写 API Key')
-    const url = `${base}${protocol === 'anthropic' ? '/v1/models' : protocol === 'gemini' ? '/v1beta/models' : '/models'}`
     const headers = protocol === 'gemini' ? { 'x-goog-api-key': key }
       : { authorization: `Bearer ${key}`, ...(protocol === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : {}) }
-    const started = Date.now()
-    try {
-      const res = await this.fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) })
-      const ms = Date.now() - started
-      if (res.status === 401 || res.status === 403) return { status: 'auth', ms, models: [] }
-      if (!res.ok) return { status: res.status < 500 ? 'reachable' : 'error', code: res.status, ms, models: [] }
-      const body = await res.json().catch(() => null)
-      const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : []
-      return { status: 'ok', ms, models: [...new Set(list.map((m) => str(m?.id || m?.name, 160).replace(/^models\//, '')).filter(Boolean))].slice(0, 500) }
-    } catch {
-      return { status: 'unreachable', ms: Date.now() - started, models: [] }
+    const ask = async (url) => {
+      const started = Date.now()
+      try {
+        const res = await this.fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+        const ms = Date.now() - started
+        if (res.status === 401 || res.status === 403) return { status: 'auth', ms, models: [] }
+        if (!res.ok) return { status: res.status < 500 ? 'reachable' : 'error', code: res.status, ms, models: [] }
+        const body = await res.json().catch(() => null)
+        const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : null
+        // A website answers any address with a page. That is not an API.
+        if (!list) return { status: 'reachable', code: res.status, ms, models: [] }
+        return { status: 'ok', ms, models: [...new Set(list.map((m) => str(m?.id || m?.name, 160).replace(/^models\//, '')).filter(Boolean))].slice(0, 500) }
+      } catch {
+        return { status: 'unreachable', ms: Date.now() - started, models: [] }
+      }
     }
+    // Relays are given with or without /v1. Each CLI needs one of the two, so try both and say which one works.
+    let best = null
+    for (const [at, path] of modelAddresses(base, protocol)) {
+      const res = await ask(at + path)
+      if (res.status === 'ok') return { ...res, ...(at !== base && { base: at }) }
+      if (res.status === 'unreachable') return best ?? res
+      if (!best || res.status === 'auth') best = res
+    }
+    return best
+  }
+
+  /** An address and a key are enough: finds the right path and a model, saves the card and switches to it. */
+  async connect(agentId, input = {}) {
+    const found = await this.test(agentId, input)
+    const name = str(input.name, 60) || hostOf(found.base || norm(input.base)).replace(/^(api|www)\./, '') || '中转'
+    if (found.status === 'auth') fail(`${name} 不接受这个 Key，请检查是否复制完整`)
+    if (found.status === 'unreachable' || found.status === 'error') fail(`连不上 ${name}，请检查地址`)
+    const mapped = agentId === 'claude-code', given = mapped ? Object.values(input.models ?? {}).some((m) => str(m)) : str(input.models)
+    const models = given ? input.models : mapped ? {} : pickModel(agentId, found.models)
+    if (!mapped && !models) fail(`${name} 没有提供模型列表，请填写模型名`)
+    const before = new Set((await this._store()).agents[agentId]?.items?.map((x) => x.id))
+    const state = await this.save(agentId, { ...input, name, base: found.base || input.base, models })
+    const id = input.id || state.agents[agentId].items.find((x) => !before.has(x.id))?.id
+    return this.use(agentId, id)
+  }
+
+  /** The card with its key, for sending it to another device of the user. Never returned over RPC. */
+  async card(agentId, id) {
+    // 'live' is what the CLI uses right now, whether or not it was ever saved as a card.
+    const item = id === 'live' ? adapter(agentId).read(await this._texts(agentId)) : (await this._store()).agents[agentId]?.items?.find((x) => x.id === id)
+    if (!item) fail('这个供应商已经被删除')
+    if (!item.base || !item.key) fail('这个供应商依赖这台电脑上的其他配置，不能复制')
+    const { id: _id, extra: _extra, ...card } = item
+    return { ...card, name: card.name || hostOf(card.base) }
   }
 
   /** Copies compatible cards out of CC Switch. Ones that need its local routing are skipped. */
@@ -493,6 +552,7 @@ function ccSwitchItem(agentId, row) {
 const RPC = {
   'providers.list': (s) => s.list(),
   'providers.save': (s, p) => s.save(p.agentId, p.provider),
+  'providers.connect': (s, p) => s.connect(p.agentId, p.provider),
   'providers.use': (s, p) => s.use(p.agentId, p.id),
   'providers.adopt': (s, p) => s.adopt(p.agentId),
   'providers.remove': (s, p) => s.remove(p.agentId, p.id),

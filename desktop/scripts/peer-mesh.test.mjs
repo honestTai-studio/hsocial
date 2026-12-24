@@ -352,6 +352,7 @@ test('Linux 无头守护进程（内置私有中继）+ 跨机 Agent 协作 MCP�
   }
 
   const daemon = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: linuxHome,
     hostName: 'linux-prod',
     lanHost: '127.0.0.1',
@@ -948,6 +949,7 @@ test('P0-05 / P1-10 / P1-11 / P2-06：Linux 守护进程真实业务 RPC、单�
   process.env.HSOCIAL_HOME = daemonHome
   const store = new DashboardStore(() => {})
   daemon1 = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: daemonHome,
     hostName: 'rpc-linux',
     lanHost: '127.0.0.1',
@@ -965,6 +967,7 @@ test('P0-05 / P1-10 / P1-11 / P2-06：Linux 守护进程真实业务 RPC、单�
   await assert.rejects(
     () =>
       createHeadlessDaemon({
+    importAgentTools: false,
         homeRoot: daemonHome,
         hostName: 'rpc-linux-dup',
         lanHost: '127.0.0.1',
@@ -1060,6 +1063,7 @@ test('P0-05 / P1-10 / P1-11 / P2-06：Linux 守护进程真实业务 RPC、单�
 
   // 4. P1-11: Restart daemon on same homeRoot with explicit relayUrl -> MUST override persisted empty relay!
   daemon2 = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: daemonHome,
     hostName: 'rpc-linux',
     lanHost: '127.0.0.1',
@@ -1076,6 +1080,7 @@ test('P0-05 / P1-10 / P1-11 / P2-06：Linux 守护进程真实业务 RPC、单�
 
   // 5. P1-11: Restart daemon on same homeRoot with explicit empty relayUrl -> MUST clear relay back to LAN-only!
   daemon3 = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: daemonHome,
     hostName: 'rpc-linux',
     lanHost: '127.0.0.1',
@@ -1320,6 +1325,7 @@ test('Round 2 回归：Noise 分片超时与 close 清理、Docker PID1 遗留�
   process.env.HSOCIAL_HOME = dockerHome
   process.env.HSOCIAL_MOBILE_RELAY_URL = ''
   daemon = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: dockerHome,
     hostName: 'docker-pid1-node',
     lanHost: '127.0.0.1',
@@ -1705,6 +1711,7 @@ test('Round 3 闭环回归：P0-R3-01 cancelAllJobs、P0-01/03/04 权限/跨源 
   // 4. P1-N04: Concurrent in-process createHeadlessDaemon on same dir -> strictly 1 wins, AND early init failure releases lock
   const [rFirst, rSecond] = await Promise.allSettled([
     createHeadlessDaemon({
+    importAgentTools: false,
       homeRoot: daemonHome,
       hostName: 'conc-1',
       lanHost: '127.0.0.1',
@@ -1715,6 +1722,7 @@ test('Round 3 闭环回归：P0-R3-01 cancelAllJobs、P0-01/03/04 权限/跨源 
       quiet: true,
     }),
     createHeadlessDaemon({
+    importAgentTools: false,
       homeRoot: daemonHome,
       hostName: 'conc-2',
       lanHost: '127.0.0.1',
@@ -1734,6 +1742,7 @@ test('Round 3 闭环回归：P0-R3-01 cancelAllJobs、P0-01/03/04 权限/跨源 
   // Early init failure (invalid relayPublicOrigin) MUST release lock so next start succeeds
   await assert.rejects(() =>
     createHeadlessDaemon({
+    importAgentTools: false,
       homeRoot: daemonHome,
       hostName: 'bad-origin',
       lanHost: '127.0.0.1',
@@ -1746,6 +1755,7 @@ test('Round 3 闭环回归：P0-R3-01 cancelAllJobs、P0-01/03/04 权限/跨源 
     }),
   )
   const recovered = await createHeadlessDaemon({
+    importAgentTools: false,
     homeRoot: daemonHome,
     hostName: 'recovered-ok',
     lanHost: '127.0.0.1',

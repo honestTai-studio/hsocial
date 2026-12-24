@@ -4,6 +4,7 @@ export type NavTab =
   | 'new-session'
   | 'session'
   | 'bots'
+  | 'artifacts'
   | 'projects'
   | 'marketplace'
   | 'usage'
@@ -396,6 +397,9 @@ export interface AgentLifecycleJob {
   updatedAt: string
 }
 
+/** How the user wants one agent to behave; null follows the default. */
+export interface AgentPrefs { followUp: 'steer' | 'queue' | null; modelId: string | null; effort: string | null }
+
 export interface AgentLifecycleSettings {
   autoUpdateEnabled: boolean
   checkIntervalHours: number
@@ -426,6 +430,7 @@ export interface AcpAgentInfo {
   latestVersion?: string | null
   updateAvailable?: boolean
   supportsAutoInstall?: boolean
+  prefs?: AgentPrefs
   supportsAutoUpdate?: boolean
   homepage?: string | null
   manualGuide?: { zh: string; en: string } | null
@@ -686,6 +691,7 @@ export interface AcpSessionSummary {
   createdAt: string
   updatedAt: string
   entryCount: number
+  plan?: AgentPlan
 }
 
 export interface AcpQueuedPrompt {
@@ -968,6 +974,7 @@ export type BridgePushEvent =
   | WorkbenchUpdatedEvent
   | { channel: 'transfers:changed'; added: boolean; incoming: boolean }
   | { channel: 'desktop:viewers'; viewers: Array<{ id: string; name: string; startedAt: number }> }
+  | { channel: 'vps:deploy'; job: unknown }
   | VoicePushEvent
   | AgentLifecyclePushEvent
   | StreamEvent
@@ -994,6 +1001,8 @@ export interface MobileDeviceSummary {
   role?: 'mobile' | 'peer'
   platform?: string
   grant?: PeerGrantMode
+  /** Name of the paired computer that introduced this device. */
+  introducedBy?: string
   /** May use this computer's terminals, windows and browser. Off until enabled here. */
   remoteControl?: boolean
   pairedAt: string
@@ -1028,6 +1037,8 @@ export interface MobileLinkStatus {
   relayHasKey: boolean
   connection: 'off' | 'connecting' | 'online' | 'error'
   relayConnection?: 'off' | 'connecting' | 'online' | 'error'
+  /** Every relay in use; the fastest one that is online carries the connection. */
+  relays?: { url: string; connection: 'off' | 'connecting' | 'online' | 'error'; error: string | null; latencyMs: number | null }[]
   lanListening?: boolean
   lanPort?: number | null
   lanAddresses?: string[]
@@ -1375,6 +1386,14 @@ export interface BotStats {
   lastRunAt: string | null
 }
 
+export interface BotRoutine {
+  id: string
+  title: string
+  prompt: string
+  scheduleText: string
+  enabled: boolean
+}
+
 export interface BotSummary {
   id: string
   handle: string
@@ -1388,6 +1407,10 @@ export interface BotSummary {
   agentId: string
   modelId: string
   effort: string | null
+  /** The workbench picks an installed agent with usage left. */
+  agentAuto?: boolean
+  routines?: BotRoutine[]
+  needs?: { kind: 'google'; title: string; sessionId: string }[]
   targetHostId: string
   permissionCeiling: PeerGrantMode
   requireApprovalForWrites: boolean
@@ -1431,7 +1454,8 @@ export interface BotDraftApproval {
   botName: string
   title: string
   platform: string
-  actionType: 'publish' | 'comment' | 'reply_dm' | 'outreach' | 'report'
+  actionType: 'publish' | 'comment' | 'reply_dm' | 'outreach' | 'report' | 'email'
+  email?: { to: string[]; cc: string[]; bcc?: string[]; subject: string }
   content: string
   targetUrl: string
   sessionId: string | null
@@ -1446,6 +1470,8 @@ export interface BotsSnapshot {
   drafts: BotDraftApproval[]
   templates: BotTemplate[]
   pendingDraftCount: number
+  /** Agents on that server with an account or key. null: cannot be checked. */
+  signIns?: Record<string, boolean | null>
 }
 
 export interface BotsUpdatedEvent extends BotsSnapshot {
@@ -1490,6 +1516,16 @@ export interface McpCheckResult {
   tools: McpToolItem[]
   error?: string | null
   stderrTail?: string
+}
+
+export interface GoogleStatus {
+  /** This build has a Google client, so sign-in can work. */
+  available: boolean
+  connected: boolean
+  expired: boolean
+  signingIn: boolean
+  email: string | null
+  services: { id: string; name: string; description: string; granted: boolean }[]
 }
 
 export interface McpCatalogItem {
@@ -1708,6 +1744,8 @@ export interface RelayServerProfile {
   hasAccessKey: boolean
   keyHint: string | null
   isActive: boolean
+  connection?: 'off' | 'connecting' | 'online' | 'error'
+  error?: string | null
   lastLatencyMs: number | null
   lastCheckedAt: string | null
   lastStatus: 'untested' | 'ok' | 'error' | string

@@ -61,17 +61,17 @@ export function artifactGuide(custom = '') {
 }
 
 /**
- * Whether a permission request is for our own publish tool. It only records a file the agent has
+ * Whether a permission request is for our own publish tool (or the step list, which only draws). It only records a file the agent has
  * already written, so it needs no approval. Matched on the fields each agent fills in for MCP
  * calls; a shell command that merely mentions the tool never qualifies.
  */
-export function isArtifactCall(call) {
+export function isArtifactCall(call, tool = 'publish_artifact') {
   const raw = call?.rawInput || {}
   if (raw.command || raw.CommandLine) return false
   if (raw.ServerName || raw.ToolName) {
-    return call.name === 'call_mcp_tool' && raw.ServerName === 'workbench_agents' && raw.ToolName === 'publish_artifact'
+    return call.name === 'call_mcp_tool' && raw.ServerName === 'workbench_agents' && raw.ToolName === tool
   }
-  return /^(?:mcp__workbench_agents__|workbench_agents: )publish_artifact$/.test(String(call?.title || '')) &&
+  return ['mcp__workbench_agents__', 'workbench_agents: '].some((prefix) => call?.title === prefix + tool) &&
     (call.kind === 'other' || call._meta?.claudeCode?.mcpServer?.name === 'workbench_agents')
 }
 

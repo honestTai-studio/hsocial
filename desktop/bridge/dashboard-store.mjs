@@ -1046,6 +1046,7 @@ export class DashboardStore {
       questionCount: (s.entries || []).filter((e) => e.kind === 'question' && e.status === 'pending').length,
       failed: s.entries?.at?.(-1)?.kind === 'error',
       entryCount: Array.isArray(s.entries) ? s.entries.length : 0,
+      ...(sanitizePlan(s.plan) ? { plan: sanitizePlan(s.plan) } : {}),
     }))
   }
 

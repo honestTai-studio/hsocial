@@ -21,6 +21,7 @@ const CORE_TESTS = [
   'scripts/remote-control.test.mjs',
   'scripts/remote-manage.test.mjs',
   'scripts/hsocial-upgrades.test.mjs',
+  'scripts/multi-relay.test.mjs',
   'scripts/execution-context.test.mjs',
   'scripts/file-transfers.test.mjs',
   'scripts/transfer-client.test.mjs',
@@ -30,6 +31,9 @@ const CORE_TESTS = [
   'scripts/usage-and-preview.test.mjs',
   'scripts/agent-files.test.mjs',
   'scripts/artifacts.test.mjs',
+  'scripts/steps-and-gallery.test.mjs',
+  'scripts/simulator-control.test.mjs',
+  'scripts/live-projection-and-simulator.test.mjs',
   'scripts/update-resume.test.mjs',
   'scripts/stop-session.test.mjs',
   'scripts/background-tasks.test.mjs',
@@ -38,6 +42,15 @@ const CORE_TESTS = [
   'scripts/agent-manager.test.mjs',
   'scripts/provider-switch.test.mjs',
   'scripts/voice-input.test.mjs',
+  'scripts/google-auth.test.mjs',
+  'scripts/google-connect.test.mjs',
+  'scripts/google-mcp.test.mjs',
+  'scripts/mcp-hub.test.mjs',
+  'scripts/bot-routines.test.mjs',
+  'scripts/vps-deployer.test.mjs',
+  'scripts/device-link.test.mjs',
+  'scripts/assistant-hosts.test.mjs',
+  'scripts/mcp-identity.test.mjs',
 ]
 
 const SECURITY_TESTS = ['scripts/updater.test.mjs']

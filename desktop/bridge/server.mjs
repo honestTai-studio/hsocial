@@ -47,8 +47,12 @@ import { installMcpConfig } from '../../dist/mcp/install.js'
 import { AcpHost, sanitizeSessionForClient, scrubInternalToolDetails } from './acp-host.mjs'
 import { AgentManager, getAgentLifecycleSpec } from './agent-manager.mjs'
 import { BotManager } from './bot-manager.mjs'
+import { connectGoogle } from './google-connect.mjs'
 import { AccountAndRelayStore } from './account-store.mjs'
 import { PROVIDER_METHODS, ProviderSwitch, providerRpc } from './provider-switch.mjs'
+import { LOGIN_METHODS, loginRpc } from './agent-login.mjs'
+import { createAgentLogin } from './agent-signin.mjs'
+import { MEMORY_METHODS, MemoryStore, memoryRpc } from './memory-store.mjs'
 import { VOICE_METHODS, VoiceInputController } from './voice-input.mjs'
 import { accountRpc } from './account-rpc.mjs'
 import { OAuthQuotaReader } from './oauth-quota-reader.mjs'
@@ -70,16 +74,20 @@ import {
   openPreviewFileInOs,
   parsePptxBuffer,
   parseXlsxBuffer,
+  readItemChunk,
   readPreviewFilePayload,
 } from './file-preview.mjs'
 import { DEFAULT_ARTIFACT_GUIDE } from './artifacts.mjs'
 import { isAgentFileTarget, openAgentFile, readAgentFile } from './agent-files.mjs'
+import { galleryThumb, listGallery, probeTargets, resolveAnyTarget } from './artifact-gallery.mjs'
 import { ACTIVE_PLATFORMS, EXCLUDED_PLATFORM_IDS, findActivePlatform } from './pack-filter.mjs'
 import { attachmentTargetId, TRANSFER_METHODS } from './file-transfers.mjs'
 import { MobileLink } from './mobile-link.mjs'
 import { relayOrigin } from './mobile-noise.mjs'
 import { PeerMesh } from './peer-mesh.mjs'
+import { Introductions } from './introductions.mjs'
 import { MeshDiscovery } from './mesh-discovery.mjs'
+import { VpsDeployer } from './vps-deployer.mjs'
 import { createUpdateManager } from './updater-client.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -205,7 +213,9 @@ async function diagnoseMobileMesh() {
           detail:
             st.relayConnection === 'online'
               ? `中继在线（${relayLatencyMs} ms · 仅转发 Noise 密文）`
-              : `中继网络可达（${relayLatencyMs} ms），主机通道状态：${st.relayConnection || 'connecting'}`,
+              : st.error
+                ? `中继网络可达（${relayLatencyMs} ms），${st.error}`
+                : `中继网络可达（${relayLatencyMs} ms），主机通道状态：${st.relayConnection || 'connecting'}`,
         })
       } else {
         relayStatus = 'error'
@@ -530,10 +540,12 @@ const readLocalDashboardSummary = () => {
   }
 }
 const getDesktopEntitlements = () => (!disposal ? OPEN_SOURCE_ENTITLEMENTS : null)
+// Set once both sides exist; status events can come earlier.
+let introductions = null
 const mobileLink = new MobileLink({
   dispatch: async (method, params) => {
     try {
-      if (method.startsWith('workspace.') || method.startsWith('voice.')) throw new Error('工作台工具仅本机可操作')
+      if (method.startsWith('workspace.') || method.startsWith('voice.') || method.startsWith('vps.')) throw new Error('工作台工具仅本机可操作')
       return await dispatch(method, method === 'acp.permission' ? { ...params, remote: true } : params)
     } catch (err) {
       const pub = serializeError(err)
@@ -585,6 +597,7 @@ const mobileLink = new MobileLink({
   },
   onStatus: (status) => {
     emitEvent({ channel: 'mobile:status', status })
+    introductions?.sync()
     if (meshDiscovery?.active) {
       meshDiscovery._emitIfChanged()
     }
@@ -624,6 +637,7 @@ const peerMesh = new PeerMesh({
   getEntitlements: getDesktopEntitlements,
   onStatus: (status) => {
     emitEvent({ channel: 'peers:status', status })
+    introductions?.sync()
     if (meshDiscovery?.active) {
       meshDiscovery._emitIfChanged()
     }
@@ -643,6 +657,8 @@ const peerMesh = new PeerMesh({
 })
 const workbenchManager = new WorkbenchManager({
   homeDir: join(hsocialHome(), 'workbench'),
+  autoImport: true,
+  onToolsChanged: () => acpHost.onToolsChanged(),
   emitEvent,
   log: (...args) => log.debug?.(...args.map((a) => redact(a))),
 })
@@ -655,6 +671,12 @@ const marketplaceManager = new MarketplaceManager({
     } catch {}
   },
 })
+// An assistant on a paired server is used from here as if it were local.
+const BOT_METHODS = [
+  'bots.save', 'bots.delete', 'bots.toggle', 'bots.resetBreaker', 'bots.clearNotice', 'bots.newChat', 'bots.chat', 'bots.handoff',
+  'bots.memory.add', 'bots.memory.delete', 'bots.draft.resolve', 'bots.routine.toggle', 'bots.routine.delete',
+]
+const google = connectGoogle({ home: hsocialHome(), acpHost, workbenchManager, getBots: () => botManager, emitEvent: emitLocalEvent })
 const botManager = new BotManager({
   homeDir: join(hsocialHome(), 'bots'),
   acpHost,
@@ -663,7 +685,12 @@ const botManager = new BotManager({
   localHostName: () => mobileLink.hostName,
   localPlatform: process.platform,
   localHeadless: false,
-  autoSeedDefault: true,
+  // Assistants run on cloud servers only. Ones made here before are kept in the file, but do nothing.
+  autoSeedDefault: false,
+  autonomous: false,
+  sendMail: google.sendMail,
+  googleConnected: google.connected,
+  readQuotas: () => oauthQuotaReader.getAll(),
   emitEvent,
   log: (...args) => log.debug?.(...args.map((a) => redact(a))),
 })
@@ -673,6 +700,10 @@ const usageReader = new UsageReader({
 const oauthQuotaReader = new OAuthQuotaReader({ acpHost })
 const accountStore = new AccountAndRelayStore({ homeDir: hsocialHome() })
 const providerSwitch = new ProviderSwitch({ onSwitched: async (agentId) => acpHost.onAgentConfigChanged(agentId) })
+const agentLogin = createAgentLogin({ acpHost, providerSwitch })
+const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
+acpHost.attachProviders(providerSwitch)
+acpHost.attachMemory(memoryStore)
 const voiceInput = new VoiceInputController({ emitLocalEvent })
 acpHost.attachWorkbench(workbenchManager)
 const workspaceTools = new WorkspaceTools(acpHost, [Number(process.argv[process.argv.indexOf('--port') + 1])])
@@ -695,16 +726,32 @@ const meshDiscovery = new MeshDiscovery({
   onChange: (discovery) => emitEvent({ channel: 'peers:discovery', discovery }),
   log: (...args) => log.debug?.(...args.map((a) => redact(a))),
 })
+const vpsDeployer = new VpsDeployer({
+  emitEvent: emitLocalEvent,
+  accountStore,
+  mobileLink,
+  peerMesh,
+  meshDiscovery,
+})
 acpHost.attachPeerMesh(peerMesh)
 peerMesh.suspendedByLicense = false
-void mobileLink
-  .init()
+introductions = new Introductions({ mobileLink, peerMesh, log: (...args) => log.debug?.(...args.map((a) => redact(a))) })
+mobileLink.introductions = introductions
+mobileLink.onHostIntroduced = (host) => { if (peerMesh.saved.get(host?.hostId)?.revoked !== false) void peerMesh.addAuthorizedPeer(host).catch(() => {}) }
+const mobileReady = mobileLink.init({ autoStart: false }).then(async ({ enabled }) => {
+  if (!enabled) return
+  await accountStore.syncMobileRelays(mobileLink).catch(() => log.debug?.('无法同步中继配置'))
+  await mobileLink.startServices()
+})
+void mobileReady
   .then(() => {
     peerMesh.localName = mobileLink.hostName
-    return Promise.all([peerMesh.init(), botManager.init(), workbenchManager.init(), marketplaceManager.init()])
+    return Promise.all([peerMesh.init(), google.init(), botManager.init(), workbenchManager.init(), marketplaceManager.init()])
   })
   .then(() => {
     void peerMesh.onLicenseRestored().catch(() => {})
+    // Servers paired by earlier versions were also let in here. They no longer are.
+    for (const { deviceId } of peerMesh.serversWithAccess(mobileLink.devices)) void mobileLink.revokeDevice(deviceId).catch(() => {})
     meshDiscovery.reconcileEntitlements()
     if (process.platform === 'darwin' && workbenchManager.computerAccess) {
       workspaceTools.computer.warmDaemon()
@@ -1139,6 +1186,8 @@ async function dispatchBusiness(method, params) {
     return mobileLink.transfers.dispatch(method, { ...params, sourceDeviceId: null, sourceGrantEpoch: undefined, viaDeviceId: null })
   }
   if (PROVIDER_METHODS.includes(method)) return providerRpc(providerSwitch, method, params)
+  if (LOGIN_METHODS.includes(method)) return loginRpc(agentLogin, method, params)
+  if (MEMORY_METHODS.includes(method)) return memoryRpc(memoryStore, method, params)
   if (VOICE_METHODS.includes(method)) return voiceInput.call(params)
   switch (method) {
     case 'workspace.artifactGuide':
@@ -1179,6 +1228,7 @@ async function dispatchBusiness(method, params) {
     case 'workspace.computer':
     case 'workspace.terminal':
     case 'workspace.browser':
+    case 'workspace.simulator':
       return workspaceTools.call(method.slice('workspace.'.length), params)
     case 'meta.catalog':
       return serializeCatalog()
@@ -1819,8 +1869,22 @@ async function dispatchBusiness(method, params) {
       return readPreviewFilePayload(String(params.target || ''), {
         projects: workbenchManager.previewProjects(params.remote),
         original: params.original === true,
+        stream: params.stream === true && !params.remote,
         forceRefresh: Boolean(params.forceRefresh),
       })
+    // These read every project on this computer, so they are never offered to paired devices.
+    case 'files.readChunk':
+    case 'files.probe':
+    case 'artifacts.list':
+    case 'artifacts.thumb': {
+      if (params.remote) throw new HsocialError('FORBIDDEN', '仅本机可用')
+      const context = { manager: workbenchManager, store: dashboardStore }
+      if (method === 'files.probe') return probeTargets(params.targets, context)
+      if (method === 'artifacts.list') return listGallery({ ...context, forceRefresh: Boolean(params.forceRefresh) })
+      if (method === 'artifacts.thumb') return galleryThumb(params.target, context)
+      const { item } = await resolveAnyTarget(String(params.target || ''), context)
+      return readItemChunk(item, params.offset, String(params.version || ''))
+    }
     case 'files.readAgent':
       return readAgentFile(params, { manager: workbenchManager, store: dashboardStore, remote: Boolean(params.remote) })
     case 'files.parseXlsxBase64': {
@@ -1858,23 +1922,17 @@ async function dispatchBusiness(method, params) {
       return st
     }
     case 'mobile.setEnabled': {
-      const st = await mobileLink.setEnabled({ enabled: params.enabled === true, relayUrl: params.relayUrl })
+      await mobileReady
+      const st = params.enabled === true && params.relayUrl === undefined
+        ? await accountStore.syncMobileRelays(mobileLink, { enable: true })
+        : await mobileLink.setEnabled({ enabled: params.enabled === true, relayUrl: params.relayUrl })
       if (meshDiscovery.active) void meshDiscovery.syncNow().catch(() => {})
       return st
     }
     case 'mobile.quickSetup': {
       // P1-N05 / P1-N06: 默认保留既有私有中继配置；先创建配对再采集最新状态快照，保证返回代际一致
-      const mode = params.mode === 'relay' ? 'relay' : params.mode === 'lan' ? 'lan' : 'keep'
-      const cur = mobileLink.status()
-      if (mode === 'relay') {
-        const relayUrl = String(params.relayUrl || '').trim()
-        if (!relayUrl) throw new HsocialError('USAGE', '私有中继模式请填写中继服务器地址')
-        await mobileLink.setEnabled({ enabled: true, relayUrl })
-      } else if (mode === 'lan') {
-        await mobileLink.setEnabled({ enabled: true, relayUrl: '' })
-      } else if (!cur.enabled) {
-        await mobileLink.setEnabled({ enabled: true })
-      }
+      await mobileReady
+      await accountStore.syncMobileRelays(mobileLink, { enable: true, extra: params.relayUrl })
       const pairing = params.createPairing === false ? null : mobileLink.createPairing()
       const status = mobileLink.status()
       return { status, pairing }
@@ -1954,6 +2012,8 @@ async function dispatchBusiness(method, params) {
     case 'peers.cancelPairing':
       return peerMesh.cancelPairing()
     case 'peers.remove':
+      await introductions.withdraw(String(params.hostId || ''))
+      await mobileLink.declineIntroduced(peerMesh._savedDeviceId(peerMesh.saved.get(String(params.hostId || ''))))
       return peerMesh.removePeer(String(params.hostId || ''))
     case 'peers.reconnect':
       return peerMesh.reconnectPeer(String(params.hostId || ''))
@@ -2069,6 +2129,12 @@ async function dispatchBusiness(method, params) {
       )
     case 'peers.bots':
       return peerMesh.callPeer(String(params.hostId || ''), 'bots.list', {}, 20_000)
+    // The key goes from this computer's config straight to the other device, never through the window.
+    case 'providers.copyTo': {
+      const hostId = String(params.hostId || ''), agentId = String(params.agentId || '')
+      const provider = await providerSwitch.card(agentId, String(params.id || ''))
+      return peerMesh.callPeer(hostId, 'providers.connect', { agentId, provider, expectedHostId: hostId }, 45_000)
+    }
     case 'peers.rpc': {
       const REMOTE_SETTINGS_METHODS = new Set([
         ...TRANSFER_METHODS,
@@ -2097,6 +2163,12 @@ async function dispatchBusiness(method, params) {
         'acp.oneClickSetup',
         'acp.cancelAgentJob',
         ...PROVIDER_METHODS,
+        ...LOGIN_METHODS,
+        ...MEMORY_METHODS,
+        ...BOT_METHODS,
+        'usage.summary',
+        'usage.quotas',
+        'remote.terminal',
       ])
       const hostId = String(params?.hostId || '').trim()
       const targetMethod = String(params?.method || '').trim()
@@ -2147,6 +2219,7 @@ async function dispatchBusiness(method, params) {
       return workbenchManager.getSnapshotAsync()
     case 'plugins.refresh':
       await Promise.all([workbenchManager.refreshProbes(), workbenchManager.scanSkills(), workbenchManager.scanAgentMcps()])
+      await workbenchManager.mergeAgentMcps()
       return workbenchManager.getSnapshotAsync()
     case 'plugins.importDiscovered':
       return workbenchManager.importDiscoveredMcps(params || {})
@@ -2159,7 +2232,13 @@ async function dispatchBusiness(method, params) {
     case 'mcp.catalog':
       return { catalog: workbenchManager.listMcpCatalog() }
     case 'mcp.add':
-      return { plugin: await workbenchManager.addMcpServer(params || {}) }
+      return {
+        plugin: await workbenchManager.addMcpServer({
+          ...params,
+          // Always the published entry, never one sent by the caller.
+          marketItem: marketplaceManager.getSnapshot().catalog.find((item) => item.id === (params?.catalog ?? params?.catalogId)) ?? null,
+        }),
+      }
     case 'mcp.update':
       return { plugin: await workbenchManager.updateMcpServer(String(params.id || ''), params || {}) }
     case 'mcp.check':
@@ -2198,28 +2277,38 @@ async function dispatchBusiness(method, params) {
       return usageReader.getSummary({ forceRefresh: Boolean(params.forceRefresh) })
     case 'usage.quotas':
       return oauthQuotaReader.getAll({ forceRefresh: Boolean(params.forceRefresh) })
+    // ==================== SSH One-Click VPS / Relay / AI Deployer ====================
+    case 'vps.localKeys':
+      return vpsDeployer.localKeys()
+    case 'vps.probe':
+      return vpsDeployer.probe(params || {})
+    case 'vps.previewScript':
+      return vpsDeployer.previewScript(params || {})
+    case 'vps.deploy':
+      return vpsDeployer.startDeploy(params || {})
+    case 'vps.job':
+      return { job: vpsDeployer.getJob(params?.jobId) }
+    case 'vps.cancel':
+      return vpsDeployer.cancel(params?.jobId)
     // ==================== Custom Relay Profiles & Local Update Prefs ====================
     case 'relay.list':
+      await mobileReady
       return accountStore.listRelays(mobileLink.status())
     case 'relay.save':
-      return accountStore.saveRelay(params || {})
-    case 'relay.delete':
-      return accountStore.deleteRelay(String(params.id || ''))
+    case 'relay.delete': {
+      await mobileReady
+      const result = method === 'relay.save'
+        ? await accountStore.saveRelay(params || {}, mobileLink)
+        : await accountStore.deleteRelay(String(params.id || ''), mobileLink)
+      if (meshDiscovery.active) void meshDiscovery.syncNow().catch(() => {})
+      return result
+    }
     case 'relay.test':
       return accountStore.testRelay(params || {})
     case 'relay.activate': {
-      const mode = String(params.mode || 'custom')
-      if (mode === 'lan') {
-        const st = await mobileLink.setEnabled({ enabled: true, relayUrl: '' })
-        if (meshDiscovery.active) void meshDiscovery.syncNow().catch(() => {})
-        return { status: st, relays: await accountStore.listRelays(st) }
-      }
-      if (mode === 'off') {
-        const st = await mobileLink.setEnabled({ enabled: false })
-        return { status: st, relays: await accountStore.listRelays(st) }
-      }
-      const target = await accountStore.resolveRelayActivationTarget(String(params.id || ''))
-      const st = await mobileLink.setEnabled({ enabled: true, relayUrl: target })
+      await mobileReady
+      const st = params.mode === 'off' ? await mobileLink.setEnabled({ enabled: false })
+        : await accountStore.syncMobileRelays(mobileLink, { enable: true })
       if (meshDiscovery.active) void meshDiscovery.syncNow().catch(() => {})
       return { status: st, relays: await accountStore.listRelays(st) }
     }
@@ -2294,6 +2383,17 @@ async function dispatchBusiness(method, params) {
       return { memory: await botManager.addMemory(String(params.botId || ''), { text: params.text, category: params.category }) }
     case 'bots.memory.delete':
       return { ok: await botManager.deleteMemory(String(params.botId || ''), String(params.memoryId || '')) }
+    case 'google.status':
+    case 'google.signIn':
+    case 'google.begin':
+    case 'google.finish':
+    case 'google.cancel':
+    case 'google.signOut':
+      return google.rpc(method, params || {}, (hostId, m, p) => peerMesh.callPeer(hostId, m, { ...p, expectedHostId: hostId }, 40_000))
+    case 'bots.routine.toggle':
+      return { routine: await botManager.toggleRoutine(String(params.botId || ''), String(params.id || ''), Boolean(params.enabled)) }
+    case 'bots.routine.delete':
+      return { ok: await botManager.deleteRoutine(String(params.botId || ''), String(params.id || '')) }
     case 'bots.draft.create':
       return { draft: await botManager.createDraft(params || {}) }
     case 'bots.draft.resolve':
@@ -2411,7 +2511,9 @@ async function disposeResources(resume) {
   oneClickSetupController?.abort()
   oneClickSetupController = null
   agentManager.dispose()
+  vpsDeployer.dispose()
   botManager.dispose()
+  google.dispose()
   workbenchManager.dispose()
   meshDiscovery.dispose()
   peerMesh.dispose()
@@ -2587,7 +2689,7 @@ if (process.argv.includes('--stdio')) {
         return
       }
       try {
-        if ((String(payload.method).startsWith('workspace.') || String(payload.method).startsWith('voice.')) &&
+        if ((String(payload.method).startsWith('workspace.') || String(payload.method).startsWith('voice.') || String(payload.method).startsWith('vps.')) &&
             (req.headers.origin !== `http://${host}` || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))) {
           res.writeHead(403).end()
           return

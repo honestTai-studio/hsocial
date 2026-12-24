@@ -1,4 +1,4 @@
-const BOT_ACTION_TAG_RE = /<<<BOT_(?:MEMORY|DRAFT|HANDOFF):[\s\S]*?>>>/g
+const BOT_ACTION_TAG_RE = /<<<BOT_(?:MEMORY|DRAFT|HANDOFF|ROUTINE|ROUTINE_OFF):[\s\S]*?>>>/g
 const BOT_USER_MARKER = '=== 用户消息 ===\n'
 const BOT_TASK_MARKER = '=== 本次指令 ===\n'
 

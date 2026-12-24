@@ -28,13 +28,15 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AgentMark } from '../components/AgentMark'
-import { pickLocalPath, rpc, subscribeEvents } from '../lib/api'
+import { openExternalUrl, pickLocalPath, rpc, subscribeEvents } from '../lib/api'
 import { useDesktopI18n } from '../lib/i18n'
+import { uniqueCatalog } from '../lib/mcp-identity'
 import { getPlatformVisual, type PlatformVisual } from '../lib/platform-meta'
 import type {
   AcpAgentInfo,
   AuthOverviewResponse,
   CustomMcpPlugin,
+  GoogleStatus,
   MarketplacePlatformItem,
   MarketplaceSnapshot,
   McpCatalogItem,
@@ -56,7 +58,14 @@ interface MarketplaceViewProps {
 type ViewTab = 'discover' | 'installed'
 type CategoryFilter = 'all' | 'plugin' | 'skill' | 'mcp' | 'workflow'
 
-const BUILTIN_CORE_PLUGIN_IDS = new Set(['chrome-devtools', 'office-docs', 'github'])
+/** One sign-in covers them all; Gmail and the calendar are the ones people look for by name. */
+const GOOGLE_CARDS = [
+  { ids: ['gmail'], name: 'Gmail', enName: 'Gmail', glyph: 'M', bg: '#d93025', text: '读邮件、写回信，发送前问你。', enText: 'Reads mail and drafts replies. Asks before sending.' },
+  { ids: ['calendar'], name: 'Google 日历', enName: 'Google Calendar', glyph: '日', bg: '#1a73e8', text: '看日程、约时间。', enText: 'Checks your schedule and books time.' },
+  { ids: ['drive', 'docs', 'sheets', 'slides', 'tasks', 'people', 'chat'], name: 'Google 办公套件', enName: 'Google Workspace', glyph: 'G', bg: '#188038', text: '云端硬盘、文档、表格、幻灯片、待办、通讯录和 Chat。', enText: 'Drive, Docs, Sheets, Slides, Tasks, Contacts and Chat.' },
+]
+
+const BUILTIN_CORE_PLUGIN_IDS = new Set(['chrome-devtools', 'xcode', 'office-docs', 'github'])
 
 function PlatformBrandBadge({ platformId, vis }: { platformId: string; vis: PlatformVisual }) {
   if (platformId === 'x') {
@@ -166,7 +175,7 @@ function mcpCheckBadge(server: CustomMcpPlugin, isEn: boolean) {
   if (st === 'error') {
     return { label: isEn ? 'Check Failed' : '检测失败', bg: 'var(--danger-tint)', fg: 'var(--danger)' }
   }
-  return { label: isEn ? 'Soft-linked' : '已软链路', bg: 'var(--accent-soft)', fg: 'var(--accent)' }
+  return { label: isEn ? 'Ready' : '可用', bg: 'var(--accent-soft)', fg: 'var(--accent)' }
 }
 
 export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, onToast }: MarketplaceViewProps) {
@@ -222,16 +231,20 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
   // Skill preview modal
   const [skillPreview, setSkillPreview] = useState<{ name: string; sourceLabel: string; content: string } | null>(null)
 
+  const [google, setGoogle] = useState<GoogleStatus | null>(null)
+
   const refresh = useCallback(async (force = false) => {
     setLoading(true)
     try {
-      const [pRes, mRes, aRes] = await Promise.allSettled([
+      const [pRes, mRes, aRes, gRes] = await Promise.allSettled([
         rpc<WorkbenchSnapshot>(force ? 'plugins.refresh' : 'plugins.list'),
         rpc<MarketplaceSnapshot>(force ? 'marketplace.refresh' : 'marketplace.status'),
         rpc<AuthOverviewResponse>('auth.overview', { verifyOnline: false }),
+        rpc<{ google: GoogleStatus }>('google.status'),
       ])
       if (pRes.status === 'fulfilled') setSnap(pRes.value)
       if (mRes.status === 'fulfilled') setMarket(mRes.value)
+      if (gRes.status === 'fulfilled') setGoogle(gRes.value.google)
       if (aRes.status === 'fulfilled') setAuthGroups(aRes.value?.platforms || [])
     } catch (err) {
       onToast('error', t('加载市场数据失败', 'Failed to load marketplace'), err instanceof Error ? err.message : String(err))
@@ -250,6 +263,8 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
         } else if (ch === 'marketplace:updated') {
           const next = (ev as unknown as { marketplace?: MarketplaceSnapshot }).marketplace
           if (next) setMarket(next)
+        } else if (ch === 'google:updated') {
+          setGoogle((ev as unknown as { google: GoogleStatus }).google)
         }
       },
       () => {},
@@ -297,7 +312,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
         byId.set(fallback.id, fallback)
       }
     }
-    return [...byId.values()]
+    return uniqueCatalog([...byId.values()], snap.customPlugins)
   }, [market.catalog, snap.customPlugins, snap.mcpCatalog])
 
   const remoteWorkflows = useMemo(
@@ -318,12 +333,12 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
       const res = await rpc<{ importedCount: number }>('plugins.importDiscovered', { names })
       onToast(
         'success',
-        t(`已纳入 ${res.importedCount} 个 MCP 至 hsocial 统一统筹`, `Imported ${res.importedCount} MCP server(s) into hsocial`),
-        t('现可跨所有智能体按需共享、开关与检测工具', 'Now orchestrated across all agents with per-agent scopes.'),
+        t(`已共用 ${res.importedCount} 个 MCP`, `Now sharing ${res.importedCount} MCP server(s)`),
+        t('所有助理和智能体都能用了', 'Every assistant and agent can use it'),
       )
       await refresh(true)
     } catch (err) {
-      onToast('error', t('纳入统筹失败', 'Import failed'), err instanceof Error ? err.message : String(err))
+      onToast('error', t('没有共用成功', 'Could not share it'), err instanceof Error ? err.message : String(err))
     } finally {
       setImportingMcps(false)
     }
@@ -356,6 +371,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
     () => mergedMcpCatalog.filter((c) => matchQuery(c.name, c.enName, c.description, c.enDescription, c.author, c.category)),
     [mergedMcpCatalog, matchQuery],
   )
+  const googleCards = GOOGLE_CARDS.filter((c) => matchQuery('Google', c.name, c.enName, c.text, c.enText))
   const filteredSkills = useMemo(
     () => skills.filter((s) => matchQuery(s.name, s.slug, s.description, s.sourceLabel)),
     [skills, matchQuery],
@@ -429,12 +445,34 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
     } catch {}
   }
 
+  const handleGoogleSignIn = async () => {
+    setBusyId('google')
+    try {
+      openExternalUrl((await rpc<{ url: string }>('google.signIn')).url)
+    } catch (err) {
+      onToast('error', t('打不开 Google 登录', 'Could not open Google sign-in'), err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleGoogleSignOut = async () => {
+    setBusyId('google')
+    try {
+      setGoogle((await rpc<{ google: GoogleStatus }>('google.signOut')).google)
+    } catch (err) {
+      onToast('error', t('没有退出', 'Could not sign out'), err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const handleInstallCatalogMcp = async (item: McpCatalogItem) => {
     setBusyId(`cat:${item.id}`)
     try {
       const res = await rpc<{ plugin: CustomMcpPlugin }>('mcp.add', { catalogId: item.id })
       const added = res.plugin
-      onToast('success', t(`已添加 ${item.name}`, `Added ${item.enName}`), t('已自动软链路至所有本地智能体', 'Soft-linked to all local agents'))
+      onToast('success', t(`已添加 ${item.name}`, `Added ${item.enName}`), t('所有助理和智能体都能用了', 'Every assistant and agent can use it'))
       if (added && (added.missingEnvKeys?.length ?? 0) > 0) {
         const drafts: Record<string, string> = {}
         for (const k of added.missingEnvKeys || []) drafts[k] = ''
@@ -779,6 +817,35 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
     )
   }
 
+  const renderGoogleCard = (card: (typeof GOOGLE_CARDS)[number]) => {
+    const added = Boolean(google?.connected) && card.ids.every((id) => google!.services.find((service) => service.id === id)?.granted)
+    return (
+      <div key={card.name} className="rounded-[12px] border p-4 transition hover:border-[var(--border-strong)]" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] text-[13px] font-bold text-white" style={{ background: card.bg }}>{card.glyph}</div>
+            <div className="min-w-0">
+              <div className="truncate text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>{isEn ? card.enName : card.name}</div>
+              <div className="truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>google.com · MCP</div>
+            </div>
+          </div>
+          {added ? (
+            <button type="button" onClick={() => setViewTab('installed')} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
+              <Check size={11} />
+              {t('已添加', 'Added')}
+            </button>
+          ) : (
+            <button type="button" disabled={busyId === 'google' || !google} onClick={() => void handleGoogleSignIn()} className="hs-btn-ghost flex shrink-0 items-center gap-1 !h-7 !px-2.5 text-[11.5px]">
+              {busyId === 'google' || google?.signingIn ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+              <span>{google?.expired ? t('重新登录', 'Sign in again') : t('添加', 'Add')}</span>
+            </button>
+          )}
+        </div>
+        <p className="mt-2.5 line-clamp-2 text-[12px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{isEn ? card.enText : card.text}</p>
+      </div>
+    )
+  }
+
   const renderMcpCard = (item: McpCatalogItem) => {
     const vis = mcpVisual(item.id)
     const isBusy = busyId === `cat:${item.id}`
@@ -946,51 +1013,6 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
         {/* ==================== DISCOVER TAB ==================== */}
         {viewTab === 'discover' && (
           <>
-            {unimportedDiscoveredMcps.length > 0 && (
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 rounded-[13px] border px-4 py-3"
-                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
-                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                  >
-                    <PlugZap size={16} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {t(
-                        `检测到本机各 Agent 已安装 ${unimportedDiscoveredMcps.length} 个 MCP 服务器`,
-                        `Discovered ${unimportedDiscoveredMcps.length} MCP server(s) across your local agents`,
-                      )}
-                    </div>
-                    <div className="mt-0.5 truncate text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                      {unimportedDiscoveredMcps.slice(0, 6).map((m) => m.name).join(' · ')}
-                      {unimportedDiscoveredMcps.length > 6 ? ` +${unimportedDiscoveredMcps.length - 6}` : ''}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setViewTab('installed')}
-                    className="hs-btn-surface h-7.5 px-3 text-[12px]"
-                  >
-                    {t('查看详情', 'Review')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={importingMcps}
-                    onClick={() => void handleImportDiscoveredMcps('all')}
-                    className="hs-btn-primary flex h-7.5 items-center gap-1.5 px-3 text-[12px]"
-                  >
-                    {importingMcps ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                    <span>{t('一键纳入 hsocial 统筹', 'Orchestrate All')}</span>
-                  </button>
-                </div>
-              </div>
-            )}
             {/* Category Pills */}
             <div className="flex flex-wrap items-center gap-1.5">
               {categoryPills.map((pill) => {
@@ -1012,7 +1034,24 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
               })}
             </div>
 
-            {/* 1. Official Marketplace Plugins (dynamically loaded from hsocial-portal, zero hardcoding!) */}
+            {/* 1. MCP servers, shared by every assistant and agent */}
+            {(category === 'all' || category === 'mcp') && filteredMcp.length + googleCards.length > 0 && (
+              <section className="space-y-3">
+                <h3 className="flex items-center gap-2 text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  <Server size={15} style={{ color: 'var(--accent)' }} />
+                  <span>{t('MCP 服务器', 'MCP Servers')}</span>
+                  <span className="tabular text-[12px] font-normal" style={{ color: 'var(--text-tertiary)' }}>
+                    {filteredMcp.length + googleCards.length}
+                  </span>
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {googleCards.map(renderGoogleCard)}
+                  {filteredMcp.map(renderMcpCard)}
+                </div>
+              </section>
+            )}
+
+            {/* 2. Official Marketplace Plugins (dynamically loaded from hsocial-portal, zero hardcoding!) */}
             {(category === 'plugin' || (category === 'all' && filteredRemotePlugins.length + filteredBuiltinPlatforms.length > 0)) && (
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -1060,22 +1099,6 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                     )}
                   </div>
                 )}
-              </section>
-            )}
-
-            {/* 2. MCP Servers */}
-            {(category === 'all' || category === 'mcp') && filteredMcp.length > 0 && (
-              <section className="space-y-3">
-                <h3 className="flex items-center gap-2 text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  <Server size={15} style={{ color: 'var(--accent)' }} />
-                  <span>{t('MCP 服务器', 'MCP Servers')}</span>
-                  <span className="tabular text-[12px] font-normal" style={{ color: 'var(--text-tertiary)' }}>
-                    {filteredMcp.length}
-                  </span>
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredMcp.map(renderMcpCard)}
-                </div>
               </section>
             )}
 
@@ -1164,6 +1187,16 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
         {/* ==================== INSTALLED TAB ==================== */}
         {viewTab === 'installed' && (
           <div className="space-y-6">
+            {google?.connected && (
+              <section className="flex items-center justify-between gap-3 rounded-[12px] border px-4 py-3" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>Google</div>
+                  <div className="truncate text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{[google.email, google.services.filter((service) => service.granted).map((service) => service.name).join('、')].filter(Boolean).join(' · ')}</div>
+                </div>
+                <button type="button" disabled={busyId === 'google'} onClick={() => void handleGoogleSignOut()} className="hs-btn-surface h-7.5 shrink-0 px-3 text-[12px]">{t('退出登录', 'Sign out')}</button>
+              </section>
+            )}
+
             {/* Installed MCP Servers with Inspector */}
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
@@ -1185,9 +1218,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
 
               {snap.customPlugins.length === 0 ? (
                 <div className="rounded-[12px] border p-5 text-center text-[12.5px]" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-tertiary)' }}>
-                  {unimportedDiscoveredMcps.length > 0
-                    ? t('下方已自动发现你之前在各 Agent 安装的 MCP，点击「一键全部纳入统筹」即可由 hsocial 跨 Agent 统一管理。', 'Your existing agent MCPs are detected below — click Orchestrate All to unify them in hsocial.')
-                    : t('暂未添加 MCP 服务器。前往「发现」一键添加或点击右上角「+ 添加」。', 'No MCP servers configured yet.')}
+                  {t('暂未添加 MCP 服务器。前往「发现」一键添加或点击右上角「+ 添加」。', 'No MCP servers configured yet.')}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1274,7 +1305,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                             {installedAgents.length > 0 && (
                               <div>
                                 <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                  {t('生效智能体（留空则所有智能体共享软链路）', 'Target Agents (empty = all agents)')}
+                                  {t('生效智能体（留空则所有智能体共用）', 'Target Agents (empty = all agents)')}
                                 </div>
                                 <div className="flex flex-wrap gap-1.5">
                                   {installedAgents.map((ag) => {
@@ -1392,26 +1423,15 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {t('各 Agent 已发现的 MCP · 统一统筹', 'Discovered Agent MCPs · Unified Hub')} ({discoveredMcps.length})
+                      {t('来自各智能体的 MCP', 'MCPs from your agents')} ({discoveredMcps.length})
                     </h3>
                     <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
                       {t(
-                        '自动聚合 Claude Code / Codex / Kimi Code / Antigravity 本地配置；纳入统筹后可让任意 Agent 共享，且自动避免同引擎重复挂载。',
-                        'Auto-aggregated from Claude Code, Codex, Kimi Code, and Antigravity configs; orchestrate once to share across agents without duplicate injection.',
+                        '装在任何一个智能体里的 MCP 都会自动共用，同一个只运行一份。',
+                        'An MCP installed in any agent is shared automatically, and each one runs only once.',
                       )}
                     </p>
                   </div>
-                  {unimportedDiscoveredMcps.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={importingMcps}
-                      onClick={() => void handleImportDiscoveredMcps('all')}
-                      className="hs-btn-primary flex h-7.5 items-center gap-1.5 px-3 text-[12px]"
-                    >
-                      {importingMcps ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                      <span>{t(`一键全部纳入统筹 (${unimportedDiscoveredMcps.length})`, `Orchestrate All (${unimportedDiscoveredMcps.length})`)}</span>
-                    </button>
-                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1471,7 +1491,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                         ) : item.imported ? (
                           <span className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium" style={{ background: 'var(--success-tint)', color: 'var(--success)' }}>
                             <Check size={11} />
-                            <span>{t('已统筹', 'Managed')}</span>
+                            <span>{t('已共用', 'Shared')}</span>
                           </span>
                         ) : (
                           <button
@@ -1480,7 +1500,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                             onClick={() => void handleImportDiscoveredMcps([item.name])}
                             className="hs-btn-surface h-7 px-2.5 text-[11.5px]"
                           >
-                            {t('纳入统筹', 'Orchestrate')}
+                            {t('重新共用', 'Share again')}
                           </button>
                         )}
                       </div>
@@ -1649,7 +1669,7 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                     className="hs-btn-primary flex items-center gap-1.5 !h-8 !px-3.5 text-[12.5px]"
                   >
                     {savingMcp && <Loader2 size={13} className="animate-spin" />}
-                    <span>{t('添加并软链路', 'Add & Soft-link')}</span>
+                    <span>{t('添加', 'Add')}</span>
                   </button>
                 </div>
               </div>

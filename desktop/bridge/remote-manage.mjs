@@ -112,6 +112,13 @@ const METHODS = {
     result: () => ({ ok: true }),
   }),
 
+  // Google for the assistant on this computer. The browser runs on the caller; the grant stays here.
+  'google.status': read('confirm_writes', { params: only() }),
+  // Whoever may talk to the assistant may connect an account for it.
+  'google.begin': write({ grant: 'confirm_writes', params: only('redirectUri', 'client') }),
+  'google.finish': write({ grant: 'confirm_writes', params: only('state', 'code'), timeoutMs: 40_000 }),
+  'google.signOut': write({ params: only() }),
+
   // Agents
   'acp.checkAgentUpdates': read('confirm_writes', { timeoutMs: SLOW_MS }),
   'acp.installAgent': write({ timeoutMs: SLOW_MS }),
@@ -123,12 +130,25 @@ const METHODS = {
   // API providers. A key can be sent in but is never sent back, only its last four characters.
   'providers.list': read('confirm_writes', { params: only() }),
   'providers.save': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }) }),
+  'providers.connect': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }), timeoutMs: 40_000 }),
   'providers.use': write({ params: only('agentId', 'id') }),
   'providers.adopt': write({ params: only('agentId') }),
   'providers.remove': write({ params: only('agentId', 'id') }),
   'providers.move': write({ params: only('agentId', 'id', 'delta') }),
   'providers.test': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'base', 'key', 'protocol']) }) }),
   'providers.importCcSwitch': write({ params: only() }),
+
+  // Official sign-in of an agent. Shows the page and one-time code, never the credentials.
+  'agentLogin.start': write({ params: (p) => ({ agentId: p.agentId, remote: true }) }),
+  'agentLogin.status': write({ params: only('agentId') }),
+  'agentLogin.submit': write({ params: only('agentId', 'code') }),
+  'agentLogin.cancel': write({ params: only('agentId') }),
+
+  // What the agents on this computer remember
+  'memory.list': read('confirm_writes', { params: only() }),
+  'memory.save': write({ params: only('id', 'text', 'projectId') }),
+  'memory.remove': write({ params: only('id') }),
+  'memory.enable': write({ params: only('enabled') }),
 
   // Projects and source files
   'projects.list': read('full', { params: only(), result: (r) => ({ projects: (r.projects || []).map(project) }) }),

@@ -37,7 +37,6 @@ import { useDesktopI18n } from '../lib/i18n'
 import { formatCount, getPlatformVisual } from '../lib/platform-meta'
 import type {
   AcpAgentInfo,
-  AgentPlan,
   AcpEntry,
   AcpPermissionMode,
   AcpSessionDetail,
@@ -57,7 +56,10 @@ import {
   attachmentTarget,
   extractPreviewableFilesFromText,
   isPreviewableFileReference,
+  uniqueFileTargets,
 } from '../lib/file-preview-utils'
+import { groupSteps, summarizeTools, unwrapShellCommand } from '../lib/step-format'
+import { PlanBar, ThinkingBars, ThoughtText, ToolGroup } from '../components/TurnSteps'
 import { extractLinksFromText, splitTextWithLinks } from '../lib/link-utils'
 import { parseQuotedUserMessage } from '../lib/selection-quote'
 import {
@@ -1166,8 +1168,8 @@ function formatDurationSec(ms: number | undefined, isEn: boolean): string {
   return isEn ? `${min}m ${rem}s` : `${min} 分 ${rem} 秒`
 }
 
-/** Steps shown while a turn runs. Older ones stay behind a button, so the thread stops growing. */
-const LIVE_STEPS = 8
+/** Rows shown while a turn runs. Older ones stay behind a button, so the thread stops growing. */
+const LIVE_STEPS = 6
 
 function TurnStepsBlock({
   entries,
@@ -1180,8 +1182,11 @@ function TurnStepsBlock({
   onSelectItem,
   onCopyCode,
   onRunCommand,
+  live,
 }: {
   entries: StepEntry[]
+  /** Time and tokens of the running turn, shown here while this block is the newest one. */
+  live?: ReactNode
   onCopyCode?: (code: string) => void
   onRunCommand?: (command: string) => Promise<boolean>
   isLatestActive: boolean
@@ -1193,34 +1198,24 @@ function TurnStepsBlock({
   onSelectItem?: (item: Record<string, unknown>, platformId: string) => void
 }) {
   const { isEn, t } = useDesktopI18n()
-  const hasRunningTool = entries.some((e) => e.kind === 'tool' && e.status === 'running')
-  const activeStreamingThought = entries.find((e): e is ThoughtEntry => e.kind === 'thought' && Boolean(e.streaming))
-  const isActivelyWorking = isLatestActive || hasRunningTool || Boolean(activeStreamingThought)
+  const activeStreamingThought = entries.some((e) => e.kind === 'thought' && Boolean(e.streaming))
+  const toolEntries = entries.filter((e): e is ToolEntry => e.kind === 'tool')
+  const steps = useMemo(() => groupSteps(entries), [entries])
+  const toolSteps = steps.flatMap((step) => (step.kind === 'tools' ? step.tools : []))
+  const hasRunningTool = toolSteps.some((e) => e.status === 'running')
+  const isActivelyWorking = !turnFinished && turnPhase !== 'writing' && (isLatestActive || hasRunningTool || activeStreamingThought)
 
   const [manualOpen, setManualOpen] = useState<boolean | null>(null)
   // First step on screen while the turn runs. Null follows the newest steps.
   const [firstShown, setFirstShown] = useState<number | null>(null)
   const [showLiveDatasets, setShowLiveDatasets] = useState(false)
-  const thoughtBoxRef = useRef<HTMLDivElement | null>(null)
-  const thoughtStickyRef = useRef(true)
 
   // Open for the whole turn and folded once when it ends. Folding for every note the agent writes
   // between two tools would make the thread jump each time.
   const isOpen = manualOpen ?? !turnFinished
-  const firstStep = turnFinished ? 0 : Math.min(firstShown ?? Infinity, Math.max(0, entries.length - LIVE_STEPS))
+  const firstStep = turnFinished ? 0 : Math.min(firstShown ?? Infinity, Math.max(0, steps.length - LIVE_STEPS))
 
-  const toolEntries = entries.filter((e): e is ToolEntry => e.kind === 'tool')
-  const thoughtEntries = entries.filter((e): e is ThoughtEntry => e.kind === 'thought')
-  const interimNotes = entries.filter((e): e is AssistantStepEntry => e.kind === 'assistant')
-  const hasVisibleNarrative = thoughtEntries.length > 0 || interimNotes.length > 0 || toolEntries.length > 0
-
-  // Auto-scroll live thought viewport only when user hasn't scrolled up to read earlier thought lines
-  const latestThoughtLen = thoughtEntries[thoughtEntries.length - 1]?.text.length ?? 0
-  useEffect(() => {
-    if (!isOpen || !activeStreamingThought || !thoughtStickyRef.current) return
-    const el = thoughtBoxRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [isOpen, activeStreamingThought, latestThoughtLen])
+  const hasVisibleNarrative = steps.length > 0
 
   const deliveredDatasets = useMemo(() => {
     const list: CollectedDataset[] = []
@@ -1237,34 +1232,20 @@ function TurnStepsBlock({
     return list
   }, [toolEntries, datasetsById])
 
-  const totalThoughtMs = thoughtEntries.reduce((sum, th) => sum + (th.durationMs || 0), 0)
-  const thoughtDurStr = formatDurationSec(totalThoughtMs, isEn)
+  const thoughtMs = entries.reduce((sum, e) => sum + (e.kind === 'thought' ? e.durationMs || 0 : 0), 0)
+  const thoughtDurStr = formatDurationSec(thoughtMs, isEn)
+  const activeLabel = turnPhase === 'approval' ? t('等你确认', 'Waiting for you')
+    : hasRunningTool || turnPhase === 'tool' ? t('正在执行', 'Working')
+    : activeStreamingThought || turnPhase === 'thinking' ? t('正在思考', 'Thinking') : t('正在处理', 'Working')
 
   const summaryParts: string[] = []
-  if (activeStreamingThought || (isLatestActive && turnPhase === 'thinking')) {
-    summaryParts.push(t('正在深度思考…', 'Thinking…'))
-  } else if (thoughtEntries.length > 0) {
-    summaryParts.push(
-      thoughtDurStr ? t(`已思考 ${thoughtDurStr}`, `Thought for ${thoughtDurStr}`) : t('已思考', 'Thought'),
-    )
+  if (!isActivelyWorking && entries.some((e) => e.kind === 'thought')) {
+    summaryParts.push(thoughtDurStr ? t(`思考了 ${thoughtDurStr}`, `Thought for ${thoughtDurStr}`) : t('已思考', 'Thought'))
   }
-  if (hasRunningTool) {
-    summaryParts.push(
-      t(
-        `正在执行工具（${toolEntries.length}）…`,
-        `Running tools (${toolEntries.length})…`,
-      ),
-    )
-  } else if (toolEntries.length > 0) {
-    summaryParts.push(
-      t(
-        `${toolEntries.length} 次工具调用`,
-        `${toolEntries.length} tool call${toolEntries.length > 1 ? 's' : ''}`,
-      ),
-    )
-  }
-  if (interimNotes.length > 0) {
-    summaryParts.push(t(`${interimNotes.length} 条过程说明`, `${interimNotes.length} note${interimNotes.length > 1 ? 's' : ''}`))
+  if (toolSteps.length > 0) {
+    summaryParts.push(isActivelyWorking
+      ? t(`已完成 ${toolSteps.filter((e) => e.status !== 'running').length} 步`, `${toolSteps.filter((e) => e.status !== 'running').length} steps done`)
+      : summarizeTools(toolSteps, isEn))
   }
   if (deliveredDatasets.length > 0) {
     const totalRows = deliveredDatasets.reduce((s, d) => s + d.count, 0)
@@ -1286,24 +1267,24 @@ function TurnStepsBlock({
         style={{ color: 'var(--thread-muted)' }}
       >
         <span className="flex w-3.5 shrink-0 items-center justify-center">
-          {isActivelyWorking && turnPhase !== 'writing' ? (
-            <span className="ks-turn-dot h-2 w-2 rounded-full" style={{ background: 'var(--attention-dot)' }} />
-          ) : !hasVisibleNarrative ? (
+          {isActivelyWorking ? <ThinkingBars /> : !hasVisibleNarrative ? (
             <CheckCircle2 size={13} style={{ color: 'var(--success)' }} />
           ) : (
             <ChevronRight size={13.5} className={`transition-transform ${isOpen ? 'rotate-90' : ''}`} />
           )}
         </span>
-        <span className="truncate font-medium">
-          {summaryParts.join(' · ') || t('处理完成', 'Completed')}
+        {isActivelyWorking && <span className="ks-think-shimmer shrink-0 font-medium" role="status">{activeLabel}</span>}
+        <span className="truncate" style={{ fontWeight: isActivelyWorking ? 400 : 500 }}>
+          {summaryParts.join(' · ') || (isActivelyWorking ? '' : t('处理完成', 'Completed'))}
         </span>
+        {isActivelyWorking && live}
       </button>
 
       {isOpen && hasVisibleNarrative && (
         <div
           data-quotable-source={t('AI 执行过程', 'AI Execution Step')}
           data-quotable-kind="tool"
-          className="ks-step-rail mt-1 space-y-0.5"
+          className="ks-step-rail mt-0.5 space-y-px"
         >
           {firstStep > 0 && (
             <button
@@ -1315,113 +1296,25 @@ function TurnStepsBlock({
               {t(`显示之前的 ${firstStep} 步`, `Show ${firstStep} earlier step${firstStep > 1 ? 's' : ''}`)}
             </button>
           )}
-          {entries.slice(firstStep).map((e) => {
+          {steps.slice(firstStep).map((step) => {
+            // Reading one step keeps it on screen while newer ones arrive.
+            const hold = () => { if (!turnFinished) setFirstShown(firstStep) }
+            if (step.kind === 'tools') return <ToolGroup key={step.id} tools={step.tools} onOpen={hold} />
+            const e = step.entry
             if (e.kind === 'thought') {
-              const isStreamingThis = Boolean(e.streaming)
               return (
-                <div
-                  key={e.id}
-                  ref={isStreamingThis ? thoughtBoxRef : undefined}
-                  onScroll={
-                    isStreamingThis
-                      ? (ev) => {
-                          const el = ev.currentTarget
-                          thoughtStickyRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28
-                        }
-                      : undefined
-                  }
-                  className={`whitespace-pre-wrap px-2 py-1 text-[12.5px] leading-[1.6] ${
-                    turnFinished ? '' : 'max-h-[112px] overflow-y-auto'
-                  }`}
-                  style={{ color: 'var(--thread-quiet)' }}
-                >
-                  <InlineEmphasis text={e.text} />
-                </div>
+                <ThoughtText key={e.id} streaming={Boolean(e.streaming)} length={e.text.length}>
+                  <InlineEmphasis text={e.text.trim().replace(/\n{2,}/g, '\n')} />
+                </ThoughtText>
               )
             }
-
-            if (e.kind === 'assistant') {
-              return (
-                <div
-                  key={e.id}
-                  className="px-2 py-1 text-[12.5px] leading-[1.6]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {e.text.includes('```')
-                    ? <HsocialMarkdownProse text={e.text} onCopy={onCopyCode} onRunCommand={onRunCommand} />
-                    : <InlineEmphasis text={e.text} />}
-                </div>
-              )
-            }
-
-            if (e.kind === 'tool') {
-              const isRun = e.status === 'running'
-              const isErr = e.status === 'error'
-              const detailText = (e.output || '').trim()
-              const cmdLine = unwrapShellCommand((e.command || '').trim())
-              const titleText = unwrapShellCommand((e.title || '').trim())
-              const showCmd = cmdLine && cmdLine !== titleText
-              const outLines = detailText ? detailText.split('\n').length : 0
-              const outPreview = detailText ? detailText.split('\n').map((l) => l.trim()).filter(Boolean).slice(-1)[0] || '' : ''
-              return (
-                <details
-                  key={e.id}
-                  data-quotable-source={titleText || t('工具输出', 'Tool Output')}
-                  data-quotable-kind="tool"
-                  className="group/tool text-[12px]"
-                  // Reading one step keeps it on screen while newer ones arrive.
-                  onToggle={(ev) => { if (ev.currentTarget.open && !turnFinished) setFirstShown(firstStep) }}
-                >
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-[7px] px-2 py-1 select-none hover:bg-[var(--bg-hover)]">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      {isRun ? (
-                        <Loader2 size={12} className="shrink-0 animate-spin" style={{ color: 'var(--send)' }} />
-                      ) : isErr ? (
-                        <AlertCircle size={12} className="shrink-0" style={{ color: 'var(--danger)' }} />
-                      ) : (
-                        <Check size={12} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                      )}
-                      <span className="truncate font-mono-code text-[11.5px]" style={{ color: isRun ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                        {titleText || cmdLine || t('执行工具', 'Tool call')}
-                      </span>
-                      {outPreview && !isRun && (
-                        <span className="hidden min-w-0 truncate text-[11px] @[560px]:inline" style={{ color: isErr ? 'var(--danger)' : 'var(--text-tertiary)' }}>
-                          → {outPreview.slice(0, 120)}
-                        </span>
-                      )}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                      {outLines > 0 && <span className="tabular">{t(`${outLines} 行`, `${outLines} lines`)}</span>}
-                      {typeof e.durationMs === 'number' && e.durationMs > 0 && (
-                        <span className="tabular">{e.durationMs >= 1000 ? `${(e.durationMs / 1000).toFixed(1)}s` : `${e.durationMs}ms`}</span>
-                      )}
-                      {(detailText || showCmd) && (
-                        <ChevronRight size={11.5} className="transition-transform group-open/tool:rotate-90" />
-                      )}
-                    </span>
-                  </summary>
-                  {(detailText || showCmd) && (
-                    <div className="space-y-1.5 py-1 pr-2 pl-[26px]">
-                      {showCmd && (
-                        <div className="font-mono-code break-all text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          $ {cmdLine}
-                        </div>
-                      )}
-                      {detailText && (
-                        <pre
-                          className="font-mono-code max-h-[200px] overflow-auto whitespace-pre-wrap break-words rounded-[6px] p-2 text-[11px] leading-relaxed"
-                          style={{ background: 'var(--bg-code-block)', color: 'var(--text-secondary)' }}
-                        >
-                          {detailText}
-                        </pre>
-                      )}
-                    </div>
-                  )}
-                </details>
-              )
-            }
-
-            return null
+            return (
+              <div key={e.id} className="px-1.5 py-1 text-[13px] leading-[1.6]" style={{ color: 'var(--text-primary)' }}>
+                {e.text.includes('```')
+                  ? <HsocialMarkdownProse text={e.text} onCopy={onCopyCode} onRunCommand={onRunCommand} />
+                  : <InlineEmphasis text={e.text.trim()} />}
+              </div>
+            )
           })}
         </div>
       )}
@@ -1703,6 +1596,32 @@ export function SessionView({
   }
   const retry = running && turnPhase !== 'approval' ? session.retry : undefined
   const retryCode = retry?.status ? ` (HTTP ${retry.status})` : ''
+  /** Files the same turn already lists above its reply. */
+  const listedFiles = (at: number) => {
+    const paths: string[] = []
+    for (let i = at - 1; i >= 0; i--) {
+      const block = blocks[i]
+      if (block.kind === 'steps') paths.push(...touchedFilesFromSteps(block.entries).map((f) => f.path))
+      else if (block.entry.kind === 'user') break
+    }
+    return paths
+  }
+  // The newest steps block carries the status itself; a second line below would say the same.
+  const lastBlock = blocks[blocks.length - 1]
+  const stepsAreLive = lastBlock?.kind === 'steps' && turnPhase !== 'writing'
+  const liveInfo = telemetry?.live ? (
+    <span className="tabular flex shrink-0 items-center gap-2 text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+      <span>{formatDurationCompact(telemetry.live.elapsedMs)}</span>
+      {telemetry.live.outputTokens > 0 && (
+        <span title={t('流式文本估算，回合结束后显示 Agent 返回的真实用量', 'Streaming estimate; real usage appears when the agent reports it')}>
+          ≈ {formatCompactTokens(telemetry.live.outputTokens)} tok
+        </span>
+      )}
+    </span>
+  ) : null
+  const lastUserAt = Date.parse([...session.entries].reverse().find((e) => e.kind === 'user')?.at ?? '') || 0
+  // Steps of an earlier request say nothing about this one.
+  const currentPlan = session.plan && (!session.plan.updatedAt || session.plan.updatedAt >= lastUserAt) ? session.plan : null
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
@@ -1797,6 +1716,8 @@ export function SessionView({
           )}
         </div>
       )}
+
+      {currentPlan && <PlanBar key={session.id} plan={currentPlan} running={running} />}
 
       {/* Inline Sub-Agent Delegation Drawer */}
       {delegateOpen && onDelegateSubAgent && (
@@ -1998,6 +1919,7 @@ export function SessionView({
                     isLatestActive={isLast && running}
                     turnFinished={block.turnFinished}
                     turnPhase={isLast ? turnPhase : 'idle'}
+                    live={isLast && running ? liveInfo : undefined}
                     datasetsById={datasetsById}
                     onInspectDataset={onInspectDatasetInBoard}
                     onOpenFullDataset={onOpenFullDataset}
@@ -2281,39 +2203,14 @@ export function SessionView({
                     onRunCommand={onRunCommand}
                   />
                   {previewFiles.length > 0 && onPreviewFile && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {previewFiles.map((fileRef) => {
-                        const shortName = fileRef.replace(/^file:\/\//, '').split('/').pop() || fileRef
-                        const ext = (shortName.split('.').pop() || '').toUpperCase()
-                        return (
-                          <button
-                            key={fileRef}
-                            type="button"
-                            onClick={() => onPreviewFile(fileRef)}
-                            className="flex cursor-pointer items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[12px] transition hover:bg-[var(--bg-hover)]"
-                            style={{
-                              background: 'var(--bg-card)',
-                              borderColor: 'var(--border-default)',
-                              boxShadow: 'var(--shadow-card)',
-                            }}
-                          >
-                            <span
-                              className="rounded px-1.5 py-0.5 font-mono-code text-[10px] font-bold"
-                              style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}
-                            >
-                              {ext}
-                            </span>
-                            <span className="max-w-[240px] truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                              {shortName}
-                            </span>
-                            <span className="flex items-center gap-1 text-[11px] font-medium" style={{ color: 'var(--control-on)' }}>
-                              <Eye size={12} />
-                              <span>右侧栏预览</span>
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <ReplyFiles
+                      files={previewFiles}
+                      session={session}
+                      local={executionHostId === 'local'}
+                      settled={!entry.streaming}
+                      listed={listedFiles(idx)}
+                      onOpen={onPreviewFile}
+                    />
                   )}
                   <div
                     data-select-none
@@ -2375,15 +2272,8 @@ export function SessionView({
             })
           )}
 
-          {session.plan && session.plan.entries.length > 0 && (() => {
-            const lastUser = [...session.entries].reverse().find((e) => e.kind === 'user')
-            const lastUserAt = lastUser ? Date.parse(lastUser.at) : 0
-            const fresh = running || !session.plan.updatedAt || !lastUserAt || session.plan.updatedAt >= lastUserAt
-            return fresh ? <AgentPlanCard plan={session.plan} running={running} /> : null
-          })()}
-
           {/* Live TurnStatus & Streaming Token Speed Bar */}
-          {running && turnPhase !== 'idle' && (
+          {running && turnPhase !== 'idle' && !(stepsAreLive && !retry && turnPhase !== 'approval') && (
             <div
               className={`flex flex-wrap items-center justify-between gap-2 text-[12px] ${
                 retry || turnPhase === 'approval' ? 'rounded-[11px] border px-3 py-2' : 'px-1.5'
@@ -2395,30 +2285,16 @@ export function SessionView({
               }}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="ks-turn-dot h-2 w-2 shrink-0 rounded-full"
-                  style={{
-                    background: retry || turnPhase === 'approval' ? 'var(--warning)' : 'var(--attention-dot)',
-                  }}
-                />
+                {retry || turnPhase === 'approval'
+                  ? <span className="ks-turn-dot h-2 w-2 shrink-0 rounded-full" style={{ background: 'var(--warning)' }} />
+                  : <ThinkingBars />}
                 <span className="font-medium" style={{ color: 'var(--text-primary)' }} role="status">
                   {retry ? t(
                     `模型服务暂时不可用${retryCode}，第 ${retry.attempt} 次重试中。可停止后切换模型。`,
                     `Model service unavailable${retryCode}. Retry ${retry.attempt} in progress. Stop to switch models.`,
                   ) : phaseLabel[turnPhase]}
                 </span>
-                {telemetry?.live && !retry && (
-                  <span className="tabular flex items-center gap-2 text-[11.5px]">
-                    {telemetry.live.outputTokens > 0 && (
-                      <span title={t('流式文本估算，回合结束后显示 Agent 返回的真实用量', 'Streaming estimate; real usage appears when the agent reports it')}>
-                        ≈ {formatCompactTokens(telemetry.live.outputTokens)} tok
-                      </span>
-                    )}
-                    <span style={{ color: 'var(--text-tertiary)' }}>
-                      {formatDurationCompact(telemetry.live.elapsedMs)}
-                    </span>
-                  </span>
-                )}
+                {!retry && liveInfo}
               </div>
             </div>
           )}
@@ -2525,13 +2401,6 @@ export function SessionView({
   )
 }
 
-/** Strip `/bin/zsh -lc '…'` / `bash -c "…"` wrappers so the step shows what actually ran. */
-export function unwrapShellCommand(cmd: string): string {
-  const m = cmd.match(/^(?:\/(?:usr\/)?bin\/)?(?:ba|z|fi)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/)
-  if (!m) return cmd
-  return m[2].replace(m[1] === '"' ? /\\"/g : /'\\''/g, m[1]).trim()
-}
-
 /** Render `**bold**` and `` `code` `` inside reasoning/notes without a full markdown pass. */
 function InlineEmphasis({ text }: { text: string }) {
   const parts = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
@@ -2550,60 +2419,49 @@ function InlineEmphasis({ text }: { text: string }) {
   )
 }
 
-/** The agent's own step list (ACP plan / Codex plan / todo list), as reported. */
-function AgentPlanCard({ plan, running }: { plan: AgentPlan; running: boolean }) {
+/** Files a reply offers: each real file once, and only files that exist. */
+function ReplyFiles({ files, session, local, settled, listed, onOpen }: {
+  files: string[]
+  session: AcpSessionDetail
+  local: boolean
+  settled: boolean
+  listed: string[]
+  onOpen: (target: string) => void
+}) {
   const { t } = useDesktopI18n()
-  const [open, setOpen] = useState(true)
-  const done = plan.entries.filter((e) => e.status === 'completed').length
-  const total = plan.entries.length
+  const project = session.projectId ? { id: session.projectId, path: session.projectPath } : null
+  const unique = uniqueFileTargets(files, project, session.id, listed)
+  const key = unique.map((f) => f.target).join('\n')
+  const [missing, setMissing] = useState<string[]>([])
+  useEffect(() => {
+    if (!local || !settled || !key) return
+    let live = true
+    rpc<{ missing: string[] }>('files.probe', { targets: key.split('\n') }).then((res) => { if (live) setMissing(res.missing) }).catch(() => {})
+    return () => { live = false }
+  }, [key, local, settled])
+  const shown = unique.filter((f) => !missing.includes(f.target))
+  if (!shown.length) return null
   return (
-    <div className="my-2 rounded-[11px] border text-[12.5px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left"
-        style={{ color: 'var(--text-secondary)' }}
-      >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{t('执行计划', 'Plan')}</span>
-        <span className="tabular text-[11.5px]">{done}/{total}</span>
-        <span className="ml-auto h-1 w-24 overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
-          <span className="block h-full rounded-full transition-all" style={{ width: `${total ? (done / total) * 100 : 0}%`, background: 'var(--success)' }} />
-        </span>
-      </button>
-      {open && (
-        <div className="space-y-1 border-t px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
-          {plan.explanation && (
-            <div className="pb-1 text-[12px] leading-relaxed" style={{ color: 'var(--thread-quiet)' }}>{plan.explanation}</div>
-          )}
-          {plan.entries.map((entry, i) => {
-            const active = entry.status === 'in_progress'
-            const complete = entry.status === 'completed'
-            return (
-              <div key={i} className="flex items-start gap-2 leading-[1.55]">
-                <span className="mt-[3px] flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                  {complete ? (
-                    <CheckCircle2 size={13} style={{ color: 'var(--success)' }} />
-                  ) : active && running ? (
-                    <Loader2 size={12} className="animate-spin" style={{ color: 'var(--send)' }} />
-                  ) : (
-                    <span className="h-2.5 w-2.5 rounded-full border" style={{ borderColor: active ? 'var(--send)' : 'var(--border-strong, var(--border-default))' }} />
-                  )}
-                </span>
-                <span
-                  style={{
-                    color: complete ? 'var(--text-tertiary)' : active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    textDecoration: complete ? 'line-through' : undefined,
-                    fontWeight: active ? 600 : 400,
-                  }}
-                >
-                  {entry.content}
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      )}
+    <div className="flex flex-wrap items-center gap-2 pt-1">
+      {shown.map(({ ref, target }) => {
+        const name = target.split('/').pop() || target
+        return (
+          <button
+            key={target}
+            type="button"
+            onClick={() => onOpen(ref)}
+            title={t('在右侧预览', 'Open in the preview')}
+            className="flex max-w-full cursor-pointer items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[12px] transition hover:bg-[var(--bg-hover)]"
+            style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}
+          >
+            <span className="rounded px-1.5 py-0.5 font-mono-code text-[10px] font-bold" style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}>
+              {(name.split('.').pop() || '').toUpperCase()}
+            </span>
+            <span className="max-w-[260px] truncate font-medium" style={{ color: 'var(--text-primary)' }}>{name}</span>
+            <Eye size={13} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+          </button>
+        )
+      })}
     </div>
   )
 }
