@@ -1,4 +1,4 @@
-﻿; hsocial English NSIS installer copy (UTF-8 with BOM)
+; hsocial English NSIS installer copy (UTF-8 with BOM)
 LangString hsocialWelcomeTitle ${LANG_ENGLISH} "Welcome to ${PRODUCTNAME} ${VERSION}"
 LangString hsocialWelcomeText ${LANG_ENGLISH} "Setup will install ${PRODUCTNAME} Desktop Workbench and its local runtime on your Windows PC.$\r$\n$\r$\nYour private cross-device AI Agent command center: unify multiple AI coding agents, built-in terminal and browser, and Noise IK end-to-end encrypted device mesh with zero cloud accounts.$\r$\n$\r$\nClick Next to continue."
 LangString hsocialFinishTitle ${LANG_ENGLISH} "${PRODUCTNAME} is Ready"

@@ -1,4 +1,4 @@
-﻿; hsocial Windows NSIS MUI2 visual styling & bilingual welcome/finish copy hooks.
+; hsocial Windows NSIS MUI2 visual styling & bilingual welcome/finish copy hooks.
 ; Included by Tauri's installer.nsi right after `!define TAURIDIR "..."`.
 ; Note: `${PRODUCTNAME}` and `${VERSION}` are defined AFTER this file is included,
 ; so all localized strings are referenced via `$(...)` LangString keys defined in

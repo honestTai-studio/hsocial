@@ -97,14 +97,14 @@ test('Windows NSIS and WiX bitmaps and icons match exact 24-bit BMP / multi-res 
   }
 })
 
-test('Windows NSIS hooks and bilingual language files have UTF-8 BOM and complete LangStrings', () => {
+test('Windows NSIS hooks and bilingual language files are clean UTF-8 without BOM and have complete LangStrings', () => {
   const nsis = tauriConf.bundle?.windows?.nsis
   assert.deepEqual(nsis.languages, ['English', 'SimpChinese'])
   assert.equal(nsis.displayLanguageSelector, false)
 
   const hooksPath = path.join(TAURI_DIR, nsis.installerHooks)
   const hooksRaw = fs.readFileSync(hooksPath)
-  assert.equal(hooksRaw.subarray(0, 3).toString('hex'), 'efbbbf', 'hooks.nsh must have UTF-8 BOM')
+  assert.notEqual(hooksRaw.subarray(0, 3).toString('hex'), 'efbbbf', 'hooks.nsh must not carry a leading BOM')
 
   const requiredKeys = [
     'hsocialWelcomeTitle',
@@ -122,7 +122,9 @@ test('Windows NSIS hooks and bilingual language files have UTF-8 BOM and complet
     assert.ok(rel, `missing customLanguageFiles.${lang}`)
     const full = path.join(TAURI_DIR, rel)
     const raw = fs.readFileSync(full)
-    assert.equal(raw.subarray(0, 3).toString('hex'), 'efbbbf', `${rel} must have UTF-8 BOM`)
+    // Tauri bundler prepends its own UTF-8 BOM when emitting custom language files;
+    // a source BOM produces a double BOM (`Invalid command: "\uFEFF;"`) in makensis.
+    assert.notEqual(raw.subarray(0, 3).toString('hex'), 'efbbbf', `${rel} must not carry a leading BOM`)
     const text = raw.toString('utf8')
     for (const key of requiredKeys) {
       assert.match(text, new RegExp(`LangString\\s+${key}\\b`), `${rel} missing LangString ${key}`)

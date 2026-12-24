@@ -1,4 +1,4 @@
-﻿; hsocial Simplified Chinese (简体中文) NSIS installer copy (UTF-8 with BOM)
+; hsocial Simplified Chinese (简体中文) NSIS installer copy (UTF-8 with BOM)
 LangString hsocialWelcomeTitle ${LANG_SIMPCHINESE} "欢迎安装 ${PRODUCTNAME} ${VERSION}"
 LangString hsocialWelcomeText ${LANG_SIMPCHINESE} "此向导将在你的 Windows 电脑上安装 ${PRODUCTNAME} 桌面工作台与本地运行时。$\r$\n$\r$\n私有跨设备 AI Agent 指挥中心：统一调度多款 AI 智能体、内置终端与浏览器、支持 Noise IK 端到端加密跨设备互联，零云端账号绑定。$\r$\n$\r$\n点击「下一步」继续安装。"
 LangString hsocialFinishTitle ${LANG_SIMPCHINESE} "${PRODUCTNAME} 已安装完成"
