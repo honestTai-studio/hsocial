@@ -1,45 +1,73 @@
 <div align="center">
 
-<img src="desktop/src-tauri/icons/128x128@2x.png" width="92" height="92" alt="hsocial logo" />
+<img src="desktop/src-tauri/icons/128x128@2x.png" width="88" height="88" alt="hsocial logo" />
 
 # hsocial
 
 ### 你的私有跨设备 AI Agent 指挥中心
 
-**在电脑、Linux 服务器与手机之间统一调度 Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode —— 内置 4K/60fps 硬件远程桌面、本地隐私语音输入、后台静默电脑操控、26 工具 stdio MCP，零云端锁定。**
+**用一个工作台，把 Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 与 OpenCode 统一调度到你的 Mac、Windows、Linux 服务器和 iPhone —— 端到端加密，零云端锁定。**
 
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p>
-  <a href="https://hsocial.app"><img src="https://img.shields.io/badge/官网-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="官网" /></a>
-  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=最新版本&color=059669" alt="最新版本" /></a>
+  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD%20v0.7.1&color=059669" alt="最新版本" /></a>
+  <a href="https://hsocial.app"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="官网" /></a>
+  <a href="https://testflight.apple.com/join/FnP6fz5z"><img src="https://img.shields.io/badge/iOS-TestFlight%20%E5%85%AC%E6%B5%8B-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="AGPL-3.0 许可证" /></a>
-  <a href="desktop/README.zh-CN.md"><img src="https://img.shields.io/badge/桌面端-Tauri%20v2%20%2B%20React%2019-06B6D4?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" /></a>
-  <a href="docs/zh-CN/security.md"><img src="https://img.shields.io/badge/安全-Noise%20IK%20端到端加密-7C3AED?style=for-the-badge" alt="Noise 端到端加密" /></a>
+  <a href="docs/zh-CN/security.md"><img src="https://img.shields.io/badge/%E5%AE%89%E5%85%A8-Noise%20IK%20%E7%AB%AF%E5%88%B0%E7%AB%AF%E5%8A%A0%E5%AF%86-7C3AED?style=for-the-badge" alt="Noise 端到端加密" /></a>
 </p>
 
 <p>
-  <a href="#-赞助商">💖 赞助商</a> ·
-  <a href="#-最新版本与下载">📦 下载 v0.7.1</a> ·
-  <a href="#-核心特色功能">✨ 特色功能</a> ·
-  <a href="#-为什么选择-hsocial">⚡ 方案对比</a> ·
+  <a href="#-宣传片预览">🎬 宣传片</a> ·
+  <a href="#-实拍界面">📸 界面预览</a> ·
+  <a href="#-核心特色功能">✨ 核心功能</a> ·
+  <a href="#-安全与信任边界">🔒 安全边界</a> ·
+  <a href="#-最新版本与下载">📦 下载</a> ·
   <a href="#-快速开始">🚀 快速开始</a> ·
-  <a href="#-插件-sdk-与官方市场">🧩 插件生态</a> ·
-  <a href="#-文档导航">📚 完整文档</a>
+  <a href="#-赞助商">💖 赞助商</a> ·
+  <a href="#-文档导航">📚 文档</a>
 </p>
 
 </div>
 
 ---
 
-> ### 🏆 首席赞助商 — [**HRouter**](https://hrouter.net) · 可靠的 AI 编程模型路由
->
-> 为你的 **Claude Code**、**Codex**、**OpenCode** 与 **hsocial** 工作台提供高稳定、透明计费的一站式模型中转服务：
-> - ✅ **Claude 官方指纹 24 小时自动验真（100% 置信度）** —— Opus / Sonnet 满血直连，拒绝降智掺水
-> - ⚡ **全系编程与多模态模型覆盖** —— Claude Max（Claude Code 专属/外接）、GPT Pro / Codex、DeepSeek、MiniMax、Gemini 生图、GPT 生图
-> - 🚀 **30 秒极速接入** —— 原生适配 hsocial 内置「**模型供应商切换**」与 CC Switch 一键导入 → [**立即前往 hrouter.net**](https://hrouter.net/keys?connect=latest)
+## 🎬 宣传片预览
+
+<div align="center">
+  <a href="https://hsocial.app/media/hero-launch.mp4">
+    <img src="docs/assets/hsocial-launch-preview.gif" width="820" alt="hsocial 宣传片预览 —— 多引擎 AI Agent 工作台、Noise 端到端加密跨设备协同、4K/60fps 远程桌面与审批门禁" />
+  </a>
+  <p>
+    <a href="https://hsocial.app/media/hero-launch.mp4"><strong>▶ 观看完整 4K / 60fps 宣传片（15s，MP4）</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://hsocial.app"><strong>前往官网带声交互体验 ↗</strong></a>
+  </p>
+</div>
+
+---
+
+## 📸 实拍界面
+
+<table>
+  <tr>
+    <td width="40%" align="center" valign="bottom">
+      <img src="website/src/media/desktop-home.webp" alt="hsocial 桌面指挥中心" />
+      <br /><sub><b>指挥中心</b> —— 多引擎统一任务入口</sub>
+    </td>
+    <td width="40%" align="center" valign="bottom">
+      <img src="website/src/media/desktop-session.webp" alt="hsocial 实时会话与文件、Git、预览、浏览器、控屏面板" />
+      <br /><sub><b>实时会话</b> —— 对话、文件、Git、预览与控屏同窗</sub>
+    </td>
+    <td width="20%" align="center" valign="bottom">
+      <img src="website/src/media/ios-home.webp" alt="hsocial iOS 伴侣端扫码配对" />
+      <br /><sub><b>iOS 伴侣端</b> —— 扫码即连</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -48,45 +76,39 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🖥️ macOS &amp; Windows 双端 4K / 60fps 硬件远程桌面 &amp; 手机投屏</h3>
-      macOS 采用原生 <b>ScreenCaptureKit + VideoToolbox</b>，Windows 采用独立 Rust 被控端（<b>DXGI + GPU NV12 + Media Foundation H.264</b> 硬件编码与自动软编回落），支持实时 RTT 码率自适应、多显示器、剪贴板互通、电脑互控、iPhone 手势遥控以及 <b>iPhone 投屏到电脑</b>。全程 <b>Noise 端到端加密</b>，单设备独立开关与顶部急停。
+      <h3>🧠 7+ 主流 AI 引擎 · 官方登录 · 共享记忆</h3>
+      统一调度 <b>Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode</b>，支持设置页直连官方命令登录、按智能体配置默认模型与运行中插话引导（支持 Codex）、跨智能体本地共享记忆（自动拒写密钥）与同机共享 MCP。内置 30+ 供应商预设，支持中转地址+Key 一键接入并跨机同步主模型。
     </td>
     <td width="50%" valign="top">
-      <h3>🎙️ 本地隐私优先 · 实时语音输入</h3>
-      动口不动手，直接把复杂需求口述给 Agent。macOS 原生采用 <b>AVAudioEngine + SFSpeechRecognizer</b>，支持实时音量波形、暂停/继续与中英混排自动空格标点；Windows / Linux 自动无缝回落到 Web Speech API。语音全程本地识别，零云端录音上传。
+      <h3>🖥️ macOS &amp; Windows 双端 4K / 60fps 硬件远程桌面 &amp; 手机投屏</h3>
+      macOS 采用原生 <b>ScreenCaptureKit + VideoToolbox</b>，Windows 采用独立 Rust 被控端（<b>DXGI + GPU NV12 + Media Foundation H.264</b> 硬件编码与自动软编回落）。支持实时 RTT 码率自适应、多显示器、剪贴板互通、电脑互控、iPhone 手势遥控及 <b>iPhone 投屏到电脑</b>，全程 <b>Noise 端到端加密</b>。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>🤖 后台静默电脑操控（macOS）</h3>
-      基于原生 <b>Accessibility + ScreenCaptureKit + Apple Vision</b>，让 Agent 直接向目标软件窗口投递点击与输入 —— <b>不抢占你的鼠标、键盘和当前前台软件</b>，即使窗口被遮挡也能工作。系统级硬编码隔离 1Password、Bitwarden、钥匙串、系统授权弹窗及 hsocial 审批界面。
+      基于原生 <b>Accessibility + ScreenCaptureKit + Apple Vision</b>，让 Agent 直接向目标软件窗口投递点击与输入 —— <b>不抢占你的鼠标、键盘和当前前台软件</b>，窗口被遮挡也能工作。系统级硬编码隔离 1Password、Bitwarden、钥匙串、系统授权弹窗及 hsocial 审批界面。
     </td>
     <td width="50%" valign="top">
-      <h3>🧠 7+ 主流 AI 引擎 · 官方登录 · 共享记忆与模型切换</h3>
-      统一调度 <b>Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode</b>，支持设置页直连官方命令登录、按智能体配置默认模型与运行中插话引导（支持 Codex）、跨智能体本地共享记忆（自动拒写密钥）与同机共享 MCP。内置 30+ 供应商预设（原生适配 <b>HRouter</b>），支持中转地址+Key 一键接入及跨机同步主模型。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>📱 全设备 Mesh 组网 · 云端个人助理与实时硬件监控</h3>
-      一次配对自动互相引荐，把 Mac、Windows、Linux VPS 与 iPhone 连成加密 Mesh 网络；优先 <b>局域网 / Tailscale 直连</b>，跨网在最多 4 个自建零知识中继间自动择优并故障切换。支持<b>一键部署服务器与 HTTPS</b>、7×24 <b>云端个人助理</b>（一键登录 Google 官方 Workspace MCP + 定时任务 + 发信卡片确认），侧边栏统一展示所有设备会话与实时 <b>CPU / 内存 / 磁盘</b>状态。
-    </td>
-    <td width="50%" valign="top">
-      <h3>🎨 Artifact 实时预览与端到端文件互传</h3>
-      右侧栏直接渲染 <code>exports/</code> 中的交互式 <b>HTML 看板、PDF、DOCX、XLSX、PPTX、CSV、SVG 与 Markdown</b>，支持自定义设计规范。复用 Noise 加密通道支持单文件 64 MiB 分块断点续传与 SHA-256 校验，可按项目共享 Git 差异或导出原件。
+      <h3>🎙️ 本地隐私优先 · 实时语音输入</h3>
+      动口不动手，直接把复杂需求口述给 Agent。macOS 原生采用 <b>AVAudioEngine + SFSpeechRecognizer</b>，支持实时音量波形、暂停/继续与中英混排自动空格标点；Windows / Linux 自动回落 Web Speech API。语音全程本地识别，零云端录音上传。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🌐 内置浏览器、项目终端与 Git 工作流</h3>
-      <code>Ctrl+`</code> 一键唤起项目 PTY 终端，对话内 Shell 代码块支持一键「运行」并追踪后台任务；内置 Git 分支切换与工作区差异审查；Agent 可驱动独立隔离浏览器或你的本机 Chrome，跨站与截图前明确请求确认。
+      <h3>📱 全设备 Mesh 组网 · 云端个人助理与硬件监控</h3>
+      一次配对自动互相引荐，连成私有 <b>Noise IK / IKpsk1</b> Mesh 网络；优先 <b>局域网 / Tailscale 直连</b>，跨网在最多 4 个自建零知识中继间自动择优并故障切换。支持<b>一键部署服务器与 HTTPS</b>、7×24 <b>云端个人助理</b>（Google 官方 Workspace MCP + 定时任务 + 发信卡片确认），侧边栏实时展示 <b>CPU / 内存 / 磁盘</b>状态。
     </td>
     <td width="50%" valign="top">
-      <h3>🧩 纯 CLI、26 工具 stdio MCP 与插件 SDK</h3>
-      统一 JSON/JSONL 信封输出（<code>hsocial &lt;platform&gt; &lt;resource&gt; &lt;action&gt;</code>），严格只读白名单 + 写操作 <code>confirm: true</code> 门禁、Chrome CDP 采集框架以及 <code>~/.hsocial/plugins/</code> 热加载外部插件生态。
+      <h3>🎨 Artifact 预览、终端、Git 与端到端文件互传</h3>
+      右侧栏直接渲染 <code>exports/</code> 中的交互式 <b>HTML、PDF、DOCX、XLSX、PPTX、CSV、SVG 与 Markdown</b>。<code>Ctrl+`</code> 唤起项目 PTY 终端并支持代码块一键运行、内置 Git 差异审查、浏览器可控（跨站/截图前确认），并复用 Noise 通道支持单文件 64 MiB 分块断点续传与 SHA-256 校验。
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <sub>同时内置纯 JSON/JSONL CLI、<b>26 工具 stdio MCP</b> 服务、Chrome CDP 自动化与 <code>~/.hsocial/plugins/</code> 热加载插件运行时。</sub>
+</p>
 
 ---
 
@@ -102,6 +124,18 @@
 | **后台静默操控桌面软件（不抢键鼠）** | ✅ 窗口级静默投递 + 安全黑名单 | ❌ 无桌面 GUI 能力 | ❌ 仅限网页/云沙盒 |
 | **一键切换模型供应商 / 中转站** | ✅ 30+ 预设 + 远端加密同步 | ⚠️ 手改环境变量/配置文件 | ❌ 锁定内置模型 |
 | **可扩展 26 工具 MCP + 热加载插件市场** | ✅ 开放插件 SDK | ⚠️ 手动拼 JSON | ❌ 封闭生态 |
+
+---
+
+## 🔒 安全与信任边界
+
+高权限工具必须把安全边界摊在明面上：
+
+- **端到端加密传输**：设备间全链路采用 **Noise IK / IKpsk1**；自建零知识中继只转发密文，无云账号、不存储明文密钥。
+- **显式审批门禁**：写操作与高危 MCP 工具强制要求 `confirm: true`（只读动作严格白名单控制）；远程桌面支持**单设备独立开关与顶部急停栏**。
+- **硬编码敏感界面隔离**：后台电脑操控禁止触碰 1Password、Bitwarden、钥匙串、系统授权弹窗及 hsocial 自身审批界面。
+- **非对称签名自动更新**：所有官方更新清单均经 **Ed25519 签名** 与安装前 SHA-256 完整性校验。
+- **纯净可审计核心**：以 **AGPL-3.0** 开源发布，核心仓库**不包含任何硬编码的闭源社交平台源码**。完整安全模型见 [安全策略](docs/zh-CN/security.md)。
 
 ---
 
@@ -130,7 +164,7 @@ flowchart TB
     subgraph Core["hsocial 开源核心运行时"]
         Runtime["⚙️ CLI + 26 工具 stdio MCP + Chrome CDP + 插件 SDK"]
         Plugins["🧩 热加载扩展插件与作用域 MCP<br/>(~/.hsocial/plugins/ · 官方市场)"]
-        Engines["🧠 AI 引擎与模型供应商<br/>Claude Code · Codex · Antigravity · Gemini · Kimi · Qwen · OpenCode<br/>原生适配 HRouter / 官方直连 / 本地 Ollama"]
+        Engines["🧠 AI 引擎与模型供应商<br/>Claude Code · Codex · Antigravity · Gemini · Kimi · Qwen · OpenCode<br/>官方直连 / HRouter / 自定义中转 / 本地 Ollama"]
     end
 
     MacHost --> Runtime
@@ -154,7 +188,7 @@ flowchart TB
 | **Linux 服务器 / NAS** | Docker Compose / 裸机 `systemd` | [无头节点部署指南](deploy/linux-node/README.zh-CN.md) |
 | **核心 CLI 与 MCP** | Node.js `22 / 24 / 26` | 源码构建（`npm ci && npm run build && npm link`） |
 
-> 所有官方桌面端自动更新清单均经 **Ed25519 非对称签名** 与安装前 SHA-256 完整性校验。完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+> 完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
