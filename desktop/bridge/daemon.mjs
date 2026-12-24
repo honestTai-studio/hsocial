@@ -38,6 +38,7 @@ import { listPreviewableFiles, readPreviewFilePayload } from './file-preview.mjs
 import { readAgentFile } from './agent-files.mjs'
 import { MeshDiscovery } from './mesh-discovery.mjs'
 import {
+  collectSystemTelemetry,
   DEFAULT_LAN_PORT,
   MobileLink,
   parseRelaySetting,
@@ -494,6 +495,8 @@ export async function createHeadlessDaemon(options = {}) {
             permissionId: String(params.permissionId || ''),
             decision: String(params.decision || 'reject'),
           })
+        case 'system.stats':
+          return { hostId: mobileLink?.identity?.hostId ?? null, hostName, ...collectSystemTelemetry(mobileLink?.startedAt) }
         case 'dashboard.snapshot':
           return store.getSnapshot()
         case 'dashboard.dataset':

@@ -42,6 +42,7 @@ import {
 import { AgentMark } from '../components/AgentMark'
 import type { ConfirmRequest } from '../components/ConfirmModal'
 import { hasDesktop } from '../lib/remote-desktop'
+import { gigabytes, useDeviceStats } from '../lib/device-stats'
 import { AddDeviceDialog, AddServerDialog, type NearbyDevice } from '../components/AddDeviceDialogs'
 import { RelayManagerPanel } from '../components/DeviceRelayAndAccountHub'
 import { VpsDeployModal, type VpsDeployRole } from '../components/VpsDeployModal'
@@ -187,6 +188,25 @@ function formatDurationShort(sec: number | null | undefined, isEn: boolean): str
   return isEn ? `${Math.max(1, mins)}m` : `${Math.max(1, mins)}分钟`
 }
 
+/** A thin bar for one live percentage, e.g. CPU or memory in use. */
+function UsageMeter({ label, detail, percent }: { label: string; detail: string; percent: number }) {
+  const v = Math.max(0, Math.min(100, Math.round(percent)))
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <span style={{ color: 'var(--text-tertiary)' }}>{label}</span>
+        <span className="font-mono-code tabular-nums" style={{ color: 'var(--text-primary)' }}>{detail}</span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
+        <div
+          className="h-full rounded-full transition-[width] duration-500"
+          style={{ width: `${v}%`, background: v >= 90 ? 'var(--danger)' : v >= 70 ? 'var(--attention-dot)' : 'var(--accent)' }}
+        />
+      </div>
+    </div>
+  )
+}
+
 function formatMemoryGB(mb: number | null | undefined): string {
   if (mb == null || !Number.isFinite(mb) || mb <= 0) return '—'
   return `${(mb / 1024).toFixed(mb >= 10240 ? 0 : 1)} GB`
@@ -259,6 +279,8 @@ export function MobileView({
   const { t, isEn } = useDesktopI18n()
   const [status, setStatus] = useState<MobileLinkStatus | null>(null)
   const [mesh, setMesh] = useState<PeerMeshStatus>({ peers: [], pairing: null })
+  const livePeerIds = useMemo(() => mesh.peers.filter((p) => p.online && !p.revoked).map((p) => p.hostId), [mesh.peers])
+  const liveStats = useDeviceStats(livePeerIds, livePeerIds.length > 0, 5000)
   const [discovery, setDiscovery] = useState<MeshDiscoverySnapshot | null>(null)
   const [relayData, setRelayData] = useState<RelayListResponse | null>(null)
   const [scanningMesh, setScanningMesh] = useState(false)
@@ -1614,6 +1636,7 @@ export function MobileView({
       <div className="space-y-2.5">
         <h2 className="text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('我的设备', 'My devices')}</h2>
           {mesh.peers.map((peer) => {
+            const sys = liveStats[peer.hostId] ?? peer.system
             const isLinux = peer.platform === 'linux' || peer.headless
             const isRevoked = Boolean(peer.revoked)
             const isInspecting = inspectHostId === peer.hostId && !isRevoked
@@ -1682,9 +1705,10 @@ export function MobileView({
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
                         {advanced && <span>{t('授权', 'Grant')}: {grantLabel(peer.grant, isEn)} ·</span>}
-                        {peer.system?.cpuCores != null && peer.system?.totalMemMB != null && (
-                          <span>{peer.system.cpuCores}C / {formatMemoryGB(peer.system.totalMemMB)} ·</span>
+                        {sys?.cpuCores != null && sys?.totalMemMB != null && (
+                          <span>{sys.cpuCores}C / {formatMemoryGB(sys.totalMemMB)} ·</span>
                         )}
+                        {sys?.cpuPercent != null && <span>CPU {sys.cpuPercent}% ·</span>}
                         {peer.accounts != null && (
                           <span>{t(`账号 ${peer.accounts.healthy}/${peer.accounts.total}`, `Accounts ${peer.accounts.healthy}/${peer.accounts.total}`)} ·</span>
                         )}
@@ -2203,11 +2227,36 @@ export function MobileView({
                               <Cpu size={13} style={{ color: 'var(--accent)' }} />
                               <span>{t('主机系统与硬件信息', 'Host System & Hardware')}</span>
                             </div>
+                            {peer.online && (sys?.cpuPercent != null || sys?.memPercent != null) && (
+                              <div className="space-y-1.5 rounded-[7px] border p-2" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}>
+                                {sys?.cpuPercent != null && <UsageMeter label={t('CPU 占用', 'CPU')} detail={`${sys.cpuPercent}%`} percent={sys.cpuPercent} />}
+                                {sys?.memPercent != null && (
+                                  <UsageMeter
+                                    label={t('内存占用', 'Memory')}
+                                    detail={`${gigabytes(sys.memUsedMB)} / ${gigabytes(sys.totalMemMB)} · ${sys.memPercent}%`}
+                                    percent={sys.memPercent}
+                                  />
+                                )}
+                                {sys?.diskPercent != null && (
+                                  <UsageMeter
+                                    label={t('磁盘占用', 'Disk')}
+                                    detail={`${gigabytes(sys.diskFreeMB)} ${t('可用', 'free')} · ${sys.diskPercent}%`}
+                                    percent={sys.diskPercent}
+                                  />
+                                )}
+                                {sys?.loadAvg && sys.loadAvg.length === 3 && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span style={{ color: 'var(--text-tertiary)' }}>{t('系统负载', 'Load average')}</span>
+                                    <span className="font-mono-code tabular-nums" style={{ color: 'var(--text-primary)' }}>{sys.loadAvg.map((v) => v.toFixed(2)).join(' · ')}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                             <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
                               <div>
                                 <div style={{ color: 'var(--text-tertiary)' }}>{t('操作系统', 'OS')}</div>
                                 <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                  {peer.system?.osLabel || platformLabel(peer.platform, peer.headless, isEn)} {peer.arch ? `(${peer.arch})` : ''}
+                                  {sys?.osLabel || platformLabel(peer.platform, peer.headless, isEn)} {peer.arch ? `(${peer.arch})` : ''}
                                 </div>
                               </div>
                               <div>
@@ -2219,21 +2268,21 @@ export function MobileView({
                               <div className="col-span-2">
                                 <div style={{ color: 'var(--text-tertiary)' }}>{t('处理器', 'Processor')}</div>
                                 <div className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                                  {peer.system?.cpuModel || '—'}{peer.system?.cpuCores ? ` · ${peer.system.cpuCores} ${t('核', 'cores')}` : ''}
+                                  {sys?.cpuModel || '—'}{sys?.cpuCores ? ` · ${sys.cpuCores} ${t('核', 'cores')}` : ''}
                                 </div>
                               </div>
                               <div>
                                 <div style={{ color: 'var(--text-tertiary)' }}>{t('内存使用', 'Memory')}</div>
                                 <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                  {peer.system?.totalMemMB
-                                    ? `${formatMemoryGB(Math.max(0, peer.system.totalMemMB - (peer.system.freeMemMB ?? 0)))} / ${formatMemoryGB(peer.system.totalMemMB)}`
+                                  {sys?.totalMemMB
+                                    ? `${gigabytes(sys.memUsedMB ?? Math.max(0, sys.totalMemMB - (sys.freeMemMB ?? 0)))} / ${gigabytes(sys.totalMemMB)}`
                                     : '—'}
                                 </div>
                               </div>
                               <div>
                                 <div style={{ color: 'var(--text-tertiary)' }}>{t('运行时长', 'Uptime')}</div>
                                 <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                                  {t('系统', 'OS')} {formatDurationShort(peer.system?.osUptimeSec, isEn)} · {t('服务', 'App')} {formatDurationShort(peer.system?.appUptimeSec, isEn)}
+                                  {t('系统', 'OS')} {formatDurationShort(sys?.osUptimeSec, isEn)} · {t('服务', 'App')} {formatDurationShort(sys?.appUptimeSec, isEn)}
                                 </div>
                               </div>
                               <div className="col-span-2">

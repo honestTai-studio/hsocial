@@ -82,7 +82,7 @@ import { isAgentFileTarget, openAgentFile, readAgentFile } from './agent-files.m
 import { galleryThumb, listGallery, probeTargets, resolveAnyTarget } from './artifact-gallery.mjs'
 import { ACTIVE_PLATFORMS, EXCLUDED_PLATFORM_IDS, findActivePlatform } from './pack-filter.mjs'
 import { attachmentTargetId, TRANSFER_METHODS } from './file-transfers.mjs'
-import { MobileLink } from './mobile-link.mjs'
+import { collectSystemTelemetry, MobileLink } from './mobile-link.mjs'
 import { relayOrigin } from './mobile-noise.mjs'
 import { PeerMesh } from './peer-mesh.mjs'
 import { Introductions } from './introductions.mjs'
@@ -1541,6 +1541,8 @@ async function dispatchBusiness(method, params) {
         replace: Boolean(params.replace),
       })
     }
+    case 'system.stats':
+      return { hostId: mobileLink.identity?.hostId ?? null, hostName: mobileLink.hostName, ...collectSystemTelemetry(mobileLink.startedAt) }
     case 'dashboard.snapshot':
       return {
         ...dashboardStore.getSnapshot(),
@@ -2145,6 +2147,7 @@ async function dispatchBusiness(method, params) {
         'files.list',
         'files.readAgent',
         'peer.info',
+        'system.stats',
         'acp.workspace',
         'projects.files',
         'projects.readFile',

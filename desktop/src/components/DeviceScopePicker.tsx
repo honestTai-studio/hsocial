@@ -1,5 +1,6 @@
 import { Check, ChevronDown, Layers, Plus, Smartphone } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { liveStatsShort, useDeviceStats } from '../lib/device-stats'
 import { useDesktopI18n } from '../lib/i18n'
 import type { RemotePeerSummary } from '../types'
 import { OsGlyph, peerTransportLabel } from './OsGlyph'
@@ -27,6 +28,8 @@ function osName(platform: string): string {
 export function DeviceScopePicker({ localPlatform, peers, hostId, showAll, runningByHost, onSelect, onShowAll, onManage }: Props) {
   const { t, isEn } = useDesktopI18n()
   const [open, setOpen] = useState(false)
+  const onlineIds = useMemo(() => ['local', ...peers.filter((p) => p.online && !p.revoked).map((p) => p.hostId)], [peers])
+  const stats = useDeviceStats(onlineIds, open, 3000)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -62,6 +65,7 @@ export function DeviceScopePicker({ localPlatform, peers, hostId, showAll, runni
       p.headless ? t('无头', 'headless') : '',
       p.online ? `${peerTransportLabel(p, isEn)}${p.latencyMs != null ? ` ${p.latencyMs}ms` : ''}` : '',
       p.grant === 'readonly' ? t('只读', 'read only') : '',
+      ...liveStatsShort(stats[p.hostId], isEn),
     ]
       .filter(Boolean)
       .join(' · ')
@@ -153,7 +157,7 @@ export function DeviceScopePicker({ localPlatform, peers, hostId, showAll, runni
           className="absolute top-[calc(100%+2px)] right-2.5 left-2.5 z-40 max-h-[60vh] overflow-y-auto rounded-[10px] border p-1"
           style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)', boxShadow: '0 12px 32px -8px rgb(0 0 0 / 22%)' }}
         >
-          {row('local', <OsGlyph platform={localPlatform} size={14} />, thisDevice, osName(localPlatform), status('local', true), !showAll && !peer, () => onSelect('local'))}
+          {row('local', <OsGlyph platform={localPlatform} size={14} />, thisDevice, [osName(localPlatform), ...liveStatsShort(stats.local, isEn)].join(' · '), status('local', true), !showAll && !peer, () => onSelect('local'))}
           {peers.map((p) =>
             row(p.hostId, <OsGlyph platform={p.platform} headless={p.headless} size={14} />, p.name, describe(p), status(p.hostId, p.online), !showAll && p.hostId === hostId, () => onSelect(p.hostId)),
           )}

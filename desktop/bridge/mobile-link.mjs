@@ -28,6 +28,7 @@ import {
   x25519FromPrivate,
 } from './mobile-noise.mjs'
 import { REMOTE_METHODS } from './remote-control.mjs'
+import { liveSystemStats } from './system-stats.mjs'
 import { StreamMux } from './stream-mux.mjs'
 import { probeRelay } from './peer-client.mjs'
 import { manageSpec, runManage } from './remote-manage.mjs'
@@ -122,18 +123,14 @@ export function resolveFriendlyOsLabel() {
 }
 
 export function collectSystemTelemetry(startedAt = Date.now()) {
-  const cpuList = cpus() || []
-  const cpuModel = cleanText(cpuList[0]?.model || '', 64)
+  const { osUptimeSec, ...live } = liveSystemStats()
   return {
     osLabel: resolveFriendlyOsLabel(),
     platform: process.platform,
     arch: arch(),
     osRelease: cleanText(release(), 48),
-    cpuModel,
-    cpuCores: cpuList.length,
-    totalMemMB: Math.round(totalmem() / (1024 * 1024)),
-    freeMemMB: Math.round(freemem() / (1024 * 1024)),
-    osUptimeSec: Math.max(0, Math.floor(uptime())),
+    ...live,
+    osUptimeSec,
     appUptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
   }
 }
@@ -224,6 +221,7 @@ const PEER_PROXY_ALLOWLIST = new Set([
   'bots.draft.create',
   'bots.draft.resolve',
   'peer.info',
+  'system.stats',
 ])
 const READONLY_FORBIDDEN_METHODS = new Set([
   ...TRANSFER_WRITES,
@@ -251,6 +249,7 @@ const READONLY_FORBIDDEN_METHODS = new Set([
   'bots.routine.delete',
   'bots.draft.create',
   'bots.draft.resolve',
+  'system.stats',
 ])
 const MAX_MOBILE_FILE_BYTES = 8 * 1024 * 1024
 const READONLY_FORBIDDEN_COLLAB_TOOLS = new Set(['stop_session', 'archive_session'])
@@ -2851,6 +2850,8 @@ export class MobileLink {
       return result
     }
     switch (method) {
+      case 'system.stats':
+        return { hostId: this.identity?.hostId ?? null, hostName: this.hostName, ...collectSystemTelemetry(this.startedAt) }
       case 'mobile.subscribe':
         peer.subscribed = params.sessionId ? String(params.sessionId) : null
         return { ok: true }

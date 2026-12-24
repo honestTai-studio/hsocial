@@ -1074,10 +1074,24 @@ export interface RemoteSystemTelemetry {
   osRelease: string
   cpuModel: string
   cpuCores: number | null
+  /** Percent of all cores in use since the previous reading. Absent from older versions. */
+  cpuPercent?: number | null
   totalMemMB: number | null
   freeMemMB: number | null
+  memUsedMB?: number | null
+  memPercent?: number | null
+  loadAvg?: number[] | null
+  diskTotalMB?: number | null
+  diskFreeMB?: number | null
+  diskPercent?: number | null
   osUptimeSec: number | null
   appUptimeSec: number | null
+}
+
+/** One reading of a device's live performance, from `system.stats`. */
+export interface SystemStats extends RemoteSystemTelemetry {
+  hostId?: string | null
+  hostName?: string
 }
 
 export interface RemoteAccountsSummary {
