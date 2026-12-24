@@ -115,6 +115,8 @@ rollback() {
     if [ -e "$app" ]; then /bin/mv "$app" "$stage/failed.app" || exit 1; fi
     /bin/mv "$backup" "$app" || exit 1
     /usr/bin/open -n "$app" || true
+  else
+    /bin/rm -rf "$stage" || true
   fi
 }
 trap rollback EXIT

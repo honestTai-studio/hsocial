@@ -444,7 +444,9 @@ function grantCurrent() {
 }
 
 function emitEvent(event) {
-  if (disposal) return
+  // `onBeforeExit` sets `disposal` right before `updater-client` emits the final
+  // `restarting` status that tells the Tauri host to exit so the swap script can run.
+  if (disposal && !(event?.channel === 'updater:status' && event?.status?.phase === 'restarting')) return
   for (const sink of eventSinks) {
     try {
       sink(event)

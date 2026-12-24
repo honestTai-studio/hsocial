@@ -67,6 +67,7 @@ async fn reap(mut child: Child) {
 #[derive(Clone)]
 pub struct BridgeClient {
     emit: Arc<dyn Fn(Value) + Send + Sync>,
+    on_exit_request: Arc<dyn Fn() + Send + Sync>,
     proc: Arc<Mutex<Option<BridgeProcess>>>,
     early_cancels: Arc<Mutex<VecDeque<String>>>,
     closing: Arc<AtomicBool>,
@@ -80,29 +81,46 @@ impl BridgeClient {
         let preview_profile = app.config().identifier == "studio.honesttai.hsocial.preview";
         let workbench_profile =
             preview_profile || app.config().identifier == "studio.honesttai.hsocial.workbench";
-        let mut client = Self::with_events(move |event| {
-            if event["channel"] == "updater:status" && event["status"]["phase"] == "restarting" {
-                app.exit(0);
-                return;
-            }
-            if app.emit("hsocial:event", event).is_err() {
-                eprintln!("[hsocial-tauri] event delivery failed");
-            }
-        });
+        let exit_app = app.clone();
+        let mut client = Self::with_callbacks(
+            move |event| {
+                if app.emit("hsocial:event", event).is_err() {
+                    eprintln!("[hsocial-tauri] event delivery failed");
+                }
+            },
+            move || {
+                exit_app.exit(0);
+            },
+        );
         client.workbench_profile = workbench_profile;
         client.preview_profile = preview_profile;
         client
     }
 
+    #[cfg(test)]
     fn with_events(emit: impl Fn(Value) + Send + Sync + 'static) -> Self {
+        Self::with_callbacks(emit, || {})
+    }
+
+    fn with_callbacks(
+        emit: impl Fn(Value) + Send + Sync + 'static,
+        on_exit_request: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self {
             emit: Arc::new(emit),
+            on_exit_request: Arc::new(on_exit_request),
             proc: Arc::new(Mutex::new(None)),
             early_cancels: Arc::new(Mutex::new(VecDeque::new())),
             closing: Arc::new(AtomicBool::new(false)),
             seq: Arc::new(AtomicU64::new(1)),
             workbench_profile: false,
             preview_profile: false,
+        }
+    }
+
+    fn request_app_exit(&self) {
+        if !self.closing.swap(true, Ordering::AcqRel) {
+            (self.on_exit_request)();
         }
     }
 
@@ -280,6 +298,11 @@ impl BridgeClient {
                 };
                 if msg.get("channel").is_some() {
                     drop(current);
+                    if msg["channel"] == "updater:status" && msg["status"]["phase"] == "restarting"
+                    {
+                        reader.request_app_exit();
+                        continue;
+                    }
                     (reader.emit)(msg);
                     continue;
                 }
@@ -419,6 +442,11 @@ impl BridgeClient {
             status,
             t0.elapsed().as_millis()
         );
+        if method == "updater.install"
+            && matches!(&res, Ok(value) if value["phase"] == "restarting")
+        {
+            self.request_app_exit();
+        }
         res
     }
 
@@ -545,6 +573,62 @@ mod tests {
             client.retire(old, "late exit").await;
             let result = client.request("new".into(), "test", json!({})).await;
             assert_eq!(result.unwrap(), 42);
+            client.shutdown().await;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn updater_restarting_triggers_host_exit_once_and_blocks_respawn() {
+        tauri::async_runtime::block_on(async {
+            let exits = Arc::new(AtomicU64::new(0));
+            let exits_cb = exits.clone();
+            let client = BridgeClient::with_callbacks(
+                |_| {},
+                move || {
+                    exits_cb.fetch_add(1, Ordering::AcqRel);
+                },
+            );
+            let mut responder = Command::new("/bin/sh");
+            responder.arg("-c").arg(
+                r#"read -r line; echo '{"channel":"updater:status","status":{"phase":"restarting"}}'; echo '{"id":"u1","ok":true,"result":{"phase":"restarting"}}'; cat >/dev/null"#,
+            );
+            attach(&client, &mut responder).await;
+            let res = client
+                .call("u1".into(), "updater.install", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(res["phase"], "restarting");
+            assert_eq!(exits.load(Ordering::Acquire), 1);
+            assert!(client.closing.load(Ordering::Acquire));
+            client.shutdown().await;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn updater_install_restarting_reply_triggers_host_exit_even_without_event() {
+        tauri::async_runtime::block_on(async {
+            let exits = Arc::new(AtomicU64::new(0));
+            let exits_cb = exits.clone();
+            let client = BridgeClient::with_callbacks(
+                |_| {},
+                move || {
+                    exits_cb.fetch_add(1, Ordering::AcqRel);
+                },
+            );
+            let mut responder = Command::new("/bin/sh");
+            responder.arg("-c").arg(
+                r#"read -r line; echo '{"id":"u2","ok":true,"result":{"phase":"restarting"}}'; cat >/dev/null"#,
+            );
+            attach(&client, &mut responder).await;
+            let res = client
+                .call("u2".into(), "updater.install", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(res["phase"], "restarting");
+            assert_eq!(exits.load(Ordering::Acquire), 1);
+            assert!(client.closing.load(Ordering::Acquire));
             client.shutdown().await;
         });
     }

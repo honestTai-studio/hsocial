@@ -3,6 +3,13 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.1] - 2026-12-24
+
+### Fixed
+- **Desktop auto-update restart on macOS & Windows**: Fixed a bug where `emitEvent()` in `bridge/server.mjs` dropped the final `updater:status` (`phase: "restarting"`) event after `onBeforeExit` set `disposal`, preventing the Tauri desktop host from exiting so the swap script / silent Windows installer could finish replacing the app.
+- **Rust host exit guard**: `BridgeClient` now triggers host exit and locks `closing = true` (preventing Bridge respawn) on both `updater:status` (`restarting`) events and `updater.install` RPC replies.
+- **macOS updater staging cleanup**: `swapScript` now removes its temporary `.hsocial-update-*` staging directory if it aborts or times out before swapping `/Applications/hsocial.app`.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

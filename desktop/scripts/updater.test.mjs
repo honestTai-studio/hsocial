@@ -438,3 +438,14 @@ test('更新日志的 HTML、图片与危险链接只能成为文本', async () 
   assert.match(html, /<strong>修复<\/strong>/)
   assert.doesNotMatch(html, /<img|<script|<a\s|href=|javascript:|evil\.test/)
 })
+
+test('server emitEvent preserves updater restarting status after disposal and swapScript cleans stage before swap', async () => {
+  const serverSrc = await readFile(join(root, '../bridge/server.mjs'), 'utf8')
+  assert.match(
+    serverSrc,
+    /if\s*\(\s*disposal\s*&&\s*!\(\s*event\?\.channel\s*===\s*'updater:status'\s*&&\s*event\?\.status\?\.phase\s*===\s*'restarting'\s*\)\s*\)\s*return/,
+    'server.mjs must deliver updater:status restarting even after onBeforeExit sets disposal',
+  )
+  const installSrc = await readFile(join(root, '../bridge/updater-install.mjs'), 'utf8')
+  assert.match(installSrc, /else\s*\n\s*\/bin\/rm -rf "\$stage"/, 'swapScript rollback should clean stage if swap never started')
+})
