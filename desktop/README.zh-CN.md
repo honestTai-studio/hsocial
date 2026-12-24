@@ -18,11 +18,12 @@ hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器�
 
 ## ✨ 核心特色功能
 
-### 🖥️ 4K / 60fps 硬件级远程桌面（macOS）
-- **原生硬件管线**：基于 Apple **ScreenCaptureKit + VideoToolbox 硬件 H.264** 编码（`native/RemoteDesktop.swift`），提供最高 **4K（`3840px`）/ 60 fps** 低延迟画面传输。
+### 🖥️ 4K / 60fps 硬件级远程桌面（macOS & Windows）与手机投屏
+- **macOS 原生管线**：基于 Apple **ScreenCaptureKit + VideoToolbox 硬件 H.264** 编码（`native/RemoteDesktop.swift`），提供最高 **4K（`3840px`）/ 60 fps** 低延迟画面传输。
+- **Windows 原生 Rust 被控端**：独立静态链接程序（`native/remote-desktop-win/`），基于 **DXGI Desktop Duplication + GPU NV12 转换 + Media Foundation H.264 High**（硬件编码优先、自动软编回落）与 `SendInput` 键鼠文本及剪贴板同步，适配 Per-Monitor DPI v2，免额外安装运行库。
 - **实时网络码率自适应**：依据实时 RTT 与帧确认拥塞反馈，自动在局域网（`12–40 Mbps`，超清档最高 `60 Mbps`）与跨网/中继/4G/5G（`1.2–20 Mbps`）间平滑调节画质与帧窗。
-- **全端操控体验**：支持电脑控电脑（全屏、多显示器切换、快捷键与剪贴板互通）以及 iPhone 端触控手势（单指移动光标、轻点左键、双指右键/滚动/缩放、长按拖拽）。
-- **零信任安全边界**：按已配对设备独立开关「允许遥控」（默认关闭），被控端顶部常驻控制状态栏，随时一键断开。
+- **全端操控与 iPhone 投屏**：支持 Mac / Windows 电脑互控、iPhone 手势遥控电脑，也支持在 iPhone 端通过「投屏到…」将手机画面实时投射到电脑窗口（只看不可触控）。
+- **零信任安全边界**：按已配对设备独立开关「允许遥控」（默认关闭），服务器永远不可反控你的个人电脑；被控端顶部常驻控制状态栏，随时一键断开。
 
 ### 🎙️ 本地隐私优先 · 实时语音输入
 - **macOS 原生引擎**：调用系统级 `AVAudioEngine` + `SFSpeechRecognizer`（`native/VoiceInput.swift`），支持实时声波音量反馈、暂停/恢复以及中英混排自动空格与标点拼接。
@@ -35,9 +36,11 @@ hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器�
 - **更少的来回**：每一步都会返回画面，以及画面里识别出的文字和位置，只能以文件形式收到截图的 Agent 不用再打开图片就能继续。点输入框、输入、发送可以一次完成；如果点击后画面没有变化，会先确认文字出现在这个输入框里，再发送。识别在本机完成，文字和截图一样会交给 Agent，但不会写进 hsocial 保存的会话记录。
 - **自动还原与硬编码安全保险箱**：必要时短暂借用后自动还原焦点与鼠标，用户接管立即停止；系统级硬编码禁止操作密码管理器（`1Password`、`Bitwarden`、`KeePassXC`、Apple 钥匙串/密码）、系统安全授权弹窗以及 hsocial 自身审批弹窗。
 
-### 🧠 多 Agent 会话与一键模型供应商切换
-- **7+ 主流 AI 引擎**：统一调度 **Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode**，实时探测各执行端可用模型与思考强度档位，支持跨 Agent 上下文无缝接力。
-- **一键模型供应商切换**：在「**设置**」中按智能体管理 30+ 供应商预设（原生适配 [**HRouter**](https://hrouter.net)、Anthropic、OpenAI、DeepSeek、Kimi、智谱、MiniMax、千问、OpenRouter、Ollama、LM Studio、vLLM 等），支持从 CC Switch 一键导入，并可端到端加密同步至已配对电脑与 Linux 节点（需对方授予 `full` 权限）。API Key 以 `0600` 权限落盘本机，绝不回传前端。
+### 🧠 多 Agent 会话、云端个人助理、共享记忆与设备 Mesh
+- **7+ 主流 AI 引擎 & 官方登录**：统一调度 **Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode**，支持在设置页直接调起官方登录（含远端服务器）、按智能体指定默认启动模型及运行中插话引导（支持引导 Codex）、同机共享 MCP（自动去重）与跨智能体本地共享记忆（自动拒写密钥）。
+- **云端常驻个人助理 & 一键部署服务器**：填地址和密码即可一键在 Linux 服务器部署同版本无头节点、自建中继、HTTPS 与自动配对。个人助理常驻服务器 7×24 运行，支持一键登录 Google 官方 Workspace MCP（Gmail / Calendar / Drive / Docs / Sheets / Slides / Tasks / Contacts / Chat）、定时任务与发信卡片确认。
+- **全设备 Mesh & 实时硬件监控**：一次配对自动互相引荐直连所有设备，最多 4 个自建中继自动择优与故障切换；左侧侧边栏统一列出所有设备会话并实时显示各设备的 **CPU / 内存 / 磁盘** 占用（悬停查看完整硬件规格）；用量页按设备优先展示剩余配额。
+- **一键模型供应商切换**：在「**设置**」中按智能体管理 30+ 供应商预设（原生适配 [**HRouter**](https://hrouter.net)、Anthropic、OpenAI、DeepSeek、Kimi、智谱、MiniMax、千问、OpenRouter、Ollama、LM Studio、vLLM 等），支持中转地址 + Key 一键接入、CC Switch 导入，以及跨设备复制时同步保留默认主模型。API Key 以 `0600` 权限落盘本机，绝不回传前端。
 
 ### 🛠️ 编程、内置浏览器、Artifact 预览与加密文件互传
 - **Git 差异审查与分支管理**：直接操作本机或远端仓库（不复制代码），查看工作区与暂存区差异、切换或新建工作树分支，并可按项目开启 Git 差异共享。
@@ -56,7 +59,9 @@ hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器�
 | `src/App.tsx`、`src/views/NewSessionView.tsx`、`src/views/SessionView.tsx` | 主机与项目选择、任务编排、语音输入浮层、流式会话与审批交互 |
 | `bridge/server.mjs`、`bridge/daemon.mjs` | 桌面端 Bridge 与 Linux 无头节点 JSON-RPC 服务 |
 | `bridge/mobile-link.mjs`、`bridge/peer-mesh.mjs` | Noise IK/IKpsk1 配对、局域网/Tailscale/中继传输、权限与跨端同步 |
-| `bridge/remote-desktop.mjs`、`bridge/stream-mux.mjs`、`native/RemoteDesktop.swift` | 4K/60fps 硬件 H.264 采集、自适应 RTT 码率控制与键鼠输入回放 |
+| `bridge/remote-desktop.mjs`、`bridge/stream-mux.mjs`、`native/RemoteDesktop.swift`、`native/remote-desktop-win/` | macOS & Windows 4K/60fps 硬件 H.264 采集、自适应 RTT 码率控制与键鼠输入回放 |
+| `bridge/system-stats.mjs`、`src/lib/device-stats.ts` | 跨平台设备 CPU、内存、磁盘与硬件规格实时采集展示 |
+| `scripts/gen-installer-assets.mjs`、`src-tauri/installer/` | 双语 macOS Retina DMG 与 Windows NSIS/WiX 安装包素材生成与本地化配置 |
 | `bridge/voice-input.mjs`、`native/VoiceInput.swift`、`src/components/VoiceSkyOverlay.tsx` | macOS 原生语音识别与跨平台 Web Speech 听写 |
 | `bridge/workspace-tools.mjs`、`bridge/workspace-{terminals,browser,computer}.mjs`、`native/WorkspaceControl.swift` | 项目 PTY 终端、内置浏览器自动化与 macOS 后台窗口静默控制 |
 | `bridge/execution-context.mjs`、`bridge/acp-host.mjs` | 工作区隔离、权限校验、重试机制与各 Agent 适配器 |
@@ -101,8 +106,9 @@ npm run dev
 
 ```bash
 # 在 desktop/ 目录执行
+npm run gen:installer  # 按当前版本号重新生成 macOS DMG 与 Windows NSIS/WiX 品牌安装包素材
 npm run build:ui       # 构建前端生产静态资源
-npm run pack:runtime   # 打包独立 Node 运行时与 Bridge 至 src-tauri/runtime/
+npm run pack:runtime   # 打包独立 Node 运行时、Bridge 与平台原生辅助程序至 src-tauri/runtime/
 npx tauri build        # 构建原生安装包（macOS .app/.dmg，Windows NSIS/MSI）
 ```
 

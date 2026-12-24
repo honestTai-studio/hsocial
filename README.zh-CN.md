@@ -22,7 +22,7 @@
 
 <p>
   <a href="#-赞助商">💖 赞助商</a> ·
-  <a href="#-最新版本与下载">📦 下载 v0.6.0</a> ·
+  <a href="#-最新版本与下载">📦 下载 v0.7.0</a> ·
   <a href="#-核心特色功能">✨ 特色功能</a> ·
   <a href="#-为什么选择-hsocial">⚡ 方案对比</a> ·
   <a href="#-快速开始">🚀 快速开始</a> ·
@@ -48,8 +48,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🖥️ 4K / 60fps 硬件级远程桌面</h3>
-      基于 macOS 原生 <b>ScreenCaptureKit + VideoToolbox 硬件 H.264</b> 编码与实时 RTT 拥塞码率自适应（局域网最高 60 Mbps，4G/5G 弱网自动平滑降码），支持多显示器切换、剪贴板互通、电脑互控以及 iPhone 单/双指手势远程操控。全程 <b>Noise 端到端加密</b>，单设备独立开关与顶部一键急停。
+      <h3>🖥️ macOS &amp; Windows 双端 4K / 60fps 硬件远程桌面 &amp; 手机投屏</h3>
+      macOS 采用原生 <b>ScreenCaptureKit + VideoToolbox</b>，Windows 采用独立 Rust 被控端（<b>DXGI + GPU NV12 + Media Foundation H.264</b> 硬件编码与自动软编回落），支持实时 RTT 码率自适应、多显示器、剪贴板互通、电脑互控、iPhone 手势遥控以及 <b>iPhone 投屏到电脑</b>。全程 <b>Noise 端到端加密</b>，单设备独立开关与顶部急停。
     </td>
     <td width="50%" valign="top">
       <h3>🎙️ 本地隐私优先 · 实时语音输入</h3>
@@ -62,14 +62,14 @@
       基于原生 <b>Accessibility + ScreenCaptureKit + Apple Vision</b>，让 Agent 直接向目标软件窗口投递点击与输入 —— <b>不抢占你的鼠标、键盘和当前前台软件</b>，即使窗口被遮挡也能工作。系统级硬编码隔离 1Password、Bitwarden、钥匙串、系统授权弹窗及 hsocial 审批界面。
     </td>
     <td width="50%" valign="top">
-      <h3>🧠 7+ 主流 AI 引擎 &amp; 一键模型供应商切换</h3>
-      统一调度 <b>Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode</b>，支持跨 Agent 上下文接力与真实模型思考强度档位。内置 30+ 供应商预设（原生适配 <b>HRouter</b>、DeepSeek、OpenRouter、Ollama 等），支持 CC Switch 一键导入及加密推送至远端主机。
+      <h3>🧠 7+ 主流 AI 引擎 · 官方登录 · 共享记忆与模型切换</h3>
+      统一调度 <b>Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode</b>，支持设置页直连官方命令登录、按智能体配置默认模型与运行中插话引导（支持 Codex）、跨智能体本地共享记忆（自动拒写密钥）与同机共享 MCP。内置 30+ 供应商预设（原生适配 <b>HRouter</b>），支持中转地址+Key 一键接入及跨机同步主模型。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📱 去中心化多端互联（无云账号 / 无卡密）</h3>
-      扫码 + 6 位 <b>Noise IK / IKpsk1</b> 确认码将 Mac、Windows、7×24 Linux VPS 与 iPhone 组网。优先 <b>局域网 / Tailscale 直连</b>，跨网自动改用你自己的零知识 WebSocket 中继，有多个时选最快的，断了自动换。<b>无官方账号体系、无订阅限制、无卡密授权。</b>
+      <h3>📱 全设备 Mesh 组网 · 云端个人助理与实时硬件监控</h3>
+      一次配对自动互相引荐，把 Mac、Windows、Linux VPS 与 iPhone 连成加密 Mesh 网络；优先 <b>局域网 / Tailscale 直连</b>，跨网在最多 4 个自建零知识中继间自动择优并故障切换。支持<b>一键部署服务器与 HTTPS</b>、7×24 <b>云端个人助理</b>（一键登录 Google 官方 Workspace MCP + 定时任务 + 发信卡片确认），侧边栏统一展示所有设备会话与实时 <b>CPU / 内存 / 磁盘</b>状态。
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Artifact 实时预览与端到端文件互传</h3>
@@ -97,7 +97,7 @@
 | **多引擎协同（Claude Code + Codex + Gemini 等 7 款）** | ✅ 统一工作台 + 上下文接力 | ⚠️ 多窗口各自为战 | ❌ 绑定单一厂商 |
 | **零云账号 / 代码与密钥 100% 留在本机** | ✅ 纯本地 + Noise 端到端加密 | ✅ 仅限本机 | ❌ 上传第三方云端 |
 | **手机随时操控家里电脑与 Linux 服务器** | ✅ 局域网 / Tailscale / 自建中继 | ❌ 无法远程与移动端协同 | ⚠️ 强依赖官方云 |
-| **内置 4K/60fps 硬件低延迟远程桌面** | ✅ ScreenCaptureKit + H.264 | ❌ 需另装远程软件 | ❌ 不支持 |
+| **内置 4K/60fps 硬件低延迟远程桌面** | ✅ macOS &amp; Windows 双端原生 H.264 + 手机投屏 | ❌ 需另装远程软件 | ❌ 不支持 |
 | **本地实时语音听写下发指令** | ✅ macOS 原生 + Web 语音 | ❌ 仅键盘输入 | ⚠️ 需上传云端识别 |
 | **后台静默操控桌面软件（不抢键鼠）** | ✅ 窗口级静默投递 + 安全黑名单 | ❌ 无桌面 GUI 能力 | ❌ 仅限网页/云沙盒 |
 | **一键切换模型供应商 / 中转站** | ✅ 30+ 预设 + 远端加密同步 | ⚠️ 手改环境变量/配置文件 | ❌ 锁定内置模型 |
@@ -143,13 +143,13 @@ flowchart TB
 
 ## 📦 最新版本与下载
 
-**当前开源版本：[`v0.6.0`](CHANGELOG.md#060---2026-12-23)** —— 首个公开发布的 AGPL-3.0 开源版，完整包含插件化解耦运行时、4K/60fps 硬件远程桌面、本地隐私语音输入、macOS 后台静默电脑操控与 30+ 预设一键模型供应商切换。
+**当前开源版本：[`v0.7.0`](CHANGELOG.md#070---2026-12-24)** —— 新增 **Windows 原生 Rust 硬件远程桌面被控端**、**云端常驻个人助理与一键部署服务器**、**Google 官方 Workspace MCP 登录**、**全设备 Mesh 组网与多中继自动选线**、**侧边栏实时 CPU/内存/磁盘监控**、**iPhone 投屏**、**跨智能体共享记忆**，以及全新设计的**双语 macOS `.dmg` 与 Windows NSIS / WiX 安装包**。
 
 | 平台 | 安装包 / 部署方式 | 下载入口 |
 | --- | --- | --- |
-| **macOS（Apple Silicon M 系列）** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
-| **macOS（Intel x64）** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
-| **Windows（x64）** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Apple Silicon M 系列）** | `hsocial_0.7.0_aarch64.dmg`（双语 Retina 白瓷工坊安装盘） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Intel x64）** | `hsocial_0.7.0_x64.dmg`（双语 Retina 白瓷工坊安装盘） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **Windows（x64）** | `hsocial_0.7.0_x64-setup.exe` / `.msi`（品牌化中英双语向导） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
 | **iOS 伴侣端（iPhone）** | TestFlight 公开测试版（`0.2.0`） | [加入 TestFlight 公测](https://testflight.apple.com/join/FnP6fz5z) · [官网下载](https://hsocial.app/#download) |
 | **Linux 服务器 / NAS** | Docker Compose / 裸机 `systemd` | [无头节点部署指南](deploy/linux-node/README.zh-CN.md) |
 | **核心 CLI 与 MCP** | Node.js `22 / 24 / 26` | 源码构建（`npm ci && npm run build && npm link`） |

@@ -22,7 +22,7 @@
 
 <p>
   <a href="#-sponsors">💖 Sponsors</a> ·
-  <a href="#-latest-release--downloads">📦 Download v0.6.0</a> ·
+  <a href="#-latest-release--downloads">📦 Download v0.7.0</a> ·
   <a href="#-signature-features">✨ Features</a> ·
   <a href="#-why-hsocial">⚡ Comparison</a> ·
   <a href="#-quick-start">🚀 Quick Start</a> ·
@@ -48,8 +48,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🖥️ 4K / 60fps Hardware Remote Desktop</h3>
-      Built natively on macOS <b>ScreenCaptureKit + VideoToolbox H.264</b> with real-time RTT congestion &amp; bitrate control (up to 60 Mbps on LAN, adaptive down to 4G/5G), multi-display switching, clipboard sync, and full desktop &amp; iPhone touch/gesture control — all end-to-end encrypted over Noise with a per-device kill switch.
+      <h3>🖥️ macOS &amp; Windows 4K / 60fps Hardware Remote Desktop &amp; Phone Mirroring</h3>
+      Native <b>ScreenCaptureKit + VideoToolbox</b> on macOS and a standalone Rust host on Windows (<b>DXGI + GPU NV12 + Media Foundation H.264</b> hardware encoding with software fallback) with adaptive RTT bitrate control, multi-display switching, clipboard sync, cross-desktop &amp; iPhone touch control, plus <b>iPhone-to-Desktop screen mirroring</b> — all end-to-end encrypted over Noise with a per-device kill switch.
     </td>
     <td width="50%" valign="top">
       <h3>🎙️ Local Privacy-First Voice Input</h3>
@@ -62,14 +62,14 @@
       Let AI Agents open and operate macOS desktop apps via native <b>Accessibility + ScreenCaptureKit + Apple Vision</b> — clicks and typing go straight to the target window <b>without hijacking your mouse or foreground focus</b>. Password managers (1Password, Bitwarden, Keychain), OS auth prompts, and hsocial's own approval UI are hardcoded off-limits.
     </td>
     <td width="50%" valign="top">
-      <h3>🧠 7+ AI Engines &amp; One-Click Provider Switcher</h3>
-      Run <b>Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, and OpenCode</b> side-by-side with cross-agent context handoff and native reasoning-effort tiers. Switch across 30+ API providers (including <b>HRouter</b>, DeepSeek, OpenRouter, Ollama &amp; custom relays), import from CC Switch, and sync configs encrypted to remote hosts.
+      <h3>🧠 7+ AI Engines · Official Sign-In · Shared Memory &amp; Provider Switcher</h3>
+      Run <b>Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, and OpenCode</b> with in-app official sign-in (local &amp; servers), per-agent default models and mid-run steering (including Codex), cross-agent local memory (refuses secrets), and machine-wide shared MCP servers. Switch 30+ API providers (including <b>HRouter</b>) or add any relay by URL + key, carrying default models when syncing to other devices.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📱 Zero-Cloud Multi-Device Mesh</h3>
-      Pair your Mac, Windows PC, 24/7 headless Linux VPS, and iPhone using QR codes &amp; 6-digit <b>Noise IK / IKpsk1</b> handshake verification. Connects directly over <b>LAN or Tailscale</b> first, and switches to your own zero-knowledge WebSocket relays when you are away, picking the fastest one. <b>No cloud accounts, no subscriptions, no license keys.</b>
+      <h3>📱 Multi-Device Mesh · Cloud Assistants &amp; Live Hardware Telemetry</h3>
+      Pair once and let your computers introduce your devices directly into a private <b>Noise IK / IKpsk1</b> mesh — LAN/Tailscale first, automatic fastest-relay selection &amp; failover across up to 4 self-hosted relays. Deploy a Linux server with HTTPS &amp; relay in one step, run 24/7 <b>server personal assistants</b> with Google official Workspace MCP sign-in, scheduled routines &amp; mail cards, and monitor live <b>CPU / memory / disk</b> right in the unified device sidebar.
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Live Artifacts, Previews &amp; Encrypted File Transfer</h3>
@@ -97,7 +97,7 @@
 | **Multi-Engine (Claude Code + Codex + Gemini + 4 more)** | ✅ Unified UI + Handoff | ⚠️ Separate terminals | ❌ Locked to 1 vendor |
 | **Zero Cloud Account / Zero Data Upload** | ✅ 100% Local + Noise E2EE | ✅ Local only | ❌ Cloud hosted |
 | **Control Home/Office PC & Linux VPS from iPhone** | ✅ LAN / Tailscale / Self-Relay | ❌ No mobile / remote | ⚠️ Cloud-dependent |
-| **4K/60fps Hardware Remote Desktop Built-In** | ✅ ScreenCaptureKit + H.264 | ❌ Requires 3rd-party tools | ❌ Not available |
+| **4K/60fps Hardware Remote Desktop Built-In** | ✅ Native macOS &amp; Windows H.264 + Phone Mirroring | ❌ Requires 3rd-party tools | ❌ Not available |
 | **Local Native Voice Dictation** | ✅ macOS Native + Web | ❌ Typing only | ⚠️ Cloud ASR |
 | **Silent Background Desktop App Control** | ✅ Non-intrusive Window Lease | ❌ No GUI control | ❌ Browser/VM only |
 | **One-Click Model Provider & Relay Switcher** | ✅ 30+ Presets + Remote Sync | ⚠️ Manual env / config edits | ❌ Locked |
@@ -143,13 +143,13 @@ flowchart TB
 
 ## 📦 Latest Release & Downloads
 
-**Current Release: [`v0.6.0`](CHANGELOG.md#060---2026-12-23)** — First public open-source release featuring the decoupled plugin runtime, 4K/60fps hardware Remote Desktop, local Voice Input, silent macOS Computer Control, and the 30+ preset Model Provider Switcher.
+**Current Release: [`v0.7.0`](CHANGELOG.md#070---2026-12-24)** — Adds the **native Rust Windows Remote Desktop host**, **24/7 server personal assistants & one-step VPS deployment**, **Google official Workspace MCP sign-in**, **multi-device mesh with auto-relay failover**, **live CPU/memory/disk device telemetry**, **iPhone screen mirroring**, **shared cross-agent memory**, and **redesigned bilingual macOS `.dmg` & Windows NSIS / WiX installers**.
 
 | Platform | Artifact | Download |
 | --- | --- | --- |
-| **macOS (Apple Silicon)** | `hsocial_0.6.0_macos_aarch64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
-| **macOS (Intel x64)** | `hsocial_0.6.0_macos_x64.dmg` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
-| **Windows (x64)** | `hsocial_0.6.0_windows_x64-setup.exe` | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **macOS (Apple Silicon)** | `hsocial_0.7.0_aarch64.dmg` (Bilingual Retina Studio DMG) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **macOS (Intel x64)** | `hsocial_0.7.0_x64.dmg` (Bilingual Retina Studio DMG) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
+| **Windows (x64)** | `hsocial_0.7.0_x64-setup.exe` / `.msi` (Branded EN/ZH Setup) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Official Website](https://hsocial.app/#download) |
 | **iOS Companion (iPhone)** | TestFlight Public Beta (`0.2.0`) | [Join TestFlight Beta](https://testflight.apple.com/join/FnP6fz5z) · [Official Website](https://hsocial.app/#download) |
 | **Linux Server / NAS** | Docker Compose / bare-metal `systemd` | [Headless Node Guide](deploy/linux-node/README.md) |
 | **Core CLI & MCP** | Node.js `22 / 24 / 26` | Build from source (`npm ci && npm run build && npm link`) |

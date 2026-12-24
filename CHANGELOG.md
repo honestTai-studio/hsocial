@@ -3,13 +3,15 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-24
 
 ### Added
+- **Windows native hardware Remote Desktop host (`desktop/native/remote-desktop-win`)**: Standalone Rust helper (static CRT, zero extra runtime install) using DXGI Desktop Duplication capture, GPU NV12 conversion, Media Foundation H.264 High profile encoding (hardware with software fallback), per-monitor DPI v2, clipboard sync, and `SendInput` keyboard/mouse/wheel/text replay — enabling macOS, Windows, and iPhone to view and control Windows PCs.
+- **Live device hardware telemetry**: Real-time CPU, memory, and disk usage per linked device shown right beside each host in the sidebar device tree, with full hardware details on hover.
+- **Redesigned bilingual macOS & Windows installers**: Studio Light Retina `@2x` macOS `.dmg` (`660 × 420 pt` / `1320 × 840 px @ 144 DPI`) with bilingual drag-to-Applications canvas and custom volume icon; branded Windows NSIS `.exe` and WiX `.msi` installers with Obsidian + Fox Orange sidebar/headers, dedicated install/uninstall icons, automatic Simplified Chinese / English localization, and reproducible asset generation (`npm --prefix desktop run gen:installer`).
 - **Personal assistant on a server**: Assistants live only on a cloud server and keep working while your computer is off. Their base, the agent and model they run on, is chosen automatically or by you, on the desktop and the phone. They handle mail, calendar, research and documents, run scheduled tasks, and show every mail as a card before it is sent.
 - **Google sign-in**: One sign-in gives the assistant and all agents Google's official MCP servers for Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts and Chat. Builds need their own Google client, see [docs/en/google-sign-in.md](docs/en/google-sign-in.md).
 - **Add a server in one step**: Enter an address and password; hsocial installs the version it ships with, including the relay, sets up HTTPS and pairs.
-
 - **Connect a relay with an address and a key**: hsocial finds the right path and a model and switches at once. A provider can be copied to another of your devices, or an agent sets it up for you; the key goes into a separate box and never into the chat.
 - **Official sign-in for agents**: Sign in to Claude Code, Codex, Kimi Code and Antigravity from the settings, also for a server. The agent's own command does the sign-in and keeps the account.
 - **Settings per agent**: Choose the model new sessions start with, and whether a message sent while the agent works steers it or waits in the queue. Codex can be steered now.
@@ -32,6 +34,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Automatic pairing after a server installation never completed.
 - A server installation reported success although the service did not start, and the service could not find the installed agents.
 - A server installed from the desktop no longer gets full access to that desktop by default.
+- Fixed a process-exit race in `pack-runtime.mjs` when verifying `remote-desktop.exe` on headless Windows CI runners.
 
 ## [0.6.0] - 2026-12-23
 

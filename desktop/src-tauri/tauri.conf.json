@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "hsocial",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "identifier": "studio.honesttai.hsocial",
   "build": {
     "beforeDevCommand": "npm run dev:ui",
@@ -34,8 +34,49 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "honestTai",
+    "copyright": "hsocial · Private AI Agent Workbench · AGPL-3.0",
+    "shortDescription": "Private cross-device AI Agent workbench",
     "macOS": {
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "dmg": {
+        "background": "installer/macos/dmg-background.png",
+        "windowSize": {
+          "width": 660,
+          "height": 420
+        },
+        "appPosition": {
+          "x": 184,
+          "y": 198
+        },
+        "applicationFolderPosition": {
+          "x": 476,
+          "y": 198
+        }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "headerImage": "installer/windows/nsis-header.bmp",
+        "uninstallerHeaderImage": "installer/windows/nsis-uninstaller-header.bmp",
+        "sidebarImage": "installer/windows/nsis-sidebar.bmp",
+        "installerIcon": "installer/windows/installer.ico",
+        "uninstallerIcon": "installer/windows/uninstaller.ico",
+        "installerHooks": "installer/windows/hooks.nsh",
+        "languages": [
+          "English",
+          "SimpChinese"
+        ],
+        "customLanguageFiles": {
+          "English": "installer/windows/languages/English.nsh",
+          "SimpChinese": "installer/windows/languages/SimpChinese.nsh"
+        },
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "bannerPath": "installer/windows/wix-banner.bmp",
+        "dialogImagePath": "installer/windows/wix-dialog.bmp"
+      }
     },
     "resources": {
       "runtime": "runtime"

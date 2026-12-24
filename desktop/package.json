@@ -1,6 +1,6 @@
 {
   "name": "hsocial-desktop",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -11,6 +11,7 @@
     "workbench:web": "node scripts/dev.mjs --workbench",
     "dev:ui": "vite --port 18620 --strictPort",
     "build:ui": "tsc --noEmit && vite build",
+    "gen:installer": "node scripts/gen-installer-assets.mjs",
     "pack:runtime": "node scripts/pack-runtime.mjs",
     "build:pack": "npm run build:ui && npm run pack:runtime",
     "build": "tauri build",

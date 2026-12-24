@@ -51,6 +51,7 @@ const CORE_TESTS = [
   'scripts/device-link.test.mjs',
   'scripts/assistant-hosts.test.mjs',
   'scripts/mcp-identity.test.mjs',
+  'scripts/installer-assets.test.mjs',
 ]
 
 const SECURITY_TESTS = ['scripts/updater.test.mjs']
