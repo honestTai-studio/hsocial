@@ -86,6 +86,7 @@ import { MobileLink } from './mobile-link.mjs'
 import { relayOrigin } from './mobile-noise.mjs'
 import { PeerMesh } from './peer-mesh.mjs'
 import { Introductions } from './introductions.mjs'
+import { PHONE, PhoneScreens } from './phone-screens.mjs'
 import { MeshDiscovery } from './mesh-discovery.mjs'
 import { VpsDeployer } from './vps-deployer.mjs'
 import { createUpdateManager } from './updater-client.mjs'
@@ -711,7 +712,10 @@ acpHost.workspaceTools = workspaceTools
 workspaceTools.computer.allowed = () => workbenchManager.computerAccess
 workspaceTools.computer.prefs = () => workbenchManager.getComputerPrefs()
 mobileLink.remote = new RemoteControl(workspaceTools, { onChange: (viewers) => emitEvent({ channel: 'desktop:viewers', viewers }) })
-const desktopViewer = new DesktopViewer((hostId, params, handlers) => peerMesh.openDesktop(hostId, params, handlers))
+const phoneScreens = new PhoneScreens({ onChange: (share) => emitLocalEvent({ channel: 'phone:screen', ...share }) })
+if (!mobileLink.headless) mobileLink.onScreenShare = (share) => phoneScreens.accept(share)
+const desktopViewer = new DesktopViewer(async (hostId, params, handlers) =>
+  (hostId.startsWith(PHONE) ? phoneScreens.connect(hostId, params, handlers) : peerMesh.openDesktop(hostId, params, handlers)))
 acpHost.attachUsageReader(usageReader)
 eventSinks.add((event) => {
   peerMesh.forwardReverseEvent(event)
@@ -2522,6 +2526,7 @@ async function disposeResources(resume) {
   await Promise.allSettled([
     mobileLink.remote.screen.dispose(),
     desktopViewer.dispose(),
+    phoneScreens.dispose(),
     voiceInput.dispose(),
     workspaceTools.dispose(),
     acpHost.dispose(),

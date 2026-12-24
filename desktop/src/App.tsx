@@ -23,6 +23,7 @@ import { useIsland, useIslandScreen } from './lib/use-island'
 import { ToastStack, type ToastItem } from './components/Toast'
 import { useComputerStatus, stopComputer } from './lib/computer'
 import { RemoteDesktop } from './components/RemoteDesktop'
+import { hasDesktop } from './lib/remote-desktop'
 import { syncBrowserProfile } from './components/BrowserPane'
 import { TopBar } from './components/TopBar'
 import { TransferModal } from './components/TransferModal'
@@ -217,7 +218,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [inspectorFileRequest, setInspectorFileRequest] = useState<{ projectId?: string | null; sessionId?: string | null; relPath: string; seq: number } | null>(null)
   const inspectorFileSeqRef = useRef(0)
   const [focusTerminal, setFocusTerminal] = useState<{ id: string; seq: number; sessionId: string | null } | null>(null)
-  const [desktopHost, setDesktopHost] = useState<{ hostId: string; name: string } | null>(null)
+  const [desktopHost, setDesktopHost] = useState<{ hostId: string; name: string; platform: string; share?: number } | null>(null)
   const [viewers, setViewers] = useState<Array<{ id: string; name: string }>>([])
   const [botPreviewHostId, setBotPreviewHostId] = useState('local')
 
@@ -1700,6 +1701,11 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         } else if (ev.channel === 'bots:updated') {
           if (!Array.isArray(ev.bots)) return
           applyBots(ev)
+        } else if (ev.channel === 'phone:screen') {
+          // Started on the phone, for this computer: show it right away, anew when the phone reconnects.
+          const hostId = `phone:${ev.deviceId}`
+          if (ev.active) setDesktopHost({ hostId, name: ev.name, platform: 'ios', share: Date.now() })
+          else setDesktopHost((cur) => (cur?.hostId === hostId ? null : cur))
         } else if (ev.channel === 'transfers:changed') {
           window.dispatchEvent(new Event(inboxChanged))
           if (ev.incoming && ev.added) pushToast('info', t('收到新文件', 'File received'), t('在左侧「文件互传」的本机收件箱中查看', 'Open the local inbox in Transfers'))
@@ -2979,7 +2985,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               {activeTab === 'mobile' && (
                 <MobileView
                   onToast={pushToast}
-                  onOpenDesktop={(hostId, name) => setDesktopHost({ hostId, name })}
+                  onOpenDesktop={(hostId, name, platform) => setDesktopHost({ hostId, name, platform })}
                   onOpenAgentSettings={() => setSettingsModalOpen(true)}
                   onOpenRemoteSession={(hid, sid) => void handleSelectPeerSession(hid, sid)}
                   onNewRemoteSession={(hid) => openNewSessionStage(hid)}
@@ -3120,7 +3126,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           onBrowser={localTools ? () => openSidePanel('browser') : undefined}
           onComputer={localTools && catalog?.platform === 'darwin' ? () => openSidePanel('computer') : undefined}
           onSimulator={localTools && catalog?.platform === 'darwin' ? () => openSidePanel('simulator') : undefined}
-          desktops={remotePeers.filter((p) => p.online && !p.revoked && p.platform === 'darwin').map((p) => ({ name: p.name, onRun: () => setDesktopHost({ hostId: p.hostId, name: p.name }) }))}
+          desktops={remotePeers.filter((p) => p.online && !p.revoked && hasDesktop(p)).map((p) => ({ name: p.name, onRun: () => setDesktopHost({ hostId: p.hostId, name: p.name, platform: p.platform }) }))}
           onSelectTab={navigate}
           onNewSession={openNewSessionStage}
           onOpenSettings={() => setSettingsModalOpen(true)}
@@ -3132,7 +3138,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         />
       )}
 
-      {desktopHost && <RemoteDesktop key={desktopHost.hostId} {...desktopHost} onClose={() => setDesktopHost(null)} />}
+      {desktopHost && <RemoteDesktop key={`${desktopHost.hostId}:${desktopHost.share ?? 0}`} hostId={desktopHost.hostId} name={desktopHost.name} platform={desktopHost.platform} onClose={() => setDesktopHost(null)} />}
       {updateModal}
       <OnboardingModal
         open={onboardingOpen && !confirmReq && !settingsModalOpen && !updater.open}

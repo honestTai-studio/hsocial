@@ -10,9 +10,14 @@ const IS_MAC = /mac/i.test(navigator.userAgent)
 const RETRY_MS = [500, 1000, 2000, 4000, 8000]
 type Quality = 'auto' | 'sharp' | 'smooth'
 
-/** Another computer's screen, filling the window. Everything typed and clicked here happens there. */
-export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name: string; onClose: () => void }) {
+/**
+ * Another computer's screen, filling the window. Everything typed and clicked here happens there.
+ * `ios` is a phone showing its screen: it can only be watched.
+ */
+export function RemoteDesktop({ hostId, name, platform, onClose }: { hostId: string; name: string; platform: string; onClose: () => void }) {
   const { t } = useDesktopI18n()
+  const viewOnly = platform === 'ios'
+  const rotation = useRef(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -79,11 +84,19 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
               output: (frame) => {
                 const canvas = canvasRef.current
                 if (canvas) {
-                  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-                    canvas.width = frame.displayWidth
-                    canvas.height = frame.displayHeight
+                  const turned = rotation.current % 180 !== 0
+                  const w = turned ? frame.displayHeight : frame.displayWidth, h = turned ? frame.displayWidth : frame.displayHeight
+                  if (canvas.width !== w || canvas.height !== h) {
+                    canvas.width = w
+                    canvas.height = h
                   }
-                  canvas.getContext('2d', { alpha: false, desynchronized: true })?.drawImage(frame, 0, 0)
+                  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+                  if (rotation.current) {
+                    ctx?.setTransform(1, 0, 0, 1, w / 2, h / 2)
+                    ctx?.rotate((rotation.current * Math.PI) / 180)
+                    ctx?.drawImage(frame, -frame.displayWidth / 2, -frame.displayHeight / 2)
+                    ctx?.resetTransform()
+                  } else ctx?.drawImage(frame, 0, 0)
                 }
                 const seq = frame.timestamp
                 frame.close()
@@ -107,7 +120,8 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
         }
         const m = packet.message
         if (m.type === 'info') {
-          setDisplays(m.displays)
+          rotation.current = m.rotation ?? 0
+          setDisplays(m.displays ?? [])
           setDisplay(m.display)
           tell({ op: 'clipboard', id: 0 })
         } else if (m.type === 'stats') setStats(m)
@@ -161,10 +175,10 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
     ]
     move.current = null
     wheel.current = null
-    if (!all.length) return
+    if (!all.length || viewOnly) return
     if (waiting.current) waiting.current.push(...all)
     else tell({ op: 'input', events: all })
-  }, [tell])
+  }, [tell, viewOnly])
   // Movement is sent once per screen refresh; clicks and keys go out at once.
   const later = useCallback(() => { raf.current ||= window.requestAnimationFrame(() => flush()) }, [flush])
 
@@ -208,6 +222,7 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
   }, [later])
 
   useEffect(() => {
+    if (viewOnly) return
     const keys = new KeyMapper(IS_MAC)
     const onKey = (e: KeyboardEvent) => {
       if (!rootRef.current?.contains(document.activeElement) || (e.target instanceof HTMLElement && e.target.closest('select'))) return
@@ -241,7 +256,7 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
       window.removeEventListener('keyup', onKey, true)
       window.removeEventListener('blur', release)
     }
-  }, [flush, tell])
+  }, [flush, tell, viewOnly])
 
   // ---------------------------------------------------------------- toolbar
 
@@ -258,7 +273,16 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
   fullscreenRef.current = fullscreen
   useEffect(() => () => { if (fullscreenRef.current) void full(false) }, [full])
 
-  const combos: Array<[string, InputEvent[]]> = [
+  // A Windows computer takes Meta as Ctrl and Control as its Windows key (native/README.md).
+  const combos: Array<[string, InputEvent[]]> = platform === 'win32' ? [
+    [t('切换窗口 Alt+Tab', 'Switch windows Alt+Tab'), chord('AltLeft', 'Tab')],
+    [t('开始菜单', 'Start menu'), chord('ControlLeft')],
+    [t('任务视图 Win+Tab', 'Task view Win+Tab'), chord('ControlLeft', 'Tab')],
+    [t('显示桌面 Win+D', 'Show desktop Win+D'), chord('ControlLeft', 'KeyD')],
+    [t('切换输入法 Win+空格', 'Input source Win+Space'), chord('ControlLeft', 'Space')],
+    [t('关闭窗口 Alt+F4', 'Close window Alt+F4'), chord('AltLeft', 'F4')],
+    [t('任务管理器', 'Task manager'), chord('MetaLeft', 'ShiftLeft', 'Escape')],
+  ] : [
     [t('切换应用 ⌘⇥', 'Switch apps ⌘⇥'), chord('MetaLeft', 'Tab')],
     [t('聚焦搜索 ⌘空格', 'Spotlight ⌘Space'), chord('MetaLeft', 'Space')],
     [t('调度中心 ⌃↑', 'Mission Control ⌃↑'), chord('ControlLeft', 'ArrowUp')],
@@ -272,7 +296,7 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
   const select = 'h-7 max-w-[180px] rounded-[7px] border-0 bg-white/8 px-2 text-[12px] text-white/85 outline-none'
 
   return (
-    <div ref={rootRef} tabIndex={0} role="application" aria-label={t(`${name} 的桌面`, `Desktop of ${name}`)}
+    <div ref={rootRef} tabIndex={0} role="application" aria-label={viewOnly ? t(`${name} 的屏幕`, `Screen of ${name}`) : t(`${name} 的桌面`, `Desktop of ${name}`)}
       className="fixed inset-0 z-[200] flex flex-col bg-[#0b0b0d] text-white outline-none">
       <div data-tauri-drag-region className={`flex h-10 shrink-0 items-center gap-1.5 bg-[#17171a] pr-2 ${IS_MAC && isTauri() && !fullscreen ? 'pl-[84px]' : 'pl-3'}`}>
         <MonitorUp size={14} className="shrink-0 text-white/60" />
@@ -305,7 +329,7 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
           <option value="sharp">{t('清晰优先', 'Sharpest')}</option>
           <option value="smooth">{t('省流量', 'Save data')}</option>
         </select>
-        <div className="relative">
+        {!viewOnly && <div className="relative">
           <button type="button" className={button} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
             <Command size={13} />{t('快捷键', 'Keys')}
           </button>
@@ -317,7 +341,7 @@ export function RemoteDesktop({ hostId, name, onClose }: { hostId: string; name:
               ))}
             </div>
           )}
-        </div>
+        </div>}
         <button type="button" className={button} title={fullscreen ? t('退出全屏', 'Exit full screen') : t('全屏', 'Full screen')} onClick={() => void full(!fullscreen)}>
           {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
         </button>

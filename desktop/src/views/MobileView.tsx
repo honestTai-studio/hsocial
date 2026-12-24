@@ -41,6 +41,7 @@ import {
 } from 'lucide-react'
 import { AgentMark } from '../components/AgentMark'
 import type { ConfirmRequest } from '../components/ConfirmModal'
+import { hasDesktop } from '../lib/remote-desktop'
 import { AddDeviceDialog, AddServerDialog, type NearbyDevice } from '../components/AddDeviceDialogs'
 import { RelayManagerPanel } from '../components/DeviceRelayAndAccountHub'
 import { VpsDeployModal, type VpsDeployRole } from '../components/VpsDeployModal'
@@ -66,7 +67,7 @@ interface Props {
   onToast: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onOpenAgentSettings?: () => void
   onStartRemoteHealthCheck?: (hostId: string) => void
-  onOpenDesktop?: (hostId: string, name: string) => void
+  onOpenDesktop?: (hostId: string, name: string, platform: string) => void
   onOpenRemoteSession?: (hostId: string, sessionId: string) => void
   onNewRemoteSession?: (hostId: string) => void
   onRequestConfirm?: (req: ConfirmRequest) => void
@@ -1042,8 +1043,8 @@ export function MobileView({
     if (grant !== 'full') return void apply()
     const title = t(`给「${name}」完全访问权限？`, `Give "${name}" full access?`)
     const description = t(
-      '它发起的任务可以不经确认就修改文件和运行命令，也能读取项目源码，管理插件、MCP、智能体和平台账号。只给你自己的设备开启，可随时改回。',
-      'Its tasks can edit files and run commands without asking. It can also read project source and manage plugins, MCP servers, agents and platform accounts. Only enable this for your own devices. You can change it back at any time.',
+      '它可以操作这台电脑的整个桌面，它发起的任务可以不经确认就修改文件和运行命令，也能读取项目源码，管理插件、MCP、智能体和平台账号。只给你自己的设备开启，可随时改回。',
+      'It can use this whole desktop, and its tasks can edit files and run commands without asking. It can also read project source and manage plugins, MCP servers, agents and platform accounts. Only enable this for your own devices. You can change it back at any time.',
     )
     if (onRequestConfirm) {
       onRequestConfirm({ title, description, confirmLabel: t('完全访问', 'Full Access'), danger: true, onConfirm: apply })
@@ -1717,11 +1718,11 @@ export function MobileView({
                         <span>{t('只读巡检', 'Inspect')}</span>
                       </button>
                     )}
-                    {onOpenDesktop && peer.platform === 'darwin' && (
+                    {onOpenDesktop && hasDesktop(peer) && (
                       <button
                         type="button"
                         disabled={!peer.online || isRevoked}
-                        onClick={() => onOpenDesktop(peer.hostId, peer.name)}
+                        onClick={() => onOpenDesktop(peer.hostId, peer.name, peer.platform)}
                         className="hs-btn-primary flex h-7.5 items-center gap-1 px-2.5 text-[11.5px] disabled:opacity-45"
                       >
                         <Monitor size={11.5} />

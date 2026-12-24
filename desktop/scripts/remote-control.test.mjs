@@ -226,11 +226,17 @@ test('Forwarded remote control needs both computers to allow it', async (t) => {
   const send = (method, params) => hub.handleMethod(phone, 'mobile.peers.call', { hostId, method, params })
   assert.deepEqual(await send('remote.status'), { allowed: false, reason: 'switch', hop: 'hub' })
   hub.devices[0].remoteControl = true
+  // Full access includes it until the user switches it off for that device.
+  assert.equal((await send('remote.status')).allowed, true)
+  cloud.devices[0].remoteOff = true
   assert.deepEqual(await send('remote.status'), { allowed: false, reason: 'switch', hop: 'target' })
-  cloud.devices[0].remoteControl = true
+  cloud.devices[0].remoteOff = false
   assert.equal((await send('remote.status')).allowed, true)
   hub.devices[0].remoteControl = false
   await assert.rejects(send('remote.terminal', { action: 'list' }), { code: 'remote_disabled' })
+  // A server never controls a personal computer, whatever it was granted.
+  assert.equal(cloud._mayRemote({ platform: 'linux', grant: 'full' }), false)
+  assert.equal(cloud._mayRemote({ platform: 'win32', grant: 'readonly', remoteControl: true }), false)
 })
 
 test('Paired phones answer questions; read-only ones cannot, and secret answers stay local', async (t) => {

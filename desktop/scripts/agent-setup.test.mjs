@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -36,6 +36,21 @@ test('a relay works from its bare address: path, model and switch are found', as
   assert.equal((await svc.card('codex', 'live')).key, 'k-1234')
   // Claude Code adds /v1 by itself, so the same relay is stored without it.
   assert.equal((await svc.test('claude-code', { base: 'https://api.relay.test/v1', key: 'k' })).base, 'https://api.relay.test')
+})
+
+test('a copied provider keeps the main model, and nothing but model names besides', async (t) => {
+  const dir = await temp(t), before = process.env.CLAUDE_CONFIG_DIR
+  t.after(() => { if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before })
+  const make = (name) => { process.env.CLAUDE_CONFIG_DIR = join(dir, name); return new ProviderSwitch({ dir: join(dir, `${name}-p`), ccSwitchDb: join(dir, 'none'), fetchImpl: async () => json({ data: [{ id: 'm' }] }) }) }
+  const read = async (name) => JSON.parse(await readFile(join(dir, name, 'settings.json'), 'utf8')).env
+  const env = { ANTHROPIC_BASE_URL: 'https://r.test', ANTHROPIC_AUTH_TOKEN: 'k', ANTHROPIC_MODEL: 'main', ANTHROPIC_DEFAULT_OPUS_MODEL: 'big', ANTHROPIC_CUSTOM_HEADERS: 'x: secret' }
+  await mkdir(join(dir, 'a'), { recursive: true })
+  await writeFile(join(dir, 'a', 'settings.json'), JSON.stringify({ env }))
+  const card = await make('a').card('claude-code', 'live')
+  assert.deepEqual(card.env, { ANTHROPIC_MODEL: 'main' })
+  await make('b').connect('claude-code', { ...card, env: { ...card.env, NODE_OPTIONS: '--x', ANTHROPIC_CUSTOM_HEADERS: 'y' } })
+  const got = await read('b')
+  assert.deepEqual([got.ANTHROPIC_MODEL, got.ANTHROPIC_DEFAULT_OPUS_MODEL, got.NODE_OPTIONS, got.ANTHROPIC_CUSTOM_HEADERS], ['main', 'big', undefined, undefined])
 })
 
 test('a relay that rejects the key, or answers with a web page, is not connected', async (t) => {

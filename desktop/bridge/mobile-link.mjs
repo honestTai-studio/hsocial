@@ -333,6 +333,7 @@ function normalizeDeviceRecords(raw) {
         platform: cleanText(x.platform || '', 24) || (role === 'mobile' ? 'ios' : 'unknown'),
         grant: normalizePeerGrant(x.grant),
         remoteControl: x.remoteControl === true,
+        remoteOff: x.remoteOff === true,
       }
     })
 }
@@ -672,6 +673,8 @@ export class MobileLink {
     this.remote = null
     /** Introductions, on computers that introduce their devices to each other. */
     this.introductions = null
+    /** Set by computers with a window: shows the screen a phone shares. */
+    this.onScreenShare = null
     this.dir = homeDir
     this.transfers = homeDir ? new FileTransfers(join(homeDir, 'inbox'), {
       validate: (id) => this.getDeviceGrantState(id), projects: previewProjects,
@@ -897,7 +900,7 @@ export class MobileLink {
         role: d.role === 'peer' ? 'peer' : 'mobile',
         platform: d.platform || (d.role === 'peer' ? 'unknown' : 'ios'),
         grant: normalizePeerGrant(d.grant),
-        remoteControl: d.remoteControl === true,
+        remoteControl: this._mayRemote(d),
         pairedAt: d.pairedAt,
         lastSeenAt: d.lastSeenAt ?? null,
         ...(d.introducedBy ? { introducedBy: this.devices.find((x) => x.deviceId === d.introducedBy)?.name ?? '' } : {}),
@@ -1457,6 +1460,7 @@ export class MobileLink {
           grant: effectiveGrant,
           // Pairing again never grants remote control; only an automatic reconnect keeps it.
           remoteControl: preserveExistingGrant && existing?.remoteControl === true,
+          remoteOff: existing?.remoteOff === true,
           pairedAt,
           lastSeenAt: existing?.lastSeenAt || nowIso,
         }
@@ -1672,17 +1676,31 @@ export class MobileLink {
     })
     if (!result.found) return { ok: false }
     this._applyLiveGrantChange(id, result.grant)
+    // Remote control follows the grant, so a connected device has to hear about both.
+    const remoteControl = this._mayRemote(this.devices.find((d) => d.deviceId === id))
+    if (!remoteControl) this.remote?.release(id)
+    for (const peer of this.peers) if (peer.deviceId === id) this.sendSecure(peer, { type: 'event', event: { channel: 'peer:remote:updated', remoteControl } })
     this.emitStatus()
     return { ok: true, grant: result.grant }
   }
 
-  /** Lets one paired device use terminals, windows and the browser. Off by default; only this computer can turn it on. */
+  /**
+   * A linked device with full access may use the desktop, terminals and browser: it can run any command
+   * here anyway. The user can switch that off per device, or on for one with less access. A server never may.
+   */
+  _mayRemote(device) {
+    const grant = normalizePeerGrant(device.grant)
+    if (grant === 'readonly' || device.remoteOff === true) return false
+    return device.remoteControl === true || (grant === 'full' && (this.headless || device.platform !== 'linux'))
+  }
+
+  /** Only this computer can change it. */
   async setDeviceRemote(deviceId, enabled) {
     const id = String(deviceId || '')
     const on = enabled === true
     const result = await this.mutateDevices((current) => {
       if (!current.some((d) => d.deviceId === id)) return { changed: false, found: false }
-      return { changed: true, found: true, devices: current.map((d) => (d.deviceId === id ? { ...d, remoteControl: on } : d)) }
+      return { changed: true, found: true, devices: current.map((d) => (d.deviceId === id ? { ...d, remoteControl: on, remoteOff: !on } : d)) }
     })
     if (!result.found) return { ok: false }
     if (!on) this.remote?.release(id)
@@ -1746,6 +1764,7 @@ export class MobileLink {
         deviceId, staticKey: b64u(key), hostId: role === 'peer' && HOST_ID_RE.test(hostId) ? hostId : null, role,
         name: cleanText(raw.name, 40) || (role === 'peer' ? '远程主机' : 'iPhone'), model: cleanText(raw.model, 40),
         platform: cleanText(raw.platform, 24) || (role === 'peer' ? 'unknown' : 'ios'), grant: normalizePeerGrant(raw.grant),
+        remoteOff: raw.remote === false,
       })
     }
     const lowered = [], removed = []
@@ -1763,7 +1782,7 @@ export class MobileLink {
           // A lower grant chosen on this computer stays.
           const grant = old.grantSetHere ? tighterGrant(old.grant, want.grant) : want.grant
           if (grant !== old.grant) lowered.push([old.deviceId, grant])
-          Object.assign(old, { name: want.name, model: want.model, hostId: want.hostId ?? old.hostId ?? null, grant })
+          Object.assign(old, { name: want.name, model: want.model, hostId: want.hostId ?? old.hostId ?? null, grant, remoteOff: want.remoteOff || old.remoteOff === true })
         } else if (next.length < (limits.enforceTotalCap ? MAX_DEVICES : limits.maxCombinedDevices)) {
           next.push({ ...want, remoteControl: false, introducedBy: by.deviceId, pairedAt: at, lastSeenAt: null })
         }
@@ -2525,6 +2544,11 @@ export class MobileLink {
 
   onHello(peer, m) {
     if (m?.type !== 'hello') return this.closePeer(peer, null)
+    // A phone sharing its screen connects a second time, only for that.
+    if (m.purpose === 'screen') {
+      if (peer.pairing) return this.closePeer(peer, null)
+      peer.screenOnly = true
+    }
     const role = m.role === 'peer' ? 'peer' : 'mobile'
     const name = cleanText(m.device?.name, 40) || (role === 'peer' ? '远程主机' : 'iPhone')
     const model = cleanText(m.device?.model, 40)
@@ -2654,7 +2678,8 @@ export class MobileLink {
         hostStatic: b64u(this.identity.staticKey.publicKey),
         headless: this.headless,
       },
-      device: device ? { deviceId: device.deviceId, name: device.name, role, grant, remoteControl: device.remoteControl === true } : null,
+      device: device ? { deviceId: device.deviceId, name: device.name, role, grant, remoteControl: this._mayRemote(device) } : null,
+      ...(this.onScreenShare && role === 'mobile' ? { screenShare: true } : {}),
       addresses: this.currentLanAddresses(),
       relays: this.advertisedRelays(),
       ...(peer.wantReciprocal ? { reciprocal: { requested: true, grant } } : {}),
@@ -2716,8 +2741,7 @@ export class MobileLink {
     if (!device || !this._checkPeerEligibility(peer).ok) return 'unpaired'
     const grant = normalizePeerGrant(device.grant)
     if (tighterGrant(ceiling, grant) === 'readonly') return 'readonly'
-    // Nobody sits at a server to flip the switch, and full access can run any command there anyway.
-    return device.remoteControl === true || (this.headless && grant === 'full') ? null : 'switch'
+    return this._mayRemote(device) ? null : 'switch'
   }
 
   async _handleRemote(peer, method, params) {
@@ -2808,6 +2832,11 @@ export class MobileLink {
     }
     if (params.expectedHostId != null && params.expectedHostId !== this.identity?.hostId) {
       throw mobileError('invalid_target', '执行设备已变化，请重新选择设备')
+    }
+    if (peer.screenOnly || method === 'screen.share') {
+      if (method !== 'screen.share' || peer.role === 'peer') throw mobileError('restricted', '此连接只用于投屏')
+      if (!this.onScreenShare) throw mobileError('unsupported', '这台设备没有屏幕，不能接收投屏')
+      return this.onScreenShare({ deviceId: peer.deviceId, name: this.devices.find((d) => d.deviceId === peer.deviceId)?.name, mux: peer.mux, streamId: params.streamId })
     }
     if (['acp.prompt', 'bots.chat', 'bots.run'].includes(method) && params.attachments?.length) {
       throw mobileError('restricted', '请先传输文件，再引用执行设备上的附件编号')
@@ -3170,7 +3199,7 @@ export class MobileLink {
 
   _sendDigestToOpenPeers(digest, seq) {
     if (this.getEntitlements && !this.getEntitlements()) return
-    const open = [...this.peers].filter((p) => p.stage === 'open' && this._checkPeerEligibility(p).ok)
+    const open = [...this.peers].filter((p) => p.stage === 'open' && !p.screenOnly && this._checkPeerEligibility(p).ok)
     if (open.length === 0) return
     const event = { channel: 'acp:session:digest', epoch: this.streamEpoch, seq, session: digest }
     for (const peer of open) this.sendSecure(peer, { type: 'event', event })
@@ -3190,7 +3219,7 @@ export class MobileLink {
       this.lastDigestState.delete(delSid)
       const seq = ++this.eventSeq
       if (this.getEntitlements && !this.getEntitlements()) return
-      const open = [...this.peers].filter((p) => p.stage === 'open' && this._checkPeerEligibility(p).ok)
+      const open = [...this.peers].filter((p) => p.stage === 'open' && !p.screenOnly && this._checkPeerEligibility(p).ok)
       for (const peer of open) {
         if (peer.subscribed === delSid) peer.subscribed = null
         this.sendSecure(peer, { type: 'event', event: { channel: 'acp:session:deleted', epoch: this.streamEpoch, seq, sessionId: delSid } })
@@ -3198,7 +3227,7 @@ export class MobileLink {
       return
     }
     if (this.getEntitlements && !this.getEntitlements()) return
-    const open = [...this.peers].filter((p) => p.stage === 'open' && this._checkPeerEligibility(p).ok)
+    const open = [...this.peers].filter((p) => p.stage === 'open' && !p.screenOnly && this._checkPeerEligibility(p).ok)
     if (open.length === 0) return
     switch (event.channel) {
       case 'acp:session': {

@@ -20,7 +20,7 @@ export class Introductions {
   _devices(except) {
     return this.mobileLink.devices
       .filter((d) => !d.introducedBy && d.hostId !== except && d.platform !== PLATFORM_SERVER && !this.peerMesh.saved.get(d.hostId)?.headless)
-      .map((d) => ({ staticKey: d.staticKey, hostId: d.hostId ?? null, name: d.name, model: d.model || '', role: d.role, platform: d.platform, grant: d.grant }))
+      .map((d) => ({ staticKey: d.staticKey, hostId: d.hostId ?? null, name: d.name, model: d.model || '', role: d.role, platform: d.platform, grant: d.grant, ...(d.remoteOff && { remote: false }) }))
   }
 
   /** What a computer needs to reach the others directly. */

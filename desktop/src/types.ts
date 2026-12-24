@@ -973,6 +973,7 @@ export type BridgePushEvent =
   | UpdaterStatusPushEvent
   | WorkbenchUpdatedEvent
   | { channel: 'transfers:changed'; added: boolean; incoming: boolean }
+  | { channel: 'phone:screen'; deviceId: string; name: string; active: boolean }
   | { channel: 'desktop:viewers'; viewers: Array<{ id: string; name: string; startedAt: number }> }
   | { channel: 'vps:deploy'; job: unknown }
   | VoicePushEvent
@@ -1003,7 +1004,7 @@ export interface MobileDeviceSummary {
   grant?: PeerGrantMode
   /** Name of the paired computer that introduced this device. */
   introducedBy?: string
-  /** May use this computer's terminals, windows and browser. Off until enabled here. */
+  /** May use this computer's desktop, terminals and browser. On with full access unless switched off here. */
   remoteControl?: boolean
   pairedAt: string
   lastSeenAt: string | null

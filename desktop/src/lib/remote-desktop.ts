@@ -3,7 +3,8 @@
 export interface VideoPacket { key: boolean; seq: number; width: number; height: number; config: Uint8Array; data: Uint8Array }
 export interface DesktopDisplay { id: number; name: string; width: number; height: number; main: boolean }
 export type DesktopMessage =
-  | { type: 'info'; display: number; width: number; height: number; displays: DesktopDisplay[] }
+  /** `rotation`: degrees clockwise the picture has to be turned; only phones send it. */
+  | { type: 'info'; display: number; width: number; height: number; displays: DesktopDisplay[]; rotation?: number }
   | { type: 'stats'; rtt: number; bitrate: number }
   | { type: 'clipboard'; id: number; text: string; change: number }
   | { type: 'ended'; code: string; message: string }
@@ -29,6 +30,9 @@ export const codecOf = (avcC: Uint8Array) => `avc1.${[...avcC.subarray(1, 4)].ma
 
 /** Retrying cannot help with these: someone decided it, or a setting is missing. */
 export const FINAL_CODES = new Set(['replaced', 'kicked', 'stopped', 'remote_disabled', 'restricted', 'unsupported', 'screen_permission', 'input_permission', 'encoder', 'no_display', 'invalid_target', 'NOT_FOUND', 'busy'])
+
+/** Computers whose desktop can be used from here. Servers have none. */
+export const hasDesktop = (p: { platform: string; headless?: boolean }) => !p.headless && (p.platform === 'darwin' || p.platform === 'win32')
 
 const MODIFIERS = /^(?:Meta|Control|Alt|Shift)(?:Left|Right)$/
 

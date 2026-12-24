@@ -75,7 +75,7 @@ export function ComputerSettings({ onOpenDevices }: { onOpenDevices?: () => void
   }
 
   const remote = onOpenDevices && <Block title={t('从其他设备控制', 'Control from another device')}><Card>
-    <Row title={t('远程桌面', 'Remote desktop')} detail={t('用手机或另一台电脑操作整个桌面，为每台设备单独允许。', 'Use the whole desktop from a phone or another computer. Allowed per device.')} wrap>
+    <Row title={t('远程桌面', 'Remote desktop')} detail={t('有完全访问权限的设备可以操作整个桌面，可以为每台设备单独关闭。', 'Devices with full access can use the whole desktop. Can be turned off per device.')} wrap>
       <button type="button" onClick={onOpenDevices} className="hs-btn-surface h-7.5 px-3 text-[12.5px]">{t('管理设备', 'Manage devices')}</button></Row></Card></Block>
 
   if (access && !access.supported) return <>

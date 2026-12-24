@@ -130,7 +130,7 @@ const METHODS = {
   // API providers. A key can be sent in but is never sent back, only its last four characters.
   'providers.list': read('confirm_writes', { params: only() }),
   'providers.save': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }) }),
-  'providers.connect': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }), timeoutMs: 40_000 }),
+  'providers.connect': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models', 'env']) }), timeoutMs: 40_000 }),
   'providers.use': write({ params: only('agentId', 'id') }),
   'providers.adopt': write({ params: only('agentId') }),
   'providers.remove': write({ params: only('agentId', 'id') }),

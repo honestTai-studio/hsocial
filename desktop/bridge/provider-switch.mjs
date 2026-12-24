@@ -271,6 +271,9 @@ export function pickModel(agentId, models) {
   return own[0]?.id ?? models[0] ?? ''
 }
 
+/** The model settings of Claude Code beyond its three roles, such as the main model. */
+const modelEnv = (env) => Object.fromEntries(Object.entries(isObj(env) ? env : {}).filter(([k, v]) => CLAUDE_KEYS.test(k) && k.endsWith('_MODEL') && typeof v === 'string' && v.length <= 160))
+
 function clean(agentId, input, old) {
   const item = {
     id: old?.id || randomUUID().slice(0, 8),
@@ -293,6 +296,7 @@ function clean(agentId, input, old) {
       item.extra = { ...item.extra, env: Object.fromEntries(Object.entries(item.extra.env).filter(([k]) => !k.includes('_MODEL'))) }
     }
   }
+  if (!old && agentId === 'claude-code' && Object.keys(modelEnv(input.env)).length) item.extra = { env: modelEnv(input.env) }
   const external = item.extra && (item.extra.ref || item.extra.table || item.extra.apiKeyHelper || Object.keys(item.extra.env || {}).some((k) => k.startsWith('CLAUDE_CODE_USE_')))
   if (!external) {
     if (!/^https?:\/\/[^\s/]+/.test(item.base)) fail('请求地址要以 http:// 或 https:// 开头')
@@ -502,8 +506,8 @@ export class ProviderSwitch {
     const item = id === 'live' ? adapter(agentId).read(await this._texts(agentId)) : (await this._store()).agents[agentId]?.items?.find((x) => x.id === id)
     if (!item) fail('这个供应商已经被删除')
     if (!item.base || !item.key) fail('这个供应商依赖这台电脑上的其他配置，不能复制')
-    const { id: _id, extra: _extra, ...card } = item
-    return { ...card, name: card.name || hostOf(card.base) }
+    const { id: _id, extra, ...card } = item
+    return { ...card, env: modelEnv(extra?.env), name: card.name || hostOf(card.base) }
   }
 
   /** Copies compatible cards out of CC Switch. Ones that need its local routing are skipped. */

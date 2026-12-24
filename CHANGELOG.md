@@ -15,6 +15,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Settings per agent**: Choose the model new sessions start with, and whether a message sent while the agent works steers it or waits in the queue. Codex can be steered now.
 - **Memory**: Tell any agent to remember something and all agents on that device know it. Secrets are refused.
 - **Terminal on servers**: Open a terminal of a paired server in the side panel. Kimi Code can be installed there with one click.
+- **Remote desktop between your devices**: Any linked computer with full access (or allowed on its device page) can be used from the side panel on the Mac or Windows app and on the phone, and a computer can also be controlled from the phone. Servers still never control your computers.
+- **See the phone's screen on a computer**: On the phone, choose "投屏到 …" under Remote; the computer opens the phone's screen in a window. iOS only lets you start it on the phone, and the computer can watch but not touch.
+- **Copied providers keep the main model**: Copying a provider to another device now also carries the model each tool should start with.
 
 ### Changed
 - **Usage page**: Shows the quota left first, then what was used and by whom, for each device.
