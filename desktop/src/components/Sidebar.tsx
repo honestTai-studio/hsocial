@@ -1,4 +1,5 @@
 import { formatShortcut } from '../lib/shortcut'
+import { gigabytes, liveStatsShort, useDeviceStats } from '../lib/device-stats'
 import {
   BarChart3,
   ChevronDown,
@@ -20,7 +21,7 @@ import {
   Store,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConfirmRequest } from './ConfirmModal'
 import { isMacDesktop } from '../lib/api'
 import { useDesktopI18n } from '../lib/i18n'
@@ -229,6 +230,14 @@ export function Sidebar({
   })
 
   const visiblePeers = remotePeers.filter((p) => !p.revoked)
+  // Live CPU and memory beside each device group in the all-devices tree.
+  const statIds = useMemo(() => ['local', ...visiblePeers.filter((p) => p.online).map((p) => p.hostId)], [visiblePeers])
+  const deviceStats = useDeviceStats(statIds, true, 4000)
+  const statTip = (id: string) => {
+    const s = deviceStats[id]
+    if (!s) return undefined
+    return [s.osLabel, s.cpuModel, s.cpuCores ? `${s.cpuCores} ${t('核', 'cores')}` : '', s.totalMemMB ? gigabytes(s.totalMemMB) : '', s.cpuPercent != null ? `CPU ${s.cpuPercent}%` : '', s.memUsedMB != null && s.totalMemMB ? `${t('内存', 'Memory')} ${gigabytes(s.memUsedMB)} / ${gigabytes(s.totalMemMB)} (${s.memPercent ?? 0}%)` : '', s.diskTotalMB ? `${t('磁盘', 'Disk')} ${gigabytes(s.diskFreeMB)} ${t('可用', 'free')}` : ''].filter(Boolean).join(' · ') || undefined
+  }
   const [showAllPref, setShowAllPref] = useState(() => localStorage.getItem('hsocial-device-scope-v2') !== 'one')
   const showAll = showAllPref && visiblePeers.length > 0
   const scopeHost = resolveScopeHost(selectedHostId, visiblePeers.map((p) => p.hostId))
@@ -745,6 +754,11 @@ export function Sidebar({
                         </button>
 
                         <div className="flex shrink-0 items-center gap-1 pr-0.5">
+                          {liveStatsShort(deviceStats.local, isEn).length > 0 && (
+                            <span className="shrink-0 text-[10.5px] tabular-nums" style={{ color: 'var(--text-tertiary)' }} title={statTip('local')}>
+                              {liveStatsShort(deviceStats.local, isEn).join(' · ')}
+                            </span>
+                          )}
                           {localRunningCount > 0 && !localExpanded && (
                             <span className="ks-turn-dot h-[6.5px] w-[6.5px] rounded-full" style={{ background: 'var(--attention-dot)' }} />
                           )}
@@ -819,6 +833,11 @@ export function Sidebar({
                             </button>
 
                             <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
+                              {liveStatsShort(deviceStats[peer.hostId], isEn).length > 0 && (
+                                <span className="shrink-0 text-[10.5px] tabular-nums" style={{ color: 'var(--text-tertiary)' }} title={statTip(peer.hostId)}>
+                                  {liveStatsShort(deviceStats[peer.hostId], isEn).join(' · ')}
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
