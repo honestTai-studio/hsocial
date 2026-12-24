@@ -1,0 +1,56 @@
+name: desktop-windows
+
+# A Windows installer to test with. Publishes nothing: it is attached to the run.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feat/**']
+    paths: ['desktop/**', 'src/**', '.github/workflows/desktop-windows.yml']
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+      - name: Build the CLI
+        shell: bash
+        run: npm ci && npm run build
+      - name: Build the installer
+        shell: bash
+        working-directory: desktop
+        run: npm ci && npx tauri build --bundles nsis
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hsocial-windows-x64
+          path: desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+      # After the upload, so a failing test does not hold back the installer.
+      - name: Test on Windows
+        shell: bash
+        working-directory: desktop
+        run: |
+          failed=0
+          for t in agent-setup introductions remote-desktop remote-manage provider-switch workspace-tools agent-manager device-link bot-routines vps-deployer; do
+            echo "::group::$t"; node --test "scripts/$t.test.mjs" || { failed=1; echo "::error::$t failed on Windows"; }; echo "::endgroup::"
+          done
+          exit $failed

@@ -253,8 +253,8 @@ if (process.platform === 'darwin') {
     execFileSync(process.execPath, [join(__dirname, 'pack-linux-daemon.mjs'), '--portable', '--out', bundle], {
       stdio: 'inherit', env: { ...process.env, HSOCIAL_SKIP_ROOT_BUILD: '1' },
     })
-    // Without this, macOS tar adds its own metadata files.
-    execFileSync('tar', ['--no-xattrs', '-czf', 'linux-node.tgz', '-C', 'bundle', '.'], { cwd: parent, stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } })
+    // Without these, macOS tar adds its own metadata files. Other systems do not know the option.
+    execFileSync('tar', [...(process.platform === 'darwin' ? ['--no-xattrs'] : []), '-czf', 'linux-node.tgz', '-C', 'bundle', '.'], { cwd: parent, stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } })
     cpSync(join(parent, 'linux-node.tgz'), join(RUNTIME_OUT, 'linux-node.tgz'))
   } finally { rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 }

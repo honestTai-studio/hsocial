@@ -41,6 +41,7 @@ export async function readSignIns(ids, { home = homedir(), env = process.env, pr
 export const createAgentLogin = ({ acpHost, providerSwitch, onSignedIn = () => {} }) => new AgentLogin({
   resolveBinary: (id) => acpHost.agentBinary(id),
   env: () => buildAgentEnv(),
+  spawn: (...args) => acpHost.spawnAgent(...args),
   signedIn: async (id) => (await readSignIns([id]))[id],
   onSignedIn: async (id) => {
     // Signing in means using that account, not the provider that was set before.

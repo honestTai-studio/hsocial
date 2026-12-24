@@ -46,7 +46,7 @@ export class AgentLogin {
     this.cancel(agentId)
     const flow = FLOWS[agentId]
     const child = this.spawn(binary, remote ? flow.remote ?? flow.args : flow.args, {
-      env: this.env(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && /\.cmd$/i.test(binary),
+      env: this.env(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     })
     const job = { child, state: 'waiting', output: '', error: null }
     this.jobs.set(agentId, job)

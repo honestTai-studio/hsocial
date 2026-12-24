@@ -3296,6 +3296,9 @@ export class AcpHost {
     return spec ? resolveAgentBinary(spec.id, spec.binaryNames).binary : null
   }
 
+  /** Starts an agent's own command. npm installs a .cmd wrapper on Windows, which needs special care. */
+  spawnAgent(binary, args, options) { return spawnAgentProcess(binary, args, options) }
+
   attachProviders(providers) { this.providers = providers }
   attachMemory(memory) { this.memory = memory }
 
