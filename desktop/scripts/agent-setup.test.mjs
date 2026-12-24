@@ -113,7 +113,8 @@ test('memory: shared, deduplicated, scoped to a project, never a secret', async 
   assert.throws(() => a.save({ text: `我的 key 是 sk-${'a1B2'.repeat(12)}` }), /密钥/)
   await a.enable(false)
   assert.equal(a.forPrompt('p1'), '')
-  assert.equal((await stat(join(dir, 'memory.json'))).mode & 0o777, 0o600)
+  // Windows has no such permission bits; the file is private there because the user's folder is.
+  if (process.platform !== 'win32') assert.equal((await stat(join(dir, 'memory.json'))).mode & 0o777, 0o600)
   assert.equal(JSON.parse(await readFile(join(dir, 'memory.json'), 'utf8')).items.length, 2)
 })
 

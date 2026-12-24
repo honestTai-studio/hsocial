@@ -926,7 +926,8 @@ test('A helper that cleans up on SIGTERM is reported as a timeout or a stop, aft
   const at = Date.now()
   stop.abort()
   await assert.rejects(stopped, /已停止/)
-  assert.ok(Date.now() - at >= 120, 'waits for the cleanup')
+  // Windows ends a process at once: there is no signal it could clean up on.
+  if (process.platform !== 'win32') assert.ok(Date.now() - at >= 120, 'waits for the cleanup')
   await assert.rejects(runHelper('/nonexistent/helper', [], {}), /无法启动/)
 })
 
