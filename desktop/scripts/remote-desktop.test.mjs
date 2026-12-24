@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { WorkspaceComputer } from '../bridge/workspace-computer.mjs'
 import { cleanCommand, DesktopHost, DesktopViewer, RateControl, VIDEO } from '../bridge/remote-desktop.mjs'
 import { StreamMux } from '../bridge/stream-mux.mjs'
@@ -191,4 +194,76 @@ test('Keys survive Command on a Mac, and Ctrl means Command from other systems',
   assert.deepEqual(chord('MetaLeft', 'Tab').map((e) => `${e.code}${e.down ? '+' : '-'}`), ['MetaLeft+', 'Tab+', 'Tab-', 'MetaLeft-'])
   assert.equal(cleanCommand({ op: 'configure', quality: 'constructor' }).quality, undefined)
   assert.deepEqual(cleanCommand({ op: 'input', events: [{ t: 'toString' }, null] }).events, [])
+})
+
+const WINDOWS_HELPER = fileURLToPath(new URL('../native/remote-desktop-win/target/release/remote-desktop.exe', import.meta.url))
+
+test('On Windows the real helper reports its display, sends a key frame and exits when its input closes', { skip: process.platform !== 'win32' }, async (t) => {
+  assert.ok(existsSync(WINDOWS_HELPER), `build the helper first: cargo build --release in native/remote-desktop-win (${WINDOWS_HELPER})`)
+  const child = spawn(WINDOWS_HELPER, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  t.after(() => { child.kill() })
+  let buffer = Buffer.alloc(0)
+  const packets = []
+  child.stdout.on('data', (d) => {
+    buffer = Buffer.concat([buffer, d])
+    while (buffer.length >= 4) {
+      const length = buffer.readUInt32BE(0)
+      if (buffer.length < 4 + length) break
+      const type = buffer[4]
+      const payload = buffer.subarray(5, 4 + length)
+      buffer = buffer.subarray(4 + length)
+      if (type === 2) packets.push({ json: JSON.parse(payload.toString('utf8')) })
+      else if (type === 1) packets.push({ video: payload })
+    }
+  })
+  const wait = async (pick, what) => {
+    const end = Date.now() + 15000
+    while (Date.now() < end) {
+      const found = packets.find(pick)
+      if (found) return found
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.fail(`the helper did not send ${what}`)
+  }
+  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)))
+  child.stdin.write(`${JSON.stringify({ op: 'start', fps: 60, maxSize: 1280, bitrate: 4000000, window: 3 })}\n`)
+
+  const info = (await wait((p) => p.json?.type === 'info', 'info')).json
+  // info describes the shown display; the picture itself is scaled to maxSize (1280 wide here).
+  assert.ok(info.displays.some((d) => d.id === info.display && d.width === info.width && d.height === info.height && d.width >= 1280 && d.height >= 720 && typeof d.name === 'string'))
+  assert.ok(info.displays.some((d) => d.main))
+  assert.ok(Number.isFinite(info.cursor?.x) && Number.isFinite(info.cursor?.y))
+
+  const frame = (await wait((p) => p.video, 'a picture')).video
+  const seq = frame.readUInt32BE(1)
+  const size = frame.readUInt16BE(9)
+  assert.deepEqual([frame[0], seq, frame.readUInt16BE(5), frame.readUInt16BE(7)], [1, 1, 1280, 720], 'key flag, seq, width, height')
+  const avcc = frame.subarray(11, 11 + size)
+  assert.deepEqual([avcc[0], avcc[1], avcc[4] & 0x03], [1, 0x64, 3], 'avcC version, High profile, 4-byte NAL lengths')
+  assert.ok(codecOf(avcc).startsWith('avc1.64'), codecOf(avcc))
+  let at = 5
+  const sps = []
+  for (let i = 0, n = avcc[at++] & 0x1f; i < n; i++) { const len = avcc.readUInt16BE(at); sps.push(avcc.subarray(at + 2, at + 2 + len)); at += 2 + len }
+  const pps = []
+  for (let i = 0, n = avcc[at++]; i < n; i++) { const len = avcc.readUInt16BE(at); pps.push(avcc.subarray(at + 2, at + 2 + len)); at += 2 + len }
+  assert.ok(sps.length >= 1 && sps[0].length > 4 && pps.length >= 1 && pps[0].length > 1 && at <= avcc.length, 'SPS and PPS are inside the avcC record')
+
+  // AVCC: every NAL unit is its 4-byte big-endian length followed by that many bytes; a key frame starts with an IDR slice.
+  const data = frame.subarray(11 + size)
+  const types = []
+  let pos = 0
+  while (pos < data.length) {
+    const len = data.readUInt32BE(pos)
+    assert.ok(len > 0 && pos + 4 + len <= data.length, `NAL length ${len} at ${pos} of ${data.length}`)
+    types.push(data[pos + 4] & 0x1f)
+    pos += 4 + len
+  }
+  assert.equal(pos, data.length)
+  assert.equal(types[0], 5, 'IDR slice')
+
+  child.stdin.write(`${JSON.stringify({ op: 'ack', seq })}\n`)
+  await new Promise((r) => setTimeout(r, 100))
+  child.stdin.end()
+  const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 5000))])
+  assert.equal(code, 0, 'the helper exits by itself when its input closes')
 })

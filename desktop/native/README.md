@@ -5,7 +5,7 @@ They hold no keys and open no network connections.
 
 | Helper | macOS | Windows |
 | --- | --- | --- |
-| Remote desktop (this computer is viewed and controlled) | `RemoteDesktop.swift` | **to do**, see below |
+| Remote desktop (this computer is viewed and controlled) | `RemoteDesktop.swift` | `remote-desktop-win/` (Rust) |
 | Computer control (agents use apps) | `WorkspaceControl.swift` | to do, after remote desktop |
 | Voice input | `VoiceInput.swift` | not needed, the web speech API is used |
 | iOS simulator | `SimulatorStream.m` | not possible, Xcode only |

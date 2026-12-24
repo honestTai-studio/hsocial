@@ -1,0 +1,3 @@
+# The helper is copied into the app: it must not need a Visual C++ runtime installed on the user's PC.
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

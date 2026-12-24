@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { IS_PACKAGED_RUNTIME } from './cli-runner.mjs'
 import { LoopbackSockets } from './loopback-sockets.mjs'
 
-// Remote desktop. The controlled computer runs native/RemoteDesktop.swift, whose packets
-// ([u8 type][payload]) travel unchanged over the paired connection to the viewer. The viewer answers
-// with JSON commands. Every picture is acknowledged, which bounds the delay on a slow network.
+// Remote desktop. The controlled computer runs native/RemoteDesktop.swift on macOS or
+// native/remote-desktop-win on Windows, whose packets ([u8 type][payload]) travel unchanged over the
+// paired connection to the viewer. The viewer answers with JSON commands. Every picture is
+// acknowledged, which bounds the delay on a slow network.
 
 export const VIDEO = 1
 export const JSON_PACKET = 2
@@ -117,6 +118,14 @@ export function cleanCommand(o) {
 
 export function startHelper() {
   const packaged = IS_PACKAGED_RUNTIME
+  if (process.platform === 'win32') {
+    const exe = fileURLToPath(new URL(packaged ? './remote-desktop.exe' : '../native/remote-desktop-win/target/release/remote-desktop.exe', import.meta.url))
+    return spawn(exe, [], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+      env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, LOCALAPPDATA: process.env.LOCALAPPDATA },
+    })
+  }
   const file = fileURLToPath(new URL(packaged ? './remote-desktop' : '../native/RemoteDesktop.swift', import.meta.url))
   return spawn(packaged ? file : '/usr/bin/swift', packaged ? [] : [file], {
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -128,7 +137,7 @@ export function startHelper() {
 export class DesktopHost {
   streams = new Set()
 
-  constructor({ computer = null, onChange = () => {}, helper = startHelper, supported = process.platform === 'darwin' } = {}) {
+  constructor({ computer = null, onChange = () => {}, helper = startHelper, supported = process.platform === 'darwin' || process.platform === 'win32' } = {}) {
     this.computer = computer
     this.onChange = onChange
     this.helper = helper
@@ -141,7 +150,7 @@ export class DesktopHost {
 
   /** `check` throws once the device may no longer control this computer. */
   open({ deviceId, name, mux, relay, check }, params = {}) {
-    if (!this.supported) throw fail('unsupported', '这台电脑暂不支持被远程操作，目前需要 macOS')
+    if (!this.supported) throw fail('unsupported', '这台电脑暂不支持被远程操作，目前需要 macOS 或 Windows 11')
     if (!mux) throw fail('unsupported', '当前连接不支持远程桌面')
     // A device that reconnects replaces the stream it lost.
     for (const s of [...this.streams]) if (s.deviceId === deviceId) s.end('replaced', '已在另一处打开')
