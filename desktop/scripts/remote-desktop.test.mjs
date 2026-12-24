@@ -226,9 +226,18 @@ test('On Windows the real helper reports its display, sends a key frame and exit
     assert.fail(`the helper did not send ${what}`)
   }
   const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)))
+  child.stdin.on('error', () => {})
   child.stdin.write(`${JSON.stringify({ op: 'start', fps: 60, maxSize: 1280, bitrate: 4000000, window: 3 })}\n`)
 
-  const info = (await wait((p) => p.json?.type === 'info', 'info')).json
+  const first = (await wait((p) => p.json?.type === 'info' || p.json?.type === 'ended', 'info or ended')).json
+  if (first.type === 'ended' && first.code === 'capture' && process.env.CI) {
+    const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 5000))])
+    assert.equal(code, 0, 'the helper exits cleanly when capture is unavailable on headless CI')
+    t.skip('headless CI has no interactive desktop for DXGI capture')
+    return
+  }
+  assert.equal(first.type, 'info', `expected info packet, got ${JSON.stringify(first)}`)
+  const info = first
   // info describes the shown display; the picture itself is scaled to maxSize (1280 wide here).
   assert.ok(info.displays.some((d) => d.id === info.display && d.width === info.width && d.height === info.height && d.width >= 1280 && d.height >= 720 && typeof d.name === 'string'))
   assert.ok(info.displays.some((d) => d.main))

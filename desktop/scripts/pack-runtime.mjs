@@ -252,18 +252,23 @@ if (process.platform === 'win32') {
   // It has to start, answer the first command with a packet, and exit cleanly when its input closes.
   const child = spawn(helper, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
   const spawned = new Promise((resolve) => { child.once('error', (e) => resolve(e.message)); child.once('spawn', () => resolve(null)) })
+  const closed = new Promise((resolve) => { child.once('close', (c) => resolve(c)) })
   let out = Buffer.alloc(0)
   child.stdout?.on('data', (d) => { out = Buffer.concat([out, d]) })
   const spawnError = await spawned
   if (spawnError) throw new Error(`[pack-runtime] Windows remote desktop helper did not start: ${spawnError}`)
+  child.stdin.on('error', () => {})
   child.stdin.write(`${JSON.stringify({ op: 'start', fps: 30, maxSize: 640, bitrate: 200000, window: 1 })}\n`)
   const deadline = Date.now() + 10000
-  while (out.length < 5 && Date.now() < deadline && child.exitCode === null) await new Promise((r) => setTimeout(r, 50))
-  child.stdin.end()
-  const code = await new Promise((resolve) => {
-    const timer = setTimeout(() => { child.kill(); resolve('timeout') }, 5000)
-    child.once('exit', (c) => { clearTimeout(timer); resolve(c) })
-  })
+  while (Date.now() < deadline && child.exitCode === null) {
+    if (out.length >= 4 && out.length >= 4 + out.readUInt32BE(0)) break
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  if (!child.stdin.destroyed && child.exitCode === null) child.stdin.end()
+  const code = await Promise.race([
+    closed,
+    new Promise((resolve) => setTimeout(() => { child.kill(); resolve('timeout') }, 5000)),
+  ])
   const size = out.length >= 5 ? out.readUInt32BE(0) : 0
   const first = out.length >= 4 + size && out[4] === 2 ? JSON.parse(out.subarray(5, 4 + size).toString('utf8')) : null
   if (code !== 0 || !first || (first.type !== 'info' && first.type !== 'ended')) {
