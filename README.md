@@ -180,13 +180,13 @@ flowchart TB
 
 ## 📦 Latest Release & Downloads
 
-**Current Release: [`v0.7.1`](CHANGELOG.md#071---2026-12-24)** — Fixes desktop auto-update restart on macOS & Windows and includes the **native Rust Windows Remote Desktop host**, **24/7 server personal assistants & one-step VPS deployment**, **Google official Workspace MCP sign-in**, **multi-device mesh with auto-relay failover**, **live CPU/memory/disk telemetry**, **iPhone screen mirroring**, **shared cross-agent memory**, and **bilingual macOS `.dmg` & Windows NSIS / WiX installers**.
+**Current Release: [`v0.7.2`](CHANGELOG.md#072---2026-12-25)** — Ships **self-contained bundled Node.js + npm/npx** on macOS & Windows (zero external Node.js prerequisite while preserving externally installed Node.js precedence), **in-app crash diagnostics & redacted one-click GitHub Issue feedback**, **rich Usage Analytics & paginated Session Ledger**, **Model Provider Switcher upgrades (inline OAuth quota bars, selective CC Switch preview/import)**, **Codex Fast Mode (`serviceTier`)**, and GUI-PATH fixes for Antigravity (`agy`) quota & `gh` CLI — alongside the **native Rust Windows Remote Desktop host**, **24/7 server personal assistants**, **multi-device mesh**, and **bilingual installers**.
 
 | Platform | Artifact | Download |
 | --- | --- | --- |
-| **macOS (Apple Silicon)** | `hsocial_0.7.1_macos_aarch64.dmg` (Bilingual Retina Studio DMG) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
+| **macOS (Apple Silicon)** | `hsocial_0.7.2_macos_aarch64.dmg` (Bilingual Retina Studio DMG) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
 | **macOS (Intel x64)** | Build from source (`npx tauri build`) | [Quick Start](#-quick-start) · [Desktop Guide](desktop/README.md) |
-| **Windows (x64)** | `hsocial_0.7.1_windows_x64-setup.exe` (Branded EN/ZH Setup) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
+| **Windows (x64)** | `hsocial_0.7.2_windows_x64-setup.exe` (Branded EN/ZH Setup) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
 | **iOS Companion (iPhone)** | TestFlight Public Beta (`0.2.0`) | [Join TestFlight Beta](https://testflight.apple.com/join/FnP6fz5z) · [Website](https://hsocial.app/#download) |
 | **Linux Server / NAS** | Docker Compose / bare-metal `systemd` | [Headless Node Guide](deploy/linux-node/README.md) |
 | **Core CLI & MCP** | Node.js `22 / 24 / 26` | Build from source (`npm ci && npm run build && npm link`) |

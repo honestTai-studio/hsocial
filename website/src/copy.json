@@ -1,5 +1,5 @@
 {
-  "version": "0.7.1",
+  "version": "0.7.2",
   "siteUrl": "https://hsocial.app",
   "repo": "honestTai/hsocial",
   "iosTestFlightUrl": "https://testflight.apple.com/join/FnP6fz5z",
@@ -128,6 +128,28 @@
   ],
   "defaultChangelog": [
     {
+      "version": "0.7.2",
+      "date": "2026-12-25",
+      "title": "内置独立 Node.js · 应用内崩溃诊断 · 用量会话账本 · 供应商升级",
+      "enTitle": "Bundled Node.js · In-App Crash Diagnostics · Usage Session Ledger · Provider Upgrades",
+      "summary": "桌面端开箱内置独立 Node.js + npm/npx（同时优先尊重外部已安装的 Node.js），新增本地脱敏崩溃诊断与一键 GitHub Issue 反馈、全新用量分析与分页会话账本、供应商行内额度条与 Codex 快速模式。",
+      "enSummary": "Bundles standalone Node.js + npm/npx (preserving externally installed Node precedence), adds redacted in-app crash diagnostics & GitHub Issue feedback, redesigned Usage Analytics with session ledger, inline provider quota bars, and Codex Fast Mode.",
+      "items": [
+        "macOS / Windows 安装包内置独立 Node.js v24 + npm/npx，新机开箱免装 Node；子进程 PATH 仅作兜底追加，外部 nvm / fnm / Volta / Homebrew 等已有 Node 环境保持优先",
+        "新增应用内崩溃诊断与一键反馈（BugFeedbackModal）：统一捕获 UI、Bridge 与 Rust 原生崩溃日志（0600 权限 + 符号链接防护 + 256 KiB 轮转），严格本地脱敏后支持预览、导出 .md 或经确认通过 gh CLI 提交 Issue",
+        "全新用量分析页与分页会话账本（usage.sessions）：支持搜索筛选、30 天与按小时消耗趋势、缓存读写 Token 构成、OAuth 额度行中转标记及跨设备远端用量对等展示",
+        "模型供应商页升级：官方账号与当前路由汇总条、行内 OAuth 实时额度进度条、本地 CC Switch 只读预览与按需勾选导入、切换回执与自动失效配额缓存",
+        "支持按会话开关 Codex 快速模式（serviceTier），并修复打包桌面端在 Finder 最小 PATH 下找不到 ~/.local/bin/agy（反重力额度）与 gh CLI 的问题"
+      ],
+      "enItems": [
+        "macOS & Windows installers now bundle standalone Node.js v24 + npm/npx (zero external prerequisite) while appending bundled node at the tail of PATH so nvm/fnm/Volta/Homebrew Node stays preferred",
+        "In-app crash diagnostics & one-click GitHub Issue feedback capturing UI, Bridge, and Rust native panics locally (0600, symlink-safe, 256 KiB rotation) with strict local secret/path redaction",
+        "Redesigned Usage Analytics & paginated Session Ledger with search/filters, 30-day & hourly breakdowns, cache token composition, active relay badges, and remote device parity",
+        "Model Provider Switcher upgrades with unified official-account summary bar, inline OAuth quota bars, selective read-only CC Switch preview/import, and automatic quota cache invalidation",
+        "Per-session Codex Fast Mode (serviceTier) toggle plus Finder/Dock minimal-PATH discovery fixes for Antigravity (agy) quota and gh CLI"
+      ]
+    },
+    {
       "version": "0.7.1",
       "date": "2026-12-24",
       "title": "修复桌面端自动更新重启与安装清理",
@@ -246,7 +268,7 @@
       "lang": "EN"
     },
     "hero": {
-      "pillText": "AGPL-3.0 开源 · Windows 远程桌面 & 云端助理 · 查看更新日志",
+      "pillText": "AGPL-3.0 开源 · 内置 Node.js 免配置 & 崩溃诊断 · 查看更新日志",
       "h1a": "让你的所有电脑，",
       "h1b": "成为你的 AI 团队。",
       "sub": "让 Codex 在 Mac 上写代码，让 Claude Code 在 Linux 服务器上查日志。\n出门后，用 iPhone 查看进度、审批请求，必要时直接接管桌面。",
@@ -548,7 +570,7 @@
       "lang": "中文"
     },
     "hero": {
-      "pillText": "AGPL-3.0 open source · Windows Remote Desktop & Cloud Assistants · What's new",
+      "pillText": "AGPL-3.0 open source · Bundled Node.js & Crash Diagnostics · What's new",
       "h1a": "Turn all your computers",
       "h1b": "into one AI team.",
       "sub": "Let Codex write code on your Mac while Claude Code checks logs on your Linux server.\nCheck progress, approve actions, or take over the desktop from your iPhone.",

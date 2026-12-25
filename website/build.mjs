@@ -301,9 +301,9 @@ const html = `<!doctype html>
   <!-- Schema.org @graph Structured Data (SEO + GEO) -->
   <script type="application/ld+json">${safeJsonLd}</script>
 
-  <link rel="stylesheet" href="style.css?v=071" />
+  <link rel="stylesheet" href="style.css?v=072" />
   <script>window.__HSOCIAL_SITE__=${safeJson};</script>
-  <script src="app.js?v=071" defer></script>
+  <script src="app.js?v=072" defer></script>
 </head>
 <body>
   <!-- Optional Live Announcement Ribbon controlled from console.hsocial.app -->
