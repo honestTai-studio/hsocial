@@ -500,8 +500,110 @@ fn get_platform() -> String {
     }
 }
 
+fn unix_secs_to_iso8601(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let h = rem / 3_600;
+    let m = (rem % 3_600) / 60;
+    let s = rem % 60;
+    // Howard Hinnant's civil-from-days algorithm (UTC, zero external dependencies).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if mo <= 2 { y + 1 } else { y };
+    format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+pub(crate) fn record_native_crash(kind: &str, title: &str, detail: &str) {
+    use std::io::Write;
+    let home_os = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let hsocial_dir = if let Some(explicit) = std::env::var_os("HSOCIAL_HOME") {
+        PathBuf::from(explicit)
+    } else if let Some(ref h) = home_os {
+        PathBuf::from(h).join(".hsocial")
+    } else {
+        return;
+    };
+    let crash_dir = hsocial_dir.join("state").join("crash-reports");
+    let _ = std::fs::create_dir_all(&crash_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&crash_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let file_path = crash_dir.join("native-panics.jsonl");
+    let home_str = home_os
+        .as_ref()
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let scrub = |s: &str, max: usize| -> String {
+        let cleaned = if !home_str.is_empty() {
+            s.replace(&home_str, "<HOME>")
+        } else {
+            s.to_string()
+        };
+        cleaned.chars().take(max).collect()
+    };
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let record = serde_json::json!({
+        "id": format!("nat_{secs}"),
+        "at": unix_secs_to_iso8601(secs),
+        "layer": "native",
+        "kind": scrub(kind, 48),
+        "title": scrub(title, 180),
+        "message": scrub(title, 800),
+        "stack": scrub(detail, 3500),
+    });
+    if std::fs::symlink_metadata(&file_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        #[cfg(target_os = "macos")]
+        opts.custom_flags(0x0100); // O_NOFOLLOW on macOS
+    }
+    if let Ok(mut f) = opts.open(&file_path) {
+        if let Ok(meta) = f.metadata() {
+            if meta.len() > 256 * 1024 {
+                let _ = f.set_len(0);
+            }
+        }
+        let _ = writeln!(f, "{record}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "Native Rust panic".to_string()
+        };
+        record_native_crash("rust_panic", &msg, &format!("panic at {loc}: {msg}"));
+        prev_hook(info);
+    }));
+
     let img_client = image_proxy::build_http_client()
         .map_err(|_| {
             eprintln!("[hsocial-tauri] image client unavailable");
@@ -568,4 +670,16 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn formats_iso8601_utc_correctly() {
+        assert_eq!(unix_secs_to_iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(unix_secs_to_iso8601(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(unix_secs_to_iso8601(1_776_902_405), "2026-04-23T00:00:05Z");
+    }
 }

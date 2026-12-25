@@ -49,10 +49,29 @@ const accounts = (o) => ({
 const project = (p) => p && pick(p, ['id', 'name', 'path', 'isGit', 'branch', 'exists', 'shareGit', 'shareExports'])
 const usage = (s) => ({
   scannedAt: s.scannedAt,
+  hourly: Array.isArray(s.hourly) ? s.hourly.map((x) => pick(x, ['hour', 'totalTokens', 'requests'])) : undefined,
+  daily30: Array.isArray(s.daily30) ? s.daily30.map((x) => pick(x, ['day', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'requests', 'byAgent'])) : undefined,
+  sources: s.sources ? pick(s.sources, ['claudeFiles', 'codexFiles', 'geminiFiles', 'kimiFiles', 'qwenFiles', 'opencodeFiles', 'ledgerRecords']) : undefined,
   ranges: Object.fromEntries(Object.entries(s.ranges || {}).map(([key, r]) => [key, {
-    bucket: r.bucket, previousBucket: r.previousBucket, byAgent: r.byAgent, byModel: (r.byModel || []).slice(0, 12),
-    series: (r.series || []).map((x) => pick(x, ['key', 'label', 'totalTokens', 'requests', 'byAgent'])),
+    bucket: r.bucket,
+    previousBucket: r.previousBucket,
+    byAgent: r.byAgent,
+    byModel: (r.byModel || []).slice(0, 50),
+    series: (r.series || []).map((x) => pick(x, ['key', 'label', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'requests', 'byAgent'])),
+    insights: Array.isArray(r.insights) ? r.insights.slice(0, 4).map((i) => pick(i, ['kind', 'title', 'enTitle', 'detail', 'enDetail'])) : [],
+    sessionCount: Number(r.sessionCount) || 0,
   }])),
+})
+const usageSessions = (r) => ({
+  items: (r?.items || []).slice(0, 100).map((x) => pick(x, [
+    'sessionKey', 'agentId', 'model', 'models', 'project', 'sourceKind',
+    'startedAt', 'lastAt', 'day', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'requests', 'cacheHitRate',
+  ])),
+  total: Number(r?.total) || 0,
+  page: Number(r?.page) || 1,
+  pageSize: Number(r?.pageSize) || 20,
+  totalPages: Number(r?.totalPages) || 1,
+  scannedAt: r?.scannedAt ?? null,
 })
 const file = (res) => {
   if (Number(res?.file?.size || 0) > MAX_FILE_BYTES) {
@@ -136,7 +155,8 @@ const METHODS = {
   'providers.remove': write({ params: only('agentId', 'id') }),
   'providers.move': write({ params: only('agentId', 'id', 'delta') }),
   'providers.test': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'base', 'key', 'protocol']) }) }),
-  'providers.importCcSwitch': write({ params: only() }),
+  'providers.previewCcSwitch': write({ params: only() }),
+  'providers.importCcSwitch': write({ params: only('ids') }),
 
   // Official sign-in of an agent. Shows the page and one-time code, never the credentials.
   'agentLogin.start': write({ params: (p) => ({ agentId: p.agentId, remote: true }) }),
@@ -164,6 +184,11 @@ const METHODS = {
 
   // Settings
   'usage.summary': read('readonly', { params: only('forceRefresh'), result: usage, timeoutMs: 60_000 }),
+  'usage.sessions': read('readonly', {
+    params: only('range', 'agentId', 'day', 'query', 'sortBy', 'sortDir', 'page', 'pageSize', 'forceRefresh'),
+    result: usageSessions,
+    timeoutMs: 60_000,
+  }),
   'doctor.run': read('confirm_writes', { params: only(), timeoutMs: 60_000 }),
   'config.list': read('confirm_writes', { params: only() }),
   'config.set': write({ params: confirmed('key', 'value') }),

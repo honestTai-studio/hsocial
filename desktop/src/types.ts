@@ -538,6 +538,36 @@ export interface AcpQuestionEntry {
   at: string
 }
 
+export interface AcpCompactionEntry {
+  id: string
+  kind: 'compaction'
+  summary: string
+  compactedCount: number
+  compactedTurns: number
+  tokensBefore: number
+  tokensAfter: number
+  previousRemoteSessionId?: string
+  previousAgentId?: string
+  at: string
+}
+
+export interface SessionContextMeta {
+  preambleTokens: number
+  instructionsTokens: number
+  memoryCount: number
+  memoryTokens: number
+  skills: {
+    totalCount: number
+    indexTokens: number
+    names: string[]
+  }
+  mcps: Array<{
+    name: string
+    toolCount: number
+    schemaTokens: number
+  }>
+}
+
 export type AcpEntry =
   | {
       id: string
@@ -575,6 +605,7 @@ export type AcpEntry =
       at: string
     }
   | AcpQuestionEntry
+  | AcpCompactionEntry
 
 // ==================== Multi-Agent Swarm Collaboration ====================
 
@@ -723,8 +754,13 @@ export interface AcpSessionDetail {
   agentId: string
   modelId: string
   effort: string | null
+  fastMode?: boolean
+  fastModeState?: 'on' | 'off' | 'cooldown' | null
+  fastModeDisabledReason?: string | null
   permissionMode: AcpPermissionMode
   agentPermissionMode?: string | null
+  remoteSessionId?: string | null
+  lastRemoteAgentId?: string | null
   parentSessionId?: string | null
   delegateRole?: string | null
   projectId?: string | null
@@ -735,11 +771,11 @@ export interface AcpSessionDetail {
   entries: AcpEntry[]
   mcpServerIds?: string[]
   queuedPrompts?: AcpQueuedPrompt[]
-  /** Continues by itself once these sessions have finished. */
   /** Still running after the reply; gone when the agent process ends. */
   background?: Array<{ id: string; kind: 'command' | 'monitor' | 'task'; title: string; canStop: boolean; startedAt: number }>
   watch?: { at: string; prompt: string; sessions: Array<{ id: string; title: string }> }
   usage?: AgentSessionUsage
+  contextMeta?: SessionContextMeta | null
   plan?: AgentPlan
   /** Latest first. */
   artifacts?: SessionArtifact[]
@@ -1740,6 +1776,7 @@ export interface OAuthProviderQuota {
   status: 'ok' | 'relay_mode' | 'pending_session' | 'connected_no_window' | 'needs_login' | 'expired' | 'not_installed' | 'unavailable' | 'error' | string
   source?: string
   planLabel: string | null
+  activeRelay?: { host: string } | null
   windows: OAuthQuotaWindow[]
   note: string
   enNote: string
@@ -1814,10 +1851,34 @@ export interface UsageRangeSnapshot {
   range: UsageRangeKey
   bucket: UsageBucket
   previousBucket: UsageBucket
+  sessionCount?: number
   byAgent: AgentUsageRow[]
   byModel: ModelUsageRow[]
   series: UsageSeriesPoint[]
   insights: UsageInsightItem[]
+}
+
+export interface UsageSessionRow extends UsageBucket {
+  sessionKey: string
+  agentId: string
+  model: string
+  models?: string[]
+  project: string
+  sourceKind: string
+  day: string
+  startedAt: string
+  lastAt: string
+  cacheHitRate: number
+  estimatedTokens?: number
+}
+
+export interface UsageSessionsPage {
+  items: UsageSessionRow[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+  scannedAt: string
 }
 
 export interface UsageSummarySnapshot {
@@ -1857,4 +1918,52 @@ export interface WorkbenchSnapshot {
 export interface WorkbenchUpdatedEvent extends WorkbenchSnapshot {
   channel: 'workbench:updated'
   changedProjectId?: string
+}
+
+export type CrashLogLayer = 'ui' | 'bridge' | 'native'
+
+export interface CrashLogEntry {
+  id: string
+  at: string
+  layer: CrashLogLayer
+  kind: string
+  title: string
+  message: string
+  stack: string
+  route?: string
+}
+
+export interface CrashLogsPage {
+  items: CrashLogEntry[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+  counts: {
+    all: number
+    ui: number
+    bridge: number
+    native: number
+  }
+  unacknowledgedCrash: CrashLogEntry | null
+}
+
+export interface GhAuthStatus {
+  installed: boolean
+  authenticated: boolean
+  account: string | null
+}
+
+export interface DiagnosticIssuePreview {
+  repo: string
+  title: string
+  labels: string[]
+  body: string
+  webUrl: string
+  truncatedForUrl: boolean
+  attachedCrashCount: number
+  redactionStats: {
+    pathsScrubbed: number
+    secretsScrubbed: number
+  }
 }

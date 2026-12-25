@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
+import { bundleNodeRuntime, verifyBundledNodeRuntime } from './bundle-node.mjs'
 import { googleClientDefine } from './google-client-define.mjs'
 import { preparePty } from './prepare-pty.mjs'
 import { SIMULATOR_CLANG_ARGS } from '../bridge/simulator-stream.mjs'
@@ -211,10 +212,13 @@ function assertNoSymlinks(dir) {
   }
 }
 preparePty(RUNTIME_OUT)
+const bundledNode = bundleNodeRuntime(RUNTIME_OUT)
+console.log(`[pack-runtime] Bundled standalone Node.js v${bundledNode.nodeVersion} (+ npm/npx) into runtime/node/`)
 if (process.platform === 'darwin') {
   const control = join(RUNTIME_OUT, 'workspace-control')
   const voice = join(RUNTIME_OUT, 'voice-input')
   const entitlements = join(DESKTOP_ROOT, 'src-tauri/Entitlements.plist')
+  const nodeEntitlements = join(DESKTOP_ROOT, 'src-tauri/NodeEntitlements.plist')
   const helpers = [
     [control, 'WorkspaceControl', null],
     [join(RUNTIME_OUT, 'remote-desktop'), 'RemoteDesktop', null],
@@ -229,8 +233,22 @@ if (process.platform === 'darwin') {
   }
   const signingIdentity = process.env.APPLE_SIGNING_IDENTITY?.trim()
   if (signingIdentity && signingIdentity !== '-') {
-    console.log('[pack-runtime] Signing native helpers with APPLE_SIGNING_IDENTITY...')
-    for (const [file, , ent] of helpers) execFileSync('/usr/bin/codesign', [
+    console.log('[pack-runtime] Signing native helpers, addons, and bundled Node.js with APPLE_SIGNING_IDENTITY...')
+    const nativeAddons = []
+    const collectAddons = (dir) => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, ent.name)
+        if (ent.isDirectory()) collectAddons(full)
+        else if (ent.name.endsWith('.node') || ent.name === 'spawn-helper') nativeAddons.push(full)
+      }
+    }
+    collectAddons(outNodeModules)
+    const signTargets = [
+      ...helpers.map(([file, , ent]) => [file, ent]),
+      ...nativeAddons.map((file) => [file, null]),
+      [bundledNode.nodeBin, nodeEntitlements],
+    ]
+    for (const [file, ent] of signTargets) execFileSync('/usr/bin/codesign', [
       '--force',
       '--options', 'runtime',
       ...(ent && existsSync(ent) ? ['--entitlements', ent] : []),
@@ -295,19 +313,25 @@ assertNoSymlinks(RUNTIME_OUT)
 const tempHome = mkdtempSync(join(tmpdir(), 'hsocial-pack-verify-'))
 if (process.platform !== 'win32') chmodSync(tempHome, 0o700)
 try {
-  const ttyCheck = spawnSync(process.execPath, ['-e', `
+  // Run all packaged runtime checks with the bundled Node.js under an isolated PATH
+  // (no host Node/npm on PATH) to match a fresh computer install.
+  const { npmVersion, isolatedEnv } = verifyBundledNodeRuntime(bundledNode, { cwd: tempHome })
+  console.log(`[pack-runtime] Verified bundled Node.js v${bundledNode.nodeVersion} + npm v${npmVersion} (isolated PATH)`)
+  const verifyEnv = { ...isolatedEnv, HSOCIAL_HOME: tempHome }
+
+  const ttyCheck = spawnSync(bundledNode.nodeBin, ['-e', `
     const pty = require('node-pty')
     const win = process.platform === 'win32'
     const tty = pty.spawn(win ? 'cmd.exe' : '/bin/sh', win ? ['/c', 'echo tty-ok'] : ['-c', 'test -t 0 && echo tty-ok'])
     let output = ''
     tty.onData(data => { output += data })
     tty.onExit(({exitCode}) => process.exit(exitCode || !output.includes('tty-ok') ? 1 : 0))
-  `], { cwd: RUNTIME_OUT, timeout: 10000, encoding: 'utf8' })
+  `], { cwd: RUNTIME_OUT, env: verifyEnv, timeout: 10000, encoding: 'utf8' })
   if (ttyCheck.status !== 0) throw new Error('Packaged interactive PTY probe failed')
   console.log('[pack-runtime] Verified packaged PTY')
-  const platOut = execFileSync(process.execPath, [join(RUNTIME_OUT, 'cli.js'), 'platforms'], {
+  const platOut = execFileSync(bundledNode.nodeBin, [join(RUNTIME_OUT, 'cli.js'), 'platforms'], {
     cwd: tempHome,
-    env: { ...process.env, HSOCIAL_HOME: tempHome },
+    env: verifyEnv,
     encoding: 'utf8',
   })
   const platJson = JSON.parse(platOut)
@@ -315,9 +339,9 @@ try {
     throw new Error(`[pack-runtime] Expected ${expectedBuiltinCount} built-in platforms, got ${platJson.data?.length}`)
   }
 
-  const docOut = execFileSync(process.execPath, [join(RUNTIME_OUT, 'cli.js'), 'doctor'], {
+  const docOut = execFileSync(bundledNode.nodeBin, [join(RUNTIME_OUT, 'cli.js'), 'doctor'], {
     cwd: tempHome,
-    env: { ...process.env, HSOCIAL_HOME: tempHome },
+    env: verifyEnv,
     encoding: 'utf8',
   })
   const docJson = JSON.parse(docOut)
@@ -326,9 +350,9 @@ try {
   }
 
   for (const entry of ['cli.js', 'hsocial-shim.js']) {
-    const probe = spawnSync(process.execPath, [join(RUNTIME_OUT, entry), '--version'], {
+    const probe = spawnSync(bundledNode.nodeBin, [join(RUNTIME_OUT, entry), '--version'], {
       cwd: tempHome, encoding: 'utf8', timeout: 20000,
-      env: { ...process.env, HSOCIAL_HOME: tempHome },
+      env: verifyEnv,
     })
     if (probe.status !== 0) {
       throw new Error(`[pack-runtime] Packaged entry failed version check in ${entry}: ${probe.stderr || probe.stdout}`)
@@ -350,9 +374,9 @@ try {
       return Response.json({ ok: true, manifestToken: 'HSUPD1.e30.' + 'A'.repeat(86) })
     }
   `)
-  const result = spawnSync(process.execPath, ['--import', updaterProbe, join(RUNTIME_OUT, 'bridge.js'), '--stdio'], {
+  const result = spawnSync(bundledNode.nodeBin, ['--import', updaterProbe, join(RUNTIME_OUT, 'bridge.js'), '--stdio'], {
     input: '{"id":"probe","method":"updater.check"}\n', cwd: tempHome, encoding: 'utf8', timeout: 20000,
-    env: { ...process.env, HSOCIAL_HOME: tempHome, HSOCIAL_PORTAL_SERVER: 'https://test.invalid',
+    env: { ...verifyEnv, HSOCIAL_PORTAL_SERVER: 'https://test.invalid',
       HSOCIAL_TEST_SKIP_UPDATER: '1', HSOCIAL_UPDATER_PUBKEY_SPKI_B64: 'invalid' },
   })
   if (result.status !== 0 || !result.stderr.includes('production-updater-key-ok') ||

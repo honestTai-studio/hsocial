@@ -15,7 +15,7 @@ export function mcpApprovalLabel({ server, tool, args }) {
 // One stdio connection belongs to exactly one workbench turn. Never replay a
 // failed turn through another transport: it may already have edited the project.
 export function runCodexServer(child, {
-  cwd, threadId, model, effort, sandbox, prompt, onEvent, approve, askUserInput, abortCallbacks, onSteerable,
+  cwd, threadId, model, effort, serviceTier = null, sandbox, prompt, onEvent, approve, askUserInput, abortCallbacks, onSteerable,
 }) {
   return new Promise((resolve, reject) => {
     let finished = false
@@ -155,6 +155,7 @@ export function runCodexServer(child, {
         request(2, threadId ? 'thread/resume' : 'thread/start', {
           ...(threadId ? { threadId, excludeTurns: true } : {}),
           cwd, sandbox, ...(model ? { model } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
           approvalPolicy: sandbox === 'danger-full-access' ? 'never' : 'on-request',
           approvalsReviewer: 'user',
         })
@@ -167,8 +168,14 @@ export function runCodexServer(child, {
         }
         threadId = result.thread.id
         onEvent({ type: 'thread.started', thread_id: threadId })
+        if (typeof result?.serviceTier === 'string') {
+          onEvent({ type: 'service.tier', serviceTier: result.serviceTier })
+        }
         request(3, 'turn/start', {
-          threadId, ...(effort ? { effort } : {}), input: [{ type: 'text', text: prompt }],
+          threadId,
+          ...(effort ? { effort } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
+          input: [{ type: 'text', text: prompt }],
         })
       } else if (id === 3) {
         if (typeof result?.turn?.id !== 'string' || !result.turn.id) return finish(new Error('Missing Codex turn'))

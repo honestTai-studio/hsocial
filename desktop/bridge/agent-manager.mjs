@@ -361,12 +361,16 @@ function resolveNpmExecutable() {
 }
 
 function resolveNpmInvocation(targetDir, npmPackage) {
-  const npmCliJs = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  if (existsSync(npmCliJs)) {
-    return {
-      command: process.execPath,
-      args: [npmCliJs, 'install', '--prefix', targetDir, '--no-audit', '--no-fund', '--loglevel=error', `${npmPackage}@latest`],
-      useShell: false,
+  for (const npmCliJs of [
+    join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    join(dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]) {
+    if (existsSync(npmCliJs)) {
+      return {
+        command: process.execPath,
+        args: [npmCliJs, 'install', '--prefix', targetDir, '--no-audit', '--no-fund', '--loglevel=error', `${npmPackage}@latest`],
+        useShell: false,
+      }
     }
   }
   const npmBin = resolveNpmExecutable()

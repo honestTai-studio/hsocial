@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyPreviewExtension, listPreviewableFiles, parsePptxBuffer, readPreviewFilePayload } from '../bridge/file-preview.mjs'
 import { UsageReader } from '../bridge/usage-reader.mjs'
+import { OAuthQuotaReader } from '../bridge/oauth-quota-reader.mjs'
 
 /** Minimal valid STORE-mode ZIP builder for testing PPTX extraction with zero extra deps. */
 function buildStoredZip(files) {
@@ -298,6 +299,131 @@ test('UsageReader: Codex repeated token_count, turn_context model, Claude resume
     assert.equal(claude.totalTokens, 15)
     const ag = s.ranges['1d'].byAgent.find((a) => a.agentId === 'antigravity')
     assert.equal(ag.estimatedTokens, 100)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('UsageReader: getSessions paginates, filters, sorts and strips full filesystem paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hsocial-usage-sessions-'))
+  try {
+    const claudeDir = join(dir, 'claude')
+    const codexDir = join(dir, 'codex')
+    const ledgerFile = join(dir, 'ledger.jsonl')
+    mkdirSync(join(claudeDir, '-Users-alice-projects-alpha'), { recursive: true })
+    mkdirSync(join(claudeDir, '-Users-alice-projects-beta'), { recursive: true })
+    mkdirSync(join(codexDir, '2026', '12', '22'), { recursive: true })
+
+    const now = Date.now()
+    const ts1 = new Date(now - 10_000).toISOString()
+    const ts2 = new Date(now - 20_000).toISOString()
+    const ts3 = new Date(now - 30_000).toISOString()
+
+    writeFileSync(
+      join(claudeDir, '-Users-alice-projects-alpha', 's1.jsonl'),
+      JSON.stringify({
+        timestamp: ts1,
+        requestId: 'r1',
+        message: { id: 'm1', model: 'claude-sonnet-4', usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 2000 } },
+      }) + '\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(claudeDir, '-Users-alice-projects-beta', 's2.jsonl'),
+      JSON.stringify({
+        timestamp: ts2,
+        requestId: 'r2',
+        message: { id: 'm2', model: 'claude-opus-4', usage: { input_tokens: 300, output_tokens: 200, cache_read_input_tokens: 100 } },
+      }) + '\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(codexDir, '2026', '12', '22', 'rollout-1.jsonl'),
+      [
+        JSON.stringify({ timestamp: ts3, type: 'turn_context', payload: { model: 'gpt-5.4', cwd: '/Users/secret-user/work/gamma-repo' } }),
+        JSON.stringify({
+          timestamp: ts3,
+          type: 'event_msg',
+          payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 5000, cached_input_tokens: 3000, output_tokens: 1000, total_tokens: 6000 } } },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    const reader = new UsageReader({ homeDir: dir, claudeDir, codexDir, ledgerFile })
+    const summary = await reader.getSummary({ forceRefresh: true })
+    assert.equal(summary.ranges['7d'].sessionCount, 3)
+
+    // Page 1 (pageSize 2) sorted by totalTokens desc -> Codex 6000, Claude alpha 3500
+    const p1 = await reader.getSessions({ range: '7d', sortBy: 'totalTokens', sortDir: 'desc', page: 1, pageSize: 2 })
+    assert.equal(p1.total, 3)
+    assert.equal(p1.totalPages, 2)
+    assert.equal(p1.items.length, 2)
+    assert.equal(p1.items[0].agentId, 'codex')
+    assert.equal(p1.items[0].project, 'gamma-repo')
+    assert.equal(p1.items[1].project, 'alpha')
+    // Must NEVER leak full local paths
+    assert.ok(!JSON.stringify(p1).includes('/Users/secret-user'))
+    assert.ok(!JSON.stringify(p1).includes(dir))
+
+    // Page 2 -> Claude beta 600
+    const p2 = await reader.getSessions({ range: '7d', sortBy: 'totalTokens', sortDir: 'desc', page: 2, pageSize: 2 })
+    assert.equal(p2.items.length, 1)
+    assert.equal(p2.items[0].project, 'beta')
+
+    // Search + agent filter
+    const qRes = await reader.getSessions({ range: '7d', agentId: 'claude-code', query: 'opus', page: 1, pageSize: 10 })
+    assert.equal(qRes.total, 1)
+    assert.equal(qRes.items[0].model, 'claude-opus-4')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('OAuthQuotaReader: invalidate clears cache and reports activeRelay host without leaking keys', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hsocial-quota-relay-'))
+  try {
+    mkdirSync(join(dir, '.claude'), { recursive: true })
+    writeFileSync(
+      join(dir, '.claude', 'settings.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://relay.example.test/v1',
+          ANTHROPIC_AUTH_TOKEN: 'sk-super-secret-token-9999',
+        },
+      }),
+      'utf8',
+    )
+    const reader = new OAuthQuotaReader({ homeDir: dir, fetchImpl: async () => new Response('{}', { status: 404 }) })
+    reader._readClaudeKeychain = () => null
+    const claude = await reader._readClaude()
+    assert.equal(claude.status, 'relay_mode')
+    assert.deepEqual(claude.activeRelay, { host: 'relay.example.test' })
+    assert.ok(!JSON.stringify(claude).includes('sk-super-secret-token-9999'))
+
+    reader.cache = { value: { providers: [] }, ts: Date.now() }
+    reader.invalidate()
+    assert.equal(reader.cache, null)
+
+    // Codex with multiple [model_providers.*] tables must read base_url from active model_provider, not first table
+    mkdirSync(join(dir, '.codex'), { recursive: true })
+    writeFileSync(
+      join(dir, '.codex', 'config.toml'),
+      [
+        'model_provider = "custom"',
+        'model = "gpt-5.4"',
+        '',
+        '[model_providers.hrouter]',
+        'base_url = "https://hrouter.net/v1"',
+        '',
+        '[model_providers.custom]',
+        'name = "magpie"',
+        'base_url = "https://magpie.example/v1"',
+      ].join('\n'),
+      'utf8',
+    )
+    const codex = await reader._readCodex(Date.now())
+    assert.deepEqual(codex.activeRelay, { host: 'magpie.example' })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

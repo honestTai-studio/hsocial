@@ -37,6 +37,7 @@ import { useDesktopI18n } from '../lib/i18n'
 import { formatCount, getPlatformVisual } from '../lib/platform-meta'
 import type {
   AcpAgentInfo,
+  AcpCompactionEntry,
   AcpEntry,
   AcpPermissionMode,
   AcpSessionDetail,
@@ -102,7 +103,10 @@ interface SessionViewProps {
   onReportToParentSession?: (parentSessionId: string, summaryText: string) => Promise<void>
   onSelectAgentModel: (agentId: string, modelId: string, effort?: string | null) => void
   onChangeEffort: (effort: string | null) => void
+  onChangeFastMode?: (fastMode: boolean) => void
   onChangePermissionMode: (mode: AcpPermissionMode, nativeModeId?: string) => void
+  onOpenUsage?: () => void
+  onOpenAgentSettings?: (hostId: string, agentId: string) => void
   onSendPrompt: SendPrompt
   executionHostId: string
   executionHostName: string
@@ -224,6 +228,7 @@ export function groupEntriesIntoBlocks(entries: AcpEntry[], running = false): Th
   const turns: AcpEntry[][] = []
   let curTurn: AcpEntry[] = []
   for (const e of entries) {
+    if (e.kind === 'compaction') continue
     if (e.kind === 'user' && curTurn.length > 0) {
       turns.push(curTurn)
       curTurn = [e]
@@ -1374,7 +1379,10 @@ export function SessionView({
   onReportToParentSession,
   onSelectAgentModel,
   onChangeEffort,
+  onChangeFastMode,
   onChangePermissionMode,
+  onOpenUsage,
+  onOpenAgentSettings,
   onSendPrompt,
   executionHostId,
   executionHostName,
@@ -1418,8 +1426,31 @@ export function SessionView({
     return map
   }, [snapshot?.datasets])
 
-  const turnPhase = useMemo(() => deriveTurnPhase(session.entries, running), [session.entries, running])
-  const blocks = useMemo(() => groupEntriesIntoBlocks(session.entries, running), [session.entries, running])
+  const { archivedEntries, compactionEntry, activeEntries, previousCliId } = useMemo(() => {
+    const all = session.entries ?? []
+    let lastCmpIdx = -1
+    let prevCli: string | null = null
+    for (let i = all.length - 1; i >= 0; i--) {
+      const e = all[i]
+      if (e?.kind === 'compaction') {
+        if (lastCmpIdx < 0) lastCmpIdx = i
+        if (!prevCli && e.previousRemoteSessionId) prevCli = e.previousRemoteSessionId
+      }
+    }
+    if (lastCmpIdx < 0) {
+      return { archivedEntries: [] as AcpEntry[], compactionEntry: null as AcpCompactionEntry | null, activeEntries: all, previousCliId: null }
+    }
+    const cmp = all[lastCmpIdx] as AcpCompactionEntry
+    return {
+      archivedEntries: all.slice(0, lastCmpIdx).filter((e) => e.kind !== 'compaction'),
+      compactionEntry: cmp,
+      activeEntries: all.slice(lastCmpIdx + 1),
+      previousCliId: prevCli,
+    }
+  }, [session.entries])
+
+  const turnPhase = useMemo(() => deriveTurnPhase(activeEntries, running), [activeEntries, running])
+  const blocks = useMemo(() => groupEntriesIntoBlocks(activeEntries, running), [activeEntries, running])
 
   const latestVoiceReply = useMemo(() => {
     if (running || !session.entries.length) return null
@@ -1875,24 +1906,49 @@ export function SessionView({
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-6 pb-4"
       >
         <div ref={threadInnerRef} className="mx-auto w-full max-w-[780px] space-y-5">
-          {telemetry && telemetry.turnCount > 0 && (
-            <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-              <span className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium"
-                style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent)' }}
-              >
-                <span>
-                  {t(
-                    `对话上下文连续继承中 · ${telemetry.turnCount} 轮 · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
-                    `Context linked · ${telemetry.turnCount} turns · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
-                  )}
+          {/* Compact Session Status & Dual Session ID Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            {telemetry && telemetry.turnCount > 0 ? (
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium"
+                  style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent)' }}
+                >
+                  <span>
+                    {compactionEntry
+                      ? t(
+                          `新上下文起点 · 已连续 ${telemetry.turnCount} 轮 · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
+                          `Fresh context · ${telemetry.turnCount} turns · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
+                        )
+                      : t(
+                          `对话上下文连续继承中 · ${telemetry.turnCount} 轮 · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
+                          `Context linked · ${telemetry.turnCount} turns · ${formatCompactTokens(telemetry.totalTokens)} tok (${telemetry.contextPct}%)`,
+                        )}
+                  </span>
                 </span>
-              </span>
-              <span className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
-            </div>
+                <span className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
+              </div>
+            ) : (
+              <span className="flex-1" />
+            )}
+            <SessionIdInspector
+              session={session}
+              previousCliId={previousCliId}
+              telemetry={telemetry}
+              onCopyText={onCopyText}
+            />
+          </div>
+
+          {compactionEntry && (
+            <CompactionArchiveCard
+              compaction={compactionEntry}
+              archivedEntries={archivedEntries}
+              onCopyText={onCopyText}
+            />
           )}
-          {blocks.length === 0 ? (
+
+          {blocks.length === 0 && !compactionEntry ? (
             <div className="py-20 text-center">
               <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-[11px]" style={{ background: 'var(--bg-subtle)' }}>
                 <AgentMark agentId={session.agentId} size={20} />
@@ -2368,6 +2424,15 @@ export function SessionView({
             selectedAgentId={selectedAgentId}
             selectedModelId={selectedModelId}
             selectedEffort={selectedEffort}
+            fastMode={Boolean(session.fastMode)}
+            fastModeState={session.fastModeState ?? null}
+            fastModeDisabledReason={session.fastModeDisabledReason ?? null}
+            onChangeFastMode={onChangeFastMode}
+            sessionId={session.id}
+            remoteSessionId={session.remoteSessionId ?? null}
+            onCopyText={onCopyText}
+            onOpenUsage={onOpenUsage}
+            onOpenAgentSettings={onOpenAgentSettings}
             permissionMode={permissionMode}
             agentPermissionMode={agentPermissionMode}
             running={running}
@@ -2572,6 +2637,373 @@ function TurnFilesCard({
           <ChevronRight size={12} className={`transition-transform ${showAll ? '-rotate-90' : 'rotate-90'}`} />
           {showAll ? t('收起', 'Show less') : t(`其余 ${files.length - FILES_SHOWN} 个文件`, `${files.length - FILES_SHOWN} more files`)}
         </button>
+      )}
+    </div>
+  )
+}
+
+/** Compact header badge + popover to copy hsocial session ID, underlying CLI session ID, resume command & redacted diagnostics. */
+function SessionIdInspector({
+  session,
+  previousCliId,
+  telemetry,
+  onCopyText,
+}: {
+  session: AcpSessionDetail
+  previousCliId: string | null
+  telemetry: SessionTelemetrySnapshot | null
+  onCopyText: (text: string, label: string) => void
+}) {
+  const { t } = useDesktopI18n()
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const cliAgent = session.lastRemoteAgentId || session.agentId
+  const cliId = session.remoteSessionId || ''
+  const resumeCmd = cliId
+    ? cliAgent === 'claude-code'
+      ? `claude --resume ${cliId}`
+      : cliAgent === 'codex'
+        ? `codex resume ${cliId}`
+        : ''
+    : ''
+  const cliLabel =
+    cliAgent === 'codex'
+      ? t('底层 Codex Thread ID', 'Codex Thread ID')
+      : cliAgent === 'claude-code'
+        ? t('底层 Claude CLI 会话 ID', 'Claude CLI Session ID')
+        : t('底层 CLI / ACP 会话 ID', 'Underlying CLI / ACP Session ID')
+
+  const copyDiagnostics = () => {
+    const lines = [
+      `hsocial_session_id: ${session.id}`,
+      `cli_session_id: ${cliId || '(pending)'}`,
+      ...(previousCliId ? [`previous_cli_session_id: ${previousCliId}`] : []),
+      `agent: ${session.agentId}`,
+      `model: ${session.modelId || 'default'}`,
+      ...(session.effort ? [`effort: ${session.effort}`] : []),
+      ...(session.fastMode ? [`fast_mode: ${session.fastModeState || 'requested'}`] : []),
+      `permission: ${session.agentPermissionMode || session.permissionMode}`,
+      ...(session.projectName ? [`project: ${session.projectName}`] : []),
+      ...(telemetry ? [`context: ${formatCompactTokens(telemetry.totalTokens)}/${formatCompactTokens(telemetry.contextWindow)} (${telemetry.contextPct}%)`] : []),
+    ]
+    onCopyText(lines.join('\n'), t('脱敏排障摘要', 'Diagnostics'))
+  }
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={t('查看并复制工作台会话 ID 与底层 CLI 会话 ID', 'Inspect & copy workbench and underlying CLI session IDs')}
+        className="font-mono-code inline-flex h-[24px] items-center gap-1 rounded-[7px] border px-2 text-[11px] transition hover:bg-[var(--bg-hover)]"
+        style={{
+          borderColor: open ? 'var(--accent-border)' : 'var(--border-default)',
+          background: open ? 'var(--accent-soft)' : 'var(--bg-card)',
+          color: open ? 'var(--accent)' : 'var(--text-secondary)',
+        }}
+      >
+        <span>ID</span>
+        <span>{session.id.slice(0, 11)}</span>
+        <ChevronDown size={11} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label={t('会话标识与排障溯源', 'Session IDs & diagnostics')}
+          className="ks-picker-popover absolute top-[calc(100%+6px)] right-0 z-30 w-[min(360px,calc(100vw-32px))] p-3 text-[12px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {t('会话标识与排障溯源', 'Session IDs & Diagnostics')}
+            </span>
+            <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-tertiary)' }}>
+              {t('零密钥 · 仅 ID', 'IDs only')}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            {t('定位 CLI 日志、反馈问题或在终端续接会话时可直接复制。', 'Copy IDs to trace CLI logs, report bugs, or resume in terminal.')}
+          </p>
+
+          <div className="mt-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: 'var(--bg-card-soft)' }}>
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('工作台会话 ID (session.id)', 'Workbench Session ID')}</div>
+                <div className="font-mono-code truncate text-[11.5px]" style={{ color: 'var(--text-primary)' }} title={session.id}>{session.id}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onCopyText(session.id, t('工作台会话 ID', 'Session ID'))}
+                className="hs-btn-surface inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
+              >
+                <Copy size={11} />
+                <span>{t('复制', 'Copy')}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: 'var(--bg-card-soft)' }}>
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{cliLabel}</div>
+                <div className="font-mono-code truncate text-[11.5px]" style={{ color: cliId ? 'var(--text-primary)' : 'var(--text-tertiary)' }} title={cliId}>
+                  {cliId || t('首轮对话完成后由 CLI 生成', 'Assigned after first turn')}
+                </div>
+              </div>
+              {cliId && (
+                <button
+                  type="button"
+                  onClick={() => onCopyText(cliId, t('底层 CLI 会话 ID', 'CLI Session ID'))}
+                  className="hs-btn-surface inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
+                >
+                  <Copy size={11} />
+                  <span>{t('复制', 'Copy')}</span>
+                </button>
+              )}
+            </div>
+
+            {resumeCmd && (
+              <div className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: 'var(--bg-card-soft)' }}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('终端续接命令', 'Terminal resume command')}</div>
+                  <div className="font-mono-code truncate text-[11.5px]" style={{ color: 'var(--text-primary)' }} title={resumeCmd}>{resumeCmd}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onCopyText(resumeCmd, t('续接命令', 'Resume command'))}
+                  className="hs-btn-surface inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
+                >
+                  <Copy size={11} />
+                  <span>{t('复制', 'Copy')}</span>
+                </button>
+              </div>
+            )}
+
+            {previousCliId && (
+              <div className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: 'var(--bg-card-soft)' }}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('压缩前旧 CLI 会话 ID', 'Pre-compaction CLI ID')}</div>
+                  <div className="font-mono-code truncate text-[11.5px]" style={{ color: 'var(--text-secondary)' }} title={previousCliId}>{previousCliId}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onCopyText(previousCliId, t('压缩前 CLI ID', 'Previous CLI ID'))}
+                  className="hs-btn-surface inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px]"
+                >
+                  <Copy size={11} />
+                  <span>{t('复制', 'Copy')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+            <span className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{t('不含密钥与本机路径', 'No secrets or local paths')}</span>
+            <button type="button" onClick={copyDiagnostics} className="hs-btn-surface inline-flex h-6.5 items-center gap-1 px-2.5 text-[11px] font-medium">
+              <Copy size={11} />
+              <span>{t('复制排障摘要', 'Copy diagnostics')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Collapsible pre-compaction history card: preserves full prior turns on demand without bloating live model context. */
+function CompactionArchiveCard({
+  compaction,
+  archivedEntries,
+  onCopyText,
+}: {
+  compaction: AcpCompactionEntry
+  archivedEntries: AcpEntry[]
+  onCopyText: (text: string, label: string) => void
+}) {
+  const { t } = useDesktopI18n()
+  const [showSummary, setShowSummary] = useState(false)
+  const [showArchive, setShowArchive] = useState(false)
+  const [visibleCount, setVisibleCount] = useState(20)
+
+  const savedPct =
+    compaction.tokensBefore > 0 && compaction.tokensBefore > compaction.tokensAfter
+      ? Math.round(((compaction.tokensBefore - compaction.tokensAfter) / compaction.tokensBefore) * 100)
+      : 0
+
+  const readableEntries = useMemo(
+    () => archivedEntries.filter((e) => e.kind === 'user' || e.kind === 'assistant' || e.kind === 'tool' || e.kind === 'error'),
+    [archivedEntries],
+  )
+  const shown = readableEntries.slice(0, visibleCount)
+
+  return (
+    <div className="overflow-hidden rounded-[12px] border" style={{ borderColor: 'var(--border-default)', background: 'var(--bg-surface)' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="rounded-full px-2 py-0.5 text-[11px] font-medium" style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}>
+            {t('已压缩归档', 'Compacted archive')}
+          </span>
+          <span style={{ color: 'var(--text-primary)' }}>
+            {t(
+              `前 ${Math.max(1, compaction.compactedTurns)} 轮对话（${readableEntries.length || compaction.compactedCount} 条记录）`,
+              `Prior ${Math.max(1, compaction.compactedTurns)} turns (${readableEntries.length || compaction.compactedCount} entries)`,
+            )}
+          </span>
+          {compaction.tokensBefore > 0 && (
+            <span className="font-mono-code text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+              {formatCompactTokens(compaction.tokensBefore)} → {formatCompactTokens(compaction.tokensAfter)}
+              {savedPct > 0 ? t(`（省 ${savedPct}%）`, ` (-${savedPct}%)`) : ''}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            aria-expanded={showSummary}
+            onClick={() => setShowSummary((v) => !v)}
+            className="hs-btn-surface h-6.5 px-2.5 text-[11.5px]"
+          >
+            {showSummary ? t('收起摘要', 'Hide summary') : t('查看摘要', 'Summary')}
+          </button>
+          {readableEntries.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={showArchive}
+              onClick={() => setShowArchive((v) => !v)}
+              className="hs-btn-surface inline-flex h-6.5 items-center gap-1 px-2.5 text-[11.5px]"
+            >
+              {showArchive ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              <span>{showArchive ? t('收起历史', 'Hide history') : t(`展开历史 (${readableEntries.length})`, `History (${readableEntries.length})`)}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showSummary && (
+        <div
+          className="border-t px-3.5 py-2.5 text-[12px] leading-relaxed whitespace-pre-wrap"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-secondary)' }}
+        >
+          {compaction.summary}
+        </div>
+      )}
+
+      {showArchive && readableEntries.length > 0 && (
+        <div className="border-t px-3.5 py-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}>
+          <div
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[11.5px]"
+            style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+          >
+            <span>{t('以下为压缩前完整原文，仅供查阅与复制，不再计入当前模型上下文。', 'Archived pre-compaction history for reading only; excluded from live model context.')}</span>
+            {compaction.previousRemoteSessionId && (
+              <button
+                type="button"
+                onClick={() => onCopyText(compaction.previousRemoteSessionId!, t('压缩前 CLI ID', 'Pre-compaction CLI ID'))}
+                className="font-mono-code text-[11px] hover:underline"
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('旧 CLI ID: ', 'Old CLI ID: ')}{compaction.previousRemoteSessionId.slice(0, 10)}…
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-3 border-l-2 border-dashed pl-3.5 opacity-90" style={{ borderColor: 'var(--border-strong)' }}>
+            {shown.map((e) => {
+              if (e.kind === 'user') {
+                const txt = stripBotContextHeader(e.text)
+                return (
+                  <div key={e.id} className="flex flex-col items-end gap-0.5">
+                    <div className="max-w-[88%] rounded-[12px] px-3 py-2 text-[13px] whitespace-pre-wrap break-words" style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
+                      {txt}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                      <span>{new Date(e.at).toLocaleTimeString()}</span>
+                      <button type="button" className="hover:underline" onClick={() => onCopyText(txt, t('历史消息', 'Archived message'))}>
+                        {t('复制', 'Copy')}
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
+              if (e.kind === 'tool') {
+                return (
+                  <div
+                    key={e.id}
+                    className="flex items-center gap-2 rounded-[8px] border px-2.5 py-1.5 text-[11.5px]"
+                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                  >
+                    <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-tertiary)' }}>
+                      {e.category || 'tool'}
+                    </span>
+                    <span className="font-mono-code min-w-0 flex-1 truncate" title={e.command || e.title}>{e.title || e.command}</span>
+                    <span className="text-[10.5px]" style={{ color: e.status === 'error' ? 'var(--danger)' : 'var(--text-tertiary)' }}>{e.status}</span>
+                  </div>
+                )
+              }
+              if (e.kind === 'error') {
+                return (
+                  <div key={e.id} className="rounded-[8px] px-3 py-2 text-[12px]" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
+                    {e.text}
+                  </div>
+                )
+              }
+              if (e.kind === 'assistant') {
+                const cleanText = stripBotActionTags(e.text)
+                return (
+                  <div key={e.id} className="space-y-1">
+                    <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--text-primary)' }}>
+                      {cleanText.length > 1800 ? `${cleanText.slice(0, 1800)}…` : cleanText}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                      <span>{new Date(e.at).toLocaleTimeString()}</span>
+                      <button type="button" className="hover:underline" onClick={() => onCopyText(cleanText, t('历史回复', 'Archived reply'))}>
+                        {t('复制全文', 'Copy full')}
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
+              return null
+            })}
+          </div>
+
+          {readableEntries.length > visibleCount && (
+            <div className="mt-3 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((n) => n + 20)}
+                className="hs-btn-surface h-7 px-3 text-[11.5px]"
+              >
+                {t(`再展开 20 条（剩余 ${readableEntries.length - visibleCount} 条）`, `Load 20 more (${readableEntries.length - visibleCount} left)`)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(readableEntries.length)}
+                className="set-link text-[11.5px]"
+              >
+                {t('全部展开', 'Show all')}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )

@@ -3,6 +3,7 @@ import { draftKey } from './lib/composer-drafts'
 import { inboxChanged, inboxEvent, useTransfers } from './lib/transfers'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsModal } from './components/AccountsModal'
+import { BugFeedbackModal, type FeedbackKind } from './components/BugFeedbackModal'
 import { getModelEffortInfo } from './components/AgentModelPicker'
 import { CommandPalette } from './components/CommandPalette'
 import { ConfirmModal, type ConfirmRequest } from './components/ConfirmModal'
@@ -65,6 +66,8 @@ import type {
   BotsSnapshot,
   BotSummary,
   CatalogResponse,
+  CrashLogEntry,
+  CrashLogsPage,
   DoctorCheck,
   NavTab,
   OnboardingState,
@@ -125,6 +128,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [activeSidebarPanel, setActiveSidebarPanel] = useState<SidebarPanel>('sessions')
   const [transferModalOpen, setTransferModalOpen] = useState(false)
   const [transferModalHost, setTransferModalHost] = useState('local')
+  const [feedbackModal, setFeedbackModal] = useState<{ open: boolean; kind?: FeedbackKind; crash?: CrashLogEntry | null }>({ open: false })
+  const [unackCrash, setUnackCrash] = useState<CrashLogEntry | null>(null)
   const transferJobs = useTransfers()
   const activeTransferCount = transferJobs.filter((j) => j.state === 'running').length
   const [compactingContext, setCompactingContext] = useState(false)
@@ -363,6 +368,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => localStorage.getItem('hsocial-acp-agent') || 'codex')
   const [selectedModelId, setSelectedModelId] = useState<string>(() => localStorage.getItem('hsocial-acp-model') || '')
   const [selectedEffort, setSelectedEffort] = useState<string | null>(() => localStorage.getItem('hsocial-acp-effort') || 'high')
+  const [selectedFastMode, setSelectedFastMode] = useState<boolean>(() => localStorage.getItem('hsocial-acp-fast-mode') === '1')
   const [permissionMode, setPermissionMode] = useState<AcpPermissionMode>(() => {
     const saved = localStorage.getItem('hsocial-acp-perm')
     return saved === 'readonly' || saved === 'confirm_writes' || saved === 'full' ? saved : 'confirm_writes'
@@ -568,6 +574,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   useEffect(() => { localStorage.setItem('hsocial-acp-agent', selectedAgentId) }, [selectedAgentId])
   useEffect(() => { if (selectedModelId) localStorage.setItem('hsocial-acp-model', selectedModelId) }, [selectedModelId])
   useEffect(() => { if (selectedEffort) localStorage.setItem('hsocial-acp-effort', selectedEffort) }, [selectedEffort])
+  useEffect(() => { localStorage.setItem('hsocial-acp-fast-mode', selectedFastMode ? '1' : '0') }, [selectedFastMode])
   useEffect(() => { localStorage.setItem('hsocial-acp-perm', permissionMode) }, [permissionMode])
   useEffect(() => {
     try { localStorage.setItem('hsocial-agent-perm-map', JSON.stringify(agentPermByAgent)) } catch {}
@@ -702,6 +709,27 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const handlePreviewSound = useCallback((kind: NotificationSoundKind) => {
     playNotificationSound(kind)
   }, [])
+
+  const openFeedback = useCallback((opts?: { kind?: FeedbackKind; crash?: CrashLogEntry | null }) => {
+    setSettingsModalOpen(false)
+    setFeedbackModal({ open: true, kind: opts?.kind ?? (opts?.crash ? 'crash' : 'bug'), crash: opts?.crash ?? null })
+  }, [])
+
+  const handleAckCrashNotice = useCallback(() => {
+    setUnackCrash(null)
+    void rpc('diagnostics.ackCrashNotice', {}).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (!catalog) return
+    let live = true
+    void rpc<CrashLogsPage>('diagnostics.list', { page: 1, pageSize: 5 })
+      .then((res) => {
+        if (live && res?.unacknowledgedCrash) setUnackCrash(res.unacknowledgedCrash)
+      })
+      .catch(() => {})
+    return () => { live = false }
+  }, [Boolean(catalog)])
 
   // ==================== Projects ====================
 
@@ -1929,6 +1957,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
             projectId, agentId, permissionMode: mode,
             modelId: remote ? chosen?.modelId : selectedModelId,
             effort: remote ? chosen?.effort ?? null : selectedEffort,
+            fastMode: selectedFastMode,
             ...(!remote && { agentPermissionMode: resolveAgentPermissionOption(agentId, overridePermissionMode ? null : agentPermByAgent[agentId], mode).id }),
           } : {}),
         })
@@ -1963,7 +1992,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       }
     },
     [composingNew, activeSession, activeSessionHostId, selectedHostId, remotePeers, peerAgentPrefByHost,
-      selectedAgentId, selectedModelId, selectedEffort, draftMode, permissionMode, agentPermByAgent, executionProjectId,
+      selectedAgentId, selectedModelId, selectedEffort, selectedFastMode, draftMode, permissionMode, agentPermByAgent, executionProjectId,
       navigate, refreshAcpSessionsList, refreshPeerSessions, refreshWorkbenchProjects, syncPeerSubscription, pushToast, t],
   )
 
@@ -2248,6 +2277,25 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     [activeTab, activeSession, activeSessionHostId, selectedHostId],
   )
 
+  const handleChangeFastMode = useCallback(
+    (fastMode: boolean) => {
+      const hostId = activeTab === 'session' && activeSession ? activeSessionHostId : selectedHostId
+      setSelectedFastMode(fastMode)
+      if (activeTab === 'session' && activeSession) {
+        if (hostId !== 'local') {
+          void rpc<{ session: AcpSessionDetail }>('peers.updateSession', { hostId, sessionId: activeSession.id, fastMode })
+            .then((r) => applySessionUpdate(hostId, r.session))
+            .catch(() => {})
+        } else {
+          void rpc<{ session: AcpSessionDetail }>('acp.updateSession', { sessionId: activeSession.id, fastMode })
+            .then((r) => applySessionUpdate('local', r.session))
+            .catch(() => {})
+        }
+      }
+    },
+    [activeTab, activeSession, activeSessionHostId, selectedHostId],
+  )
+
   const handleChangePermissionMode = useCallback(
     (mode: AcpPermissionMode, nativeModeId?: string) => {
       const remoteHost = activeTab === 'session' && activeSession ? activeSessionHostId : selectedHostId
@@ -2314,8 +2362,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       if (res.compacted) {
         pushToast(
           'success',
-          t(`已压缩 ${res.removedCount} 条历史上下文`, `Compacted ${res.removedCount} older entries`),
-          t('核心决策与最近轮次已完整保留', 'Core decisions and recent turns preserved'),
+          t(`已归档压缩 ${res.removedCount} 条历史上下文`, `Compacted ${res.removedCount} older entries`),
+          t('前序原文保留在顶部折叠区可随时查阅，新对话将从精简摘要继续', 'Original turns stay expandable in the archive fold; next turn uses the compact summary'),
         )
       } else {
         pushToast('info', t('当前对话轮次较少，暂无需压缩', 'Context is already compact'))
@@ -2572,6 +2620,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       setSettingsModalOpen(false)
       setAccountsModal({ open: true, platformId: null })
     },
+    onOpenFeedback: openFeedback,
     sidebarAutoHide: !sidebarPinned,
     onToggleSidebarAutoHide: (autoHide: boolean) => {
       setSidebarPinned(!autoHide)
@@ -2663,6 +2712,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           themeMode={themeMode}
           onCycleTheme={() => setThemeMode((c) => (c === 'light' ? 'dark' : c === 'dark' ? 'system' : 'light'))}
           onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenFeedback={() => openFeedback({ kind: 'bug' })}
           onOpenOnboarding={() => setOnboardingOpen(true)}
           agentUpdatesCount={acpAgents.filter((a) => a.installed && a.supportsAutoUpdate && a.updateAvailable).length}
           todayTokens={todayTokens}
@@ -2710,6 +2760,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               running={activeSessionRunning}
               telemetry={sessionTelemetry}
               onOpenUsage={() => navigate('usage')}
+              onCopyText={(txt, label) => void copyText(txt, label, pushToast)}
+              onCompactContext={activeSessionHostId === 'local' ? handleCompactContext : undefined}
+              compacting={compactingContext}
               onOpenTransfers={() => {
                 setTransferModalHost(activeTab === 'session' ? activeSessionHostId : selectedHostId)
                 setTransferModalOpen(true)
@@ -2746,6 +2799,40 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               <span className="truncate">{t(`「${viewers.map((v) => v.name).join('」「')}」正在远程操作这台电脑`, `${viewers.map((v) => v.name).join(', ')} is using this computer remotely`)}</span>
               <button className="shrink-0 font-semibold underline" onClick={() => void rpc('workspace.desktop', { action: 'end' }).catch(() => {})}>{t('断开', 'Disconnect')}</button>
             </div>}
+            {unackCrash && (
+              <div
+                role="status"
+                className="flex items-center justify-center gap-2.5 border-b px-3 py-1.5 text-[12px]"
+                style={{ background: 'var(--bg-muted)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--danger)' }} />
+                <span className="truncate">
+                  {t(
+                    `检测到上次运行发生异常（${unackCrash.layer} · ${unackCrash.title}），日志仅保存在本机`,
+                    `Recovered from a previous error (${unackCrash.layer} · ${unackCrash.title}). Logs stay local.`,
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="shrink-0 font-medium underline"
+                  style={{ color: 'var(--fox-ink)' }}
+                  onClick={() => {
+                    const target = unackCrash
+                    handleAckCrashNotice()
+                    openFeedback({ kind: 'crash', crash: target })
+                  }}
+                >
+                  {t('附带日志反馈', 'Report with log')}
+                </button>
+                <button
+                  type="button"
+                  className="shrink-0 opacity-70 hover:opacity-100"
+                  onClick={handleAckCrashNotice}
+                >
+                  {t('知道了', 'Dismiss')}
+                </button>
+              </div>
+            )}
             <div
               key={activeTab}
               className={`min-h-0 flex-1 ${
@@ -2766,6 +2853,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                     selectedAgentId={isRemote ? peerPref?.agentId || effectiveAgents[0]?.id || 'codex' : selectedAgentId}
                     selectedModelId={isRemote ? peerPref?.modelId || effectiveAgents[0]?.defaultModel || '' : selectedModelId}
                     selectedEffort={isRemote ? (peerPref?.effort ?? null) : selectedEffort}
+                    fastMode={selectedFastMode}
                     permissionMode={limitPermission(draftMode, selectedCeiling)}
                     agentPermissionMode={isRemote ? undefined : agentPermByAgent[selectedAgentId] ?? null}
                     running={activeSessionRunning}
@@ -2773,6 +2861,12 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                     onConsumeDraftPrompt={() => setDraftAcpPrompt(undefined)}
                     onSelectAgentModel={handleSelectAgentModel}
                     onChangeEffort={handleChangeEffort}
+                    onChangeFastMode={handleChangeFastMode}
+                    onOpenUsage={() => navigate('usage')}
+                    onOpenAgentSettings={(hid, aid) => {
+                      setSettingsStart({ hostId: hid, agentId: aid })
+                      setSettingsModalOpen(true)
+                    }}
                     onChangePermissionMode={handleChangePermissionMode}
                     onSendPrompt={(txt, attachments, clientRequestId) => handleSendAcpPrompt(txt, { attachments, clientRequestId })}
                     onCancelPrompt={handleCancelPrompt}
@@ -2858,6 +2952,12 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                     onReportToParentSession={isRemote ? undefined : handleReportToParentSession}
                     onSelectAgentModel={handleSelectAgentModel}
                     onChangeEffort={handleChangeEffort}
+                    onChangeFastMode={handleChangeFastMode}
+                    onOpenUsage={() => navigate('usage')}
+                    onOpenAgentSettings={(hid, aid) => {
+                      setSettingsStart({ hostId: hid, agentId: aid })
+                      setSettingsModalOpen(true)
+                    }}
                     onChangePermissionMode={handleChangePermissionMode}
                     onSendPrompt={(txt, attachments, clientRequestId) => handleSendAcpPrompt(txt, { attachments, clientRequestId })}
                     onCancelPrompt={handleCancelPrompt}
@@ -2957,6 +3057,14 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                   peers={remotePeers}
                   onToast={pushToast}
                   onUsageLoaded={(snap) => setTodayTokens(snap.today?.totalTokens ?? 0)}
+                  onOpenAgentSettings={(hostId, agentId) => {
+                    setSettingsStart({ hostId, agentId })
+                    setSettingsModalOpen(true)
+                  }}
+                  onProviderSwitched={(hostId) => {
+                    if (hostId === 'local') void refreshAcpAgents(true)
+                    else void refreshPeerAgents(hostId, true)
+                  }}
                 />
               )}
 
@@ -3092,6 +3200,16 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         open={accountsModal.open}
         platformId={accountsModal.platformId}
         onClose={() => setAccountsModal({ open: false, platformId: null })}
+        onToast={pushToast}
+      />
+
+      <BugFeedbackModal
+        open={feedbackModal.open}
+        initialKind={feedbackModal.kind}
+        initialCrash={feedbackModal.crash}
+        activeSession={activeSession}
+        doctorChecks={doctorChecks}
+        onClose={() => setFeedbackModal({ open: false, kind: undefined, crash: null })}
         onToast={pushToast}
       />
 

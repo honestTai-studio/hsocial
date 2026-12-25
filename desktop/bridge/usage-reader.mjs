@@ -11,7 +11,7 @@ import { createReadStream } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const CACHE_TTL_MS = 15_000
 const MAX_SCAN_FILES = 1500
@@ -50,6 +50,52 @@ function addToBucket(bucket, rec) {
 function safeInt(v) {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+}
+
+function safeProjectLabel(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  const parts = s.replace(/\\/g, '/').split('/').filter(Boolean)
+  const last = parts[parts.length - 1] || ''
+  return last.replace(/^[-_.]+/, '').slice(0, 48)
+}
+
+function deriveClaudeProject(filePath) {
+  const parent = basename(dirname(filePath))
+  if (!parent || parent === 'projects') return ''
+  const segs = parent.split(/[-_]+/).filter(Boolean)
+  const generic = new Set(['users', 'home', 'documents', 'github', 'projects', 'code', 'workspace', 'dev', 'src', 'desktop'])
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (!generic.has(segs[i].toLowerCase())) return segs.slice(i).join('-').slice(0, 48)
+  }
+  return (segs[segs.length - 1] || parent).slice(0, 48)
+}
+
+function deriveFileMeta(filePath, sourceKind) {
+  const stem = basename(filePath).replace(/\.(jsonl|json)$/i, '').slice(0, 64) || 'session'
+  let project = ''
+  if (sourceKind === 'claude') project = deriveClaudeProject(filePath)
+  else if (sourceKind === 'gemini') {
+    const parent = basename(dirname(filePath))
+    project = parent === 'chats' ? basename(dirname(dirname(filePath))).slice(0, 32) : parent.slice(0, 32)
+  } else if (sourceKind === 'qwen' || sourceKind === 'opencode') {
+    project = basename(dirname(filePath)).slice(0, 32)
+  }
+  return { sessionKey: `${sourceKind}:${stem}`, project, sourceKind }
+}
+
+function rangeBounds(rangeKey, now) {
+  const dayMs = 86_400_000
+  const startOfToday = new Date(now)
+  startOfToday.setHours(0, 0, 0, 0)
+  const todayStartMs = startOfToday.getTime()
+  if (rangeKey === '1d') return { startMs: todayStartMs, prevStartMs: todayStartMs - dayMs, prevEndMs: todayStartMs }
+  if (rangeKey === '30d') {
+    const startMs = todayStartMs - 29 * dayMs
+    return { startMs, prevStartMs: startMs - 30 * dayMs, prevEndMs: startMs }
+  }
+  const startMs = todayStartMs - 6 * dayMs
+  return { startMs, prevStartMs: startMs - 7 * dayMs, prevEndMs: startMs }
 }
 
 function parseTimestampMs(raw, fallbackMs) {
@@ -139,9 +185,14 @@ function parseCodexLine(obj, fallbackMs, state = {}) {
   const payload = obj?.payload || obj
   if (obj?.type === 'turn_context' || payload?.type === 'turn_context') {
     if (typeof payload?.model === 'string' && payload.model.trim()) state.model = payload.model.trim()
+    if (typeof payload?.cwd === 'string' && !state.project) state.project = safeProjectLabel(payload.cwd)
     return null
   }
-  if (obj?.type === 'session_meta' && typeof payload?.model === 'string') state.model = payload.model
+  if (obj?.type === 'session_meta') {
+    if (typeof payload?.model === 'string') state.model = payload.model
+    if (typeof payload?.cwd === 'string') state.project = safeProjectLabel(payload.cwd)
+    return null
+  }
   const info = payload?.info
   let usage = null
   if (payload?.type === 'token_count' && info && typeof info === 'object') {
@@ -178,6 +229,7 @@ function parseCodexLine(obj, fallbackMs, state = {}) {
   return {
     agentId: 'codex',
     model,
+    ...(state.project ? { project: state.project } : {}),
     ts: parseTimestampMs(obj?.timestamp || payload?.timestamp, fallbackMs),
     inputTokens,
     outputTokens,
@@ -280,10 +332,18 @@ function parseLedgerLine(obj, fallbackMs) {
   const cacheWriteTokens = safeInt(obj.cacheWriteTokens)
   const totalTokens = safeInt(obj.totalTokens) || inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
   if (totalTokens === 0) return null
+  const ts = parseTimestampMs(obj.ts || obj.timestamp, fallbackMs)
+  const agentId = String(obj.agentId || 'agent').trim() || 'agent'
+  const model = String(obj.model || obj.agentId || 'unknown').trim() || 'unknown'
+  const project = safeProjectLabel(obj.project)
+  const sid = typeof obj.sessionId === 'string' && obj.sessionId.trim() ? `ledger:${obj.sessionId.trim().slice(0, 48)}` : `ledger:${dayKey(ts)}:${agentId}:${model}`
   return {
-    agentId: String(obj.agentId || 'agent').trim() || 'agent',
-    model: String(obj.model || obj.agentId || 'unknown').trim() || 'unknown',
-    ts: parseTimestampMs(obj.ts || obj.timestamp, fallbackMs),
+    agentId,
+    model,
+    sessionKey: sid,
+    ...(project ? { project } : {}),
+    sourceKind: 'ledger',
+    ts,
     inputTokens,
     outputTokens,
     cacheReadTokens,
@@ -402,25 +462,13 @@ function buildRangeSnapshot(rangeKey, records, now) {
   const startOfToday = new Date(now)
   startOfToday.setHours(0, 0, 0, 0)
   const todayStartMs = startOfToday.getTime()
-
-  let startMs = todayStartMs
-  let prevStartMs = todayStartMs - dayMs
-  let prevEndMs = todayStartMs
-
-  if (rangeKey === '7d') {
-    startMs = todayStartMs - 6 * dayMs
-    prevStartMs = startMs - 7 * dayMs
-    prevEndMs = startMs
-  } else if (rangeKey === '30d') {
-    startMs = todayStartMs - 29 * dayMs
-    prevStartMs = startMs - 30 * dayMs
-    prevEndMs = startMs
-  }
+  const { startMs, prevStartMs, prevEndMs } = rangeBounds(rangeKey, now)
 
   const bucket = emptyBucket()
   const previousBucket = emptyBucket()
   const agentMap = new Map()
   const modelMap = new Map()
+  const sessionIds = new Set()
 
   // Build contiguous series buckets
   const series = []
@@ -474,6 +522,7 @@ function buildRangeSnapshot(rangeKey, records, now) {
     if (rec.ts < startMs || rec.ts > now + 60_000) continue
 
     addToBucket(bucket, rec)
+    if (rec.sessionKey) sessionIds.add(`${rec.agentId}:${rec.sessionKey}`)
 
     let aBucket = agentMap.get(rec.agentId)
     if (!aBucket) {
@@ -501,7 +550,7 @@ function buildRangeSnapshot(rangeKey, records, now) {
   }
 
   const byAgent = [...agentMap.values()].sort((a, b) => b.totalTokens - a.totalTokens)
-  const byModel = [...modelMap.values()].sort((a, b) => b.totalTokens - a.totalTokens).slice(0, 24)
+  const byModel = [...modelMap.values()].sort((a, b) => b.totalTokens - a.totalTokens).slice(0, 100)
   const cleanSeries = series.map(({ startMs: _s, endMs: _e, ...rest }) => rest)
   const insights = buildInsights(rangeKey, bucket, previousBucket, byAgent, byModel, cleanSeries)
 
@@ -513,6 +562,7 @@ function buildRangeSnapshot(rangeKey, records, now) {
     byModel,
     series: cleanSeries,
     insights,
+    sessionCount: sessionIds.size,
   }
 }
 
@@ -540,11 +590,12 @@ export class UsageReader {
     /** filePath -> { mtimeMs, size, records } */
     this.fileCache = new Map()
     this.lastSummary = null
+    this.lastRecords = []
     this.lastSummaryAt = 0
   }
 
   /** 将 ACP 等外部智能体实时上报的 Token 用量追加到本地 0600 只读统计台账。 */
-  async recordEvent({ agentId, model = '', inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, estimated = false }) {
+  async recordEvent({ agentId, model = '', inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, estimated = false, sessionId = '', project = '' }) {
     const rec = {
       ts: Date.now(),
       agentId: String(agentId || 'agent').slice(0, 48),
@@ -554,6 +605,8 @@ export class UsageReader {
       cacheReadTokens: safeInt(cacheReadTokens),
       cacheWriteTokens: safeInt(cacheWriteTokens),
       ...(estimated ? { estimated: true } : {}),
+      ...(sessionId ? { sessionId: String(sessionId).slice(0, 48) } : {}),
+      ...(project ? { project: safeProjectLabel(project) } : {}),
     }
     const total = rec.inputTokens + rec.outputTokens + rec.cacheReadTokens + rec.cacheWriteTokens
     if (total <= 0) return false
@@ -567,7 +620,7 @@ export class UsageReader {
     }
   }
 
-  async _parseJsonlCached(filePath, parserFn) {
+  async _parseJsonlCached(filePath, parserFn, sourceKind = 'log') {
     let st
     try {
       st = await stat(filePath)
@@ -580,6 +633,7 @@ export class UsageReader {
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       return cached.records
     }
+    const meta = deriveFileMeta(filePath, sourceKind)
     const records = []
     const seenRequestIds = new Set()
     const state = {}
@@ -598,7 +652,14 @@ export class UsageReader {
         seenRequestIds.add(dedupeId)
       }
       const parsed = parserFn(obj, st.mtimeMs, state)
-      if (parsed) records.push(parsed)
+      if (parsed) {
+        records.push({
+          ...parsed,
+          sessionKey: parsed.sessionKey || meta.sessionKey,
+          project: parsed.project || meta.project,
+          sourceKind: parsed.sourceKind || meta.sourceKind,
+        })
+      }
     }
     try {
       if (st.size <= MAX_FILE_BYTES) {
@@ -614,7 +675,7 @@ export class UsageReader {
     return records
   }
 
-  async _parseWholeJsonCached(filePath, parserFn) {
+  async _parseWholeJsonCached(filePath, parserFn, sourceKind = 'log') {
     let st
     try {
       st = await stat(filePath)
@@ -633,10 +694,16 @@ export class UsageReader {
     } catch {
       return []
     }
+    const meta = deriveFileMeta(filePath, sourceKind)
     let records = []
     try {
       const obj = JSON.parse(raw)
-      records = parserFn(obj, st.mtimeMs) || []
+      records = (parserFn(obj, st.mtimeMs) || []).map((parsed) => ({
+        ...parsed,
+        sessionKey: parsed.sessionKey || meta.sessionKey,
+        project: parsed.project || meta.project,
+        sourceKind: parsed.sourceKind || meta.sourceKind,
+      }))
     } catch {
       records = []
     }
@@ -675,23 +742,23 @@ export class UsageReader {
       for (const r of recs) allRecords.push(r)
     }
 
-    for (const f of claudeFiles) pushAll(await this._parseJsonlCached(f, parseClaudeLine))
-    for (const f of codexFiles) pushAll(await this._parseJsonlCached(f, parseCodexLine))
+    for (const f of claudeFiles) pushAll(await this._parseJsonlCached(f, parseClaudeLine, 'claude'))
+    for (const f of codexFiles) pushAll(await this._parseJsonlCached(f, parseCodexLine, 'codex'))
     for (const f of geminiJsonFiles) {
       if (f.includes('/chats/') || f.includes('session')) {
-        pushAll(await this._parseWholeJsonCached(f, parseGeminiSessionJson))
+        pushAll(await this._parseWholeJsonCached(f, parseGeminiSessionJson, 'gemini'))
       }
     }
     const geminiParser = parseGenericJsonlLine('gemini')
-    for (const f of geminiJsonlFiles) pushAll(await this._parseJsonlCached(f, geminiParser))
+    for (const f of geminiJsonlFiles) pushAll(await this._parseJsonlCached(f, geminiParser, 'gemini'))
     const kimiParser = parseGenericJsonlLine('kimi')
-    for (const f of kimiFiles) pushAll(await this._parseJsonlCached(f, kimiParser))
-    for (const f of kimiCodeFiles) pushAll(await this._parseJsonlCached(f, kimiParser))
+    for (const f of kimiFiles) pushAll(await this._parseJsonlCached(f, kimiParser, 'kimi'))
+    for (const f of kimiCodeFiles) pushAll(await this._parseJsonlCached(f, kimiParser, 'kimi'))
     const qwenParser = parseGenericJsonlLine('qwen')
-    for (const f of qwenFiles) pushAll(await this._parseJsonlCached(f, qwenParser))
-    for (const f of opencodeFiles) pushAll(await this._parseWholeJsonCached(f, parseOpenCodeMessageJson))
+    for (const f of qwenFiles) pushAll(await this._parseJsonlCached(f, qwenParser, 'qwen'))
+    for (const f of opencodeFiles) pushAll(await this._parseWholeJsonCached(f, parseOpenCodeMessageJson, 'opencode'))
 
-    const ledgerRecs = await this._parseJsonlCached(this.ledgerFile, parseLedgerLine)
+    const ledgerRecs = await this._parseJsonlCached(this.ledgerFile, parseLedgerLine, 'ledger')
     pushAll(ledgerRecs)
     // Same API response seen in several files (resume/fork): keep the first.
     const seenKeys = new Set()
@@ -797,7 +864,136 @@ export class UsageReader {
       scannedAt: new Date(now).toISOString(),
     }
     this.lastSummary = summary
+    this.lastRecords = allRecords
     this.lastSummaryAt = now
     return summary
+  }
+
+  /**
+   * Paginated, server-filtered session usage ledger built from the in-memory
+   * incremental scan cache. Never returns conversation contents or full paths.
+   */
+  async getSessions({
+    range = '7d',
+    agentId = '',
+    day = '',
+    query = '',
+    sortBy = 'lastTs',
+    sortDir = 'desc',
+    page = 1,
+    pageSize = 20,
+    forceRefresh = false,
+  } = {}) {
+    const rangeKey = range === '1d' || range === '30d' ? range : '7d'
+    const summary = await this.getSummary({ forceRefresh })
+    const now = Date.parse(summary.scannedAt) || Date.now()
+    const { startMs } = rangeBounds(rangeKey, now)
+    const wantAgent = String(agentId || '').trim()
+    const wantDay = String(day || '').trim()
+    const wantHourBucket = /^\d{2}:00$/.test(wantDay) ? Number(wantDay.slice(0, 2)) : null
+    const wantQuery = String(query || '').trim().toLowerCase()
+
+    const bySession = new Map()
+    for (const rec of this.lastRecords) {
+      if (rec.ts < startMs || rec.ts > now + 60_000) continue
+      if (wantAgent && rec.agentId !== wantAgent) continue
+      const dKey = dayKey(rec.ts)
+      if (wantDay) {
+        if (wantHourBucket !== null) {
+          const h = new Date(rec.ts).getHours()
+          if (h < wantHourBucket || h >= wantHourBucket + 3) continue
+        } else if (dKey !== wantDay) {
+          continue
+        }
+      }
+
+      const key = `${rec.agentId}:${rec.sessionKey || dKey}`
+      let entry = bySession.get(key)
+      if (!entry) {
+        entry = {
+          id: key,
+          agentId: rec.agentId,
+          project: rec.project || '',
+          sourceKind: rec.sourceKind || 'log',
+          firstTs: rec.ts,
+          lastTs: rec.ts,
+          day: dKey,
+          modelTotals: new Map(),
+          ...emptyBucket(),
+        }
+        bySession.set(key, entry)
+      }
+      addToBucket(entry, rec)
+      if (rec.ts < entry.firstTs) entry.firstTs = rec.ts
+      if (rec.ts >= entry.lastTs) {
+        entry.lastTs = rec.ts
+        entry.day = dKey
+      }
+      if (!entry.project && rec.project) entry.project = rec.project
+      entry.modelTotals.set(rec.model, (entry.modelTotals.get(rec.model) || 0) + rec.totalTokens)
+    }
+
+    let list = []
+    for (const entry of bySession.values()) {
+      const sortedModels = [...entry.modelTotals.entries()].sort((a, b) => b[1] - a[1]).map(([m]) => m)
+      const model = sortedModels[0] || entry.agentId
+      const models = sortedModels.slice(0, 4)
+      const cacheDenom = entry.inputTokens + entry.cacheWriteTokens + entry.cacheReadTokens
+      const cacheHitRate = cacheDenom > 0 ? Math.round((entry.cacheReadTokens / cacheDenom) * 1000) / 10 : 0
+      const item = {
+        sessionKey: entry.id,
+        agentId: entry.agentId,
+        model,
+        models,
+        project: entry.project,
+        sourceKind: entry.sourceKind,
+        startedAt: new Date(entry.firstTs).toISOString(),
+        lastAt: new Date(entry.lastTs).toISOString(),
+        _lastTs: entry.lastTs,
+        day: entry.day,
+        inputTokens: entry.inputTokens,
+        outputTokens: entry.outputTokens,
+        cacheReadTokens: entry.cacheReadTokens,
+        cacheWriteTokens: entry.cacheWriteTokens,
+        totalTokens: entry.totalTokens,
+        requests: entry.requests,
+        cacheHitRate,
+      }
+      if (wantQuery) {
+        const hay = `${item.agentId} ${item.model} ${item.models.join(' ')} ${item.project} ${item.day} ${item.sourceKind}`.toLowerCase()
+        if (!hay.includes(wantQuery)) continue
+      }
+      list.push(item)
+    }
+
+    const SORT_MAP = {
+      lastAt: '_lastTs',
+      lastTs: '_lastTs',
+      totalTokens: 'totalTokens',
+      requests: 'requests',
+      inputTokens: 'inputTokens',
+      outputTokens: 'outputTokens',
+      cacheReadTokens: 'cacheReadTokens',
+      cacheWriteTokens: 'cacheWriteTokens',
+      cacheHitRate: 'cacheHitRate',
+    }
+    const key = SORT_MAP[sortBy] || '_lastTs'
+    const dir = sortDir === 'asc' ? 1 : -1
+    list.sort((a, b) => ((a[key] - b[key]) * dir) || (b._lastTs - a._lastTs))
+
+    const size = Math.max(1, Math.min(100, Math.floor(Number(pageSize) || 20)))
+    const total = list.length
+    const totalPages = Math.max(1, Math.ceil(total / size))
+    const safePage = Math.max(1, Math.min(totalPages, Math.floor(Number(page) || 1)))
+    const offset = (safePage - 1) * size
+
+    return {
+      items: list.slice(offset, offset + size).map(({ _lastTs, ...row }) => row),
+      total,
+      page: safePage,
+      pageSize: size,
+      totalPages,
+      scannedAt: summary.scannedAt,
+    }
   }
 }

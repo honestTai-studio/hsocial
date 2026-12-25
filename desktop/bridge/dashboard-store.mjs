@@ -440,6 +440,23 @@ function sanitizePersistedSession(s) {
           text: sanitizePublicBusinessError(scrubInternalToolDetails(e.text || ''), '执行过程中发生异常，请重试或切换其它模型'),
           at: e.at,
         })
+      } else if (e.kind === 'compaction') {
+        cleanEntries.push({
+          id: String(e.id || '').slice(0, 64),
+          kind: 'compaction',
+          summary: scrubInternalToolDetails(e.summary || '').slice(0, 8000),
+          compactedCount: Math.max(0, Math.floor(Number(e.compactedCount) || 0)),
+          compactedTurns: Math.max(0, Math.floor(Number(e.compactedTurns) || 0)),
+          tokensBefore: Math.max(0, Math.floor(Number(e.tokensBefore) || 0)),
+          tokensAfter: Math.max(0, Math.floor(Number(e.tokensAfter) || 0)),
+          ...(typeof e.previousRemoteSessionId === 'string' && e.previousRemoteSessionId.trim()
+            ? { previousRemoteSessionId: e.previousRemoteSessionId.trim().slice(0, 128) }
+            : {}),
+          ...(typeof e.previousAgentId === 'string' && e.previousAgentId.trim()
+            ? { previousAgentId: e.previousAgentId.trim().slice(0, 48) }
+            : {}),
+          at: e.at,
+        })
       }
       // Drop any unknown internal entry kind
     }
@@ -450,6 +467,13 @@ function sanitizePersistedSession(s) {
     agentId: String(s.agentId || ''),
     modelId: String(s.modelId || ''),
     effort: s.effort ?? null,
+    ...(typeof s.fastMode === 'boolean' ? { fastMode: s.fastMode } : {}),
+    ...(s.fastModeState === 'on' || s.fastModeState === 'off' || s.fastModeState === 'cooldown'
+      ? { fastModeState: s.fastModeState }
+      : {}),
+    ...(typeof s.fastModeDisabledReason === 'string' && s.fastModeDisabledReason.trim()
+      ? { fastModeDisabledReason: s.fastModeDisabledReason.trim().slice(0, 200) }
+      : {}),
     permissionMode: s.permissionMode || 'readonly',
     ...(typeof s.agentPermissionMode === 'string' && s.agentPermissionMode.trim()
       ? { agentPermissionMode: s.agentPermissionMode.trim().slice(0, 48) }

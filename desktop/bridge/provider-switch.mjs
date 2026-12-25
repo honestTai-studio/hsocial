@@ -275,8 +275,10 @@ export function pickModel(agentId, models) {
 const modelEnv = (env) => Object.fromEntries(Object.entries(isObj(env) ? env : {}).filter(([k, v]) => CLAUDE_KEYS.test(k) && k.endsWith('_MODEL') && typeof v === 'string' && v.length <= 160))
 
 function clean(agentId, input, old) {
+  const source = old?.source || (['manual', 'adopted', 'cc-switch'].includes(input.source) ? input.source : 'manual')
   const item = {
     id: old?.id || randomUUID().slice(0, 8),
+    source,
     name: str(input.name, 60) || fail('请填写供应商名称'),
     note: str(input.note, 120), web: str(input.web, 300), icon: str(input.icon, 40),
     base: norm(input.base), key: str(input.key) || old?.key || '',
@@ -362,7 +364,7 @@ export class ProviderSwitch {
   _adopt(slot, live) {
     const found = slot.items.find((x) => same(x, live))
     if (found) return found
-    const item = { id: randomUUID().slice(0, 8), note: '', web: '', icon: '', ...live, name: live.name || hostOf(live.base) || '当前配置' }
+    const item = { id: randomUUID().slice(0, 8), source: 'adopted', note: '', web: '', icon: '', ...live, name: live.name || hostOf(live.base) || '当前配置' }
     slot.items.push(item)
     return item
   }
@@ -372,9 +374,16 @@ export class ProviderSwitch {
     try {
       const live = adapter(agentId).read(await this._texts(agentId))
       const current = live ? inUse(slot, live)?.id || null : OFFICIAL
-      return { file, current, unsaved: live && !current ? live.name || hostOf(live.base) || '当前配置' : null, items: slot.items.map(publicItem) }
+      return {
+        file,
+        current,
+        unsaved: live && !current ? live.name || hostOf(live.base) || '当前配置' : null,
+        unsavedTail: live && !current && live.key ? live.key.slice(-4) : '',
+        unsavedBase: live && !current && live.base ? live.base.replace(/[?#].*$/, '') : '',
+        items: slot.items.map(publicItem),
+      }
     } catch (err) {
-      return { file, current: null, unsaved: null, items: slot.items.map(publicItem), error: err.message }
+      return { file, current: null, unsaved: null, unsavedTail: '', unsavedBase: '', items: slot.items.map(publicItem), error: err.message }
     }
   }
 
@@ -510,28 +519,67 @@ export class ProviderSwitch {
     return { ...card, env: modelEnv(extra?.env), name: card.name || hostOf(card.base) }
   }
 
-  /** Copies compatible cards out of CC Switch. Ones that need its local routing are skipped. */
-  async importCcSwitch() {
+  async _readCcSwitchRows() {
     const { DatabaseSync } = await import('node:sqlite')
-    let rows
     try {
       const db = new DatabaseSync(this.ccSwitchDb, { readOnly: true })
-      try { rows = db.prepare('SELECT app_type, name, settings_config, website_url, category, notes, icon, meta FROM providers ORDER BY sort_index').all() } finally { db.close() }
+      try {
+        return db.prepare('SELECT rowid, id, app_type, name, settings_config, website_url, category, notes, icon, meta FROM providers ORDER BY sort_index').all()
+      } finally {
+        db.close()
+      }
     } catch { fail('读取 CC Switch 的数据失败') }
+  }
+
+  /** Lists CC Switch entries safely (no plaintext keys) so the user can choose which ones to import. */
+  async previewCcSwitch() {
+    const [store, rows] = await Promise.all([this._store(), this._readCcSwitchRows()])
+    const items = []
+    for (const row of rows) {
+      const agentId = row.app_type === 'claude' ? 'claude-code' : row.app_type
+      if (!Object.hasOwn(ADAPTERS, agentId) || row.category === 'official') continue
+      const rowId = str(row.id, 120) || String(row.rowid)
+      const live = ccSwitchItem(agentId, row)
+      const slot = this._slot(store, agentId)
+      const compatible = Boolean(live)
+      const imported = compatible ? slot.items.some((x) => same(x, live)) : false
+      items.push({
+        id: rowId,
+        agentId,
+        name: str(row.name, 60) || (live ? hostOf(live.base) : '') || '未命名配置',
+        base: live ? live.base.replace(/[?#].*$/, '') : '',
+        keyTail: live?.key ? live.key.slice(-4) : '',
+        models: live?.models || (agentId === 'claude-code' ? {} : ''),
+        note: str(row.notes, 120),
+        compatible,
+        imported,
+      })
+    }
+    return { items }
+  }
+
+  /** Copies compatible cards out of CC Switch. Ones that need its local routing are skipped. */
+  async importCcSwitch(ids = null) {
+    const rows = await this._readCcSwitchRows()
+    const filter = Array.isArray(ids) ? new Set(ids.map((x) => str(x, 120)).filter(Boolean)) : null
     let added = 0, skipped = 0
+    const agentsAdded = new Set()
     await this._tx(async (store) => {
       for (const row of rows) {
         const agentId = row.app_type === 'claude' ? 'claude-code' : row.app_type
         if (!Object.hasOwn(ADAPTERS, agentId) || row.category === 'official') continue
+        const rowId = str(row.id, 120) || String(row.rowid)
+        if (filter && !filter.has(rowId)) continue
         const live = ccSwitchItem(agentId, row)
         if (!live) { skipped += 1; continue }
         const { items } = this._slot(store, agentId)
         if (items.some((x) => same(x, live))) continue
-        items.push({ id: randomUUID().slice(0, 8), ...live, name: str(row.name, 60) || hostOf(live.base), note: str(row.notes, 120), web: str(row.website_url, 300).replace(/[?#].*$/, ''), icon: str(row.icon, 40) })
+        items.push({ id: randomUUID().slice(0, 8), source: 'cc-switch', ...live, name: str(row.name, 60) || hostOf(live.base), note: str(row.notes, 120), web: str(row.website_url, 300).replace(/[?#].*$/, ''), icon: str(row.icon, 40) })
         added += 1
+        agentsAdded.add(agentId)
       }
     })
-    return { added, skipped, ...(await this.list()) }
+    return { added, skipped, agentsAdded: [...agentsAdded], ...(await this.list()) }
   }
 }
 
@@ -562,7 +610,8 @@ const RPC = {
   'providers.remove': (s, p) => s.remove(p.agentId, p.id),
   'providers.move': (s, p) => s.move(p.agentId, p.id, Number(p.delta) || 0),
   'providers.test': (s, p) => s.test(p.agentId, p.provider),
-  'providers.importCcSwitch': (s) => s.importCcSwitch(),
+  'providers.previewCcSwitch': (s) => s.previewCcSwitch(),
+  'providers.importCcSwitch': (s, p) => s.importCcSwitch(Array.isArray(p.ids) ? p.ids : null),
 }
 export const PROVIDER_METHODS = Object.keys(RPC)
 /** Same entry for the desktop bridge and the headless daemon. */

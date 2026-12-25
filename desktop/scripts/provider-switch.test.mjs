@@ -181,10 +181,54 @@ test('CC Switch cards are copied once; ones that need routing are skipped', asyn
   const res = await svc.importCcSwitch()
   assert.deepEqual([res.added, res.skipped], [2, 1])
   assert.equal(res.agents['claude-code'].items[0].web, 'https://a.example/')
+  assert.equal(res.agents['claude-code'].items[0].source, 'cc-switch')
+  assert.deepEqual(res.agentsAdded.sort(), ['claude-code', 'codex'])
   assert.ok(!JSON.stringify(res).includes(KEY))
   assert.equal((await svc.importCcSwitch()).added, 0)
   await svc.use('codex', res.agents.codex.items[0].id)
   assert.equal(parse(await read('.codex', 'config.toml')).model_providers.custom.experimental_bearer_token, KEY)
+})
+
+test('CC Switch preview and selective import copy only chosen cards without leaking keys', async () => {
+  await mkdir(path('.cc-switch'), { recursive: true })
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(path('.cc-switch', 'cc-switch.db'))
+  db.exec('CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, website_url TEXT, category TEXT, sort_index INTEGER, notes TEXT, icon TEXT, meta TEXT)')
+  const row = db.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?,?,?,?,?)')
+  row.run('p1', 'claude', 'Relay One', JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://one.example', ANTHROPIC_AUTH_TOKEN: KEY } }), '', 'third_party', 1, null, null, '{}')
+  row.run('p2', 'codex', 'Relay Two', JSON.stringify({ auth: { OPENAI_API_KEY: KEY2 }, config: 'model = "gpt-5"\nmodel_provider = "custom"\n[model_providers.custom]\nbase_url = "https://two.example/v1"\n' }), '', 'third_party', 2, null, null, '{}')
+  db.close()
+
+  const preview = await svc.previewCcSwitch()
+  assert.equal(preview.items.length, 2)
+  assert.equal(preview.items[0].keyTail, '1234')
+  assert.equal(preview.items[0].imported, false)
+  assert.ok(!JSON.stringify(preview).includes(KEY))
+  assert.ok(!JSON.stringify(preview).includes(KEY2))
+
+  // Import only p2
+  const res = await svc.importCcSwitch(['p2'])
+  assert.equal(res.added, 1)
+  assert.deepEqual(res.agentsAdded, ['codex'])
+  assert.equal(res.agents['claude-code'].items.length, 0)
+  assert.equal(res.agents.codex.items.length, 1)
+  assert.equal(res.agents.codex.items[0].source, 'cc-switch')
+
+  const afterPreview = await svc.previewCcSwitch()
+  assert.equal(afterPreview.items.find((x) => x.id === 'p1').imported, false)
+  assert.equal(afterPreview.items.find((x) => x.id === 'p2').imported, true)
+})
+
+test('source tags and unsavedTail are tracked accurately', async () => {
+  await mkdir(path('.claude'), { recursive: true })
+  await writeFile(path('.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://ext.example', ANTHROPIC_AUTH_TOKEN: KEY } }))
+  const before = (await svc.list()).agents['claude-code']
+  assert.equal(before.unsaved, 'ext.example')
+  assert.equal(before.unsavedTail, '1234')
+  const adopted = (await svc.adopt('claude-code')).agents['claude-code'].items[0]
+  assert.equal(adopted.source, 'adopted')
+  const manual = await add('codex', { name: 'Manual', base: 'https://m.example/v1', key: KEY2, models: 'gpt-5' })
+  assert.equal(manual.source, 'manual')
 })
 
 test('a model served by another provider shows up in the Codex model list', () => {

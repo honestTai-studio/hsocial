@@ -52,6 +52,10 @@ interface NewSessionViewProps {
   selectedAgentId: string
   selectedModelId: string
   selectedEffort: string | null
+  fastMode?: boolean
+  onChangeFastMode?: (fastMode: boolean) => void
+  onOpenUsage?: () => void
+  onOpenAgentSettings?: (hostId: string, agentId: string) => void
   permissionMode: AcpPermissionMode
   agentPermissionMode?: string | null
   running: boolean
@@ -90,6 +94,10 @@ export function NewSessionView({
   selectedAgentId,
   selectedModelId,
   selectedEffort,
+  fastMode = false,
+  onChangeFastMode,
+  onOpenUsage,
+  onOpenAgentSettings,
   permissionMode,
   agentPermissionMode,
   running,
@@ -350,6 +358,10 @@ export function NewSessionView({
           selectedAgentId={selectedAgentId}
           selectedModelId={selectedModelId}
           selectedEffort={selectedEffort}
+          fastMode={fastMode}
+          onChangeFastMode={onChangeFastMode}
+          onOpenUsage={onOpenUsage}
+          onOpenAgentSettings={onOpenAgentSettings}
           permissionMode={permissionMode}
           agentPermissionMode={agentPermissionMode}
           running={running}

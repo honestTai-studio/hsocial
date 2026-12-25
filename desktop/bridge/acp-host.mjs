@@ -1412,6 +1412,23 @@ export function sanitizeSessionForClient(session) {
             : {}),
           at: entry.at,
         })
+      } else if (entry.kind === 'compaction') {
+        entries.push({
+          id: String(entry.id || '').slice(0, 64),
+          kind: 'compaction',
+          summary: scrubInternalToolDetails(entry.summary || '').slice(0, 8000),
+          compactedCount: Math.max(0, Math.floor(Number(entry.compactedCount) || 0)),
+          compactedTurns: Math.max(0, Math.floor(Number(entry.compactedTurns) || 0)),
+          tokensBefore: Math.max(0, Math.floor(Number(entry.tokensBefore) || 0)),
+          tokensAfter: Math.max(0, Math.floor(Number(entry.tokensAfter) || 0)),
+          ...(typeof entry.previousRemoteSessionId === 'string' && entry.previousRemoteSessionId.trim()
+            ? { previousRemoteSessionId: entry.previousRemoteSessionId.trim().slice(0, 128) }
+            : {}),
+          ...(typeof entry.previousAgentId === 'string' && entry.previousAgentId.trim()
+            ? { previousAgentId: entry.previousAgentId.trim().slice(0, 48) }
+            : {}),
+          at: entry.at,
+        })
       }
       // Any unknown entry kind is dropped by whitelist
     }
@@ -1423,8 +1440,21 @@ export function sanitizeSessionForClient(session) {
     agentId: String(session.agentId || ''),
     modelId: String(session.modelId || ''),
     effort: session.effort ?? null,
+    ...(typeof session.fastMode === 'boolean' ? { fastMode: session.fastMode } : {}),
+    ...(session.fastModeState === 'on' || session.fastModeState === 'off' || session.fastModeState === 'cooldown'
+      ? { fastModeState: session.fastModeState }
+      : {}),
+    ...(typeof session.fastModeDisabledReason === 'string' && session.fastModeDisabledReason.trim()
+      ? { fastModeDisabledReason: session.fastModeDisabledReason.trim().slice(0, 200) }
+      : {}),
     permissionMode: session.permissionMode || 'readonly',
     ...(session.agentPermissionMode ? { agentPermissionMode: String(session.agentPermissionMode) } : {}),
+    ...(typeof session.remoteSessionId === 'string' && session.remoteSessionId.trim()
+      ? { remoteSessionId: session.remoteSessionId.trim().slice(0, 128) }
+      : {}),
+    ...(typeof session.lastRemoteAgentId === 'string' && session.lastRemoteAgentId.trim()
+      ? { lastRemoteAgentId: session.lastRemoteAgentId.trim().slice(0, 48) }
+      : {}),
     parentSessionId: session.parentSessionId || null,
     delegateRole: session.delegateRole || null,
     ...(Array.isArray(session.mcpServerIds) ? { mcpServerIds: [...session.mcpServerIds] } : {}),
@@ -1503,12 +1533,43 @@ export function buildHsocialSystemPreamble(permissionMode, { desktopTools = fals
   return baseLines.join('\n')
 }
 
+const ROUGH_CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g
+function estimateRoughTokens(text) {
+  if (!text) return 0
+  const s = String(text).trim()
+  if (!s) return 0
+  const cjk = (s.match(ROUGH_CJK_RE) || []).length
+  return Math.max(1, Math.round(cjk * 0.72 + Math.max(0, s.length - cjk) * 0.27))
+}
+
+function extractFastModeOptFromConfig(cfg) {
+  if (!Array.isArray(cfg)) return null
+  const opt = cfg.find((c) => c && (c.id === 'fast' || c.category === 'speed'))
+  if (!opt) return null
+  const rawVal = opt.currentValue
+  const enabled = rawVal === true || rawVal === 'on'
+  const desc = typeof opt.description === 'string' ? opt.description : ''
+  const sepIdx = desc.indexOf('—')
+  const reason = !enabled && sepIdx >= 0 ? desc.slice(sepIdx + 1).trim() : null
+  return { enabled, reason: reason || null }
+}
+
 export function buildSessionContextHandoff(priorEntries, store = null) {
   if (!Array.isArray(priorEntries) || priorEntries.length === 0) return ''
-  const relevant = priorEntries.filter(
+  // Respect the most recent compaction boundary: feed only its summary + turns after it.
+  let lastCompactIdx = -1
+  for (let i = priorEntries.length - 1; i >= 0; i--) {
+    if (priorEntries[i]?.kind === 'compaction') {
+      lastCompactIdx = i
+      break
+    }
+  }
+  const compactSummary = lastCompactIdx >= 0 ? String(redact(priorEntries[lastCompactIdx]?.summary || '')).trim().slice(0, 3200) : ''
+  const activeSlice = lastCompactIdx >= 0 ? priorEntries.slice(lastCompactIdx + 1) : priorEntries
+  const relevant = activeSlice.filter(
     (e) => e && (e.kind === 'user' || e.kind === 'assistant' || e.kind === 'tool' || e.kind === 'error'),
   )
-  if (relevant.length === 0) return ''
+  if (relevant.length === 0 && !compactSummary) return ''
 
   const firstUserIdx = relevant.findIndex((e) => e.kind === 'user')
   const tailStart = Math.max(0, relevant.length - 18)
@@ -1525,6 +1586,11 @@ export function buildSessionContextHandoff(priorEntries, store = null) {
   let totalChars = 0
   const MAX_TOTAL_CHARS = 14000
   let omittedInserted = false
+  if (compactSummary) {
+    const chunk = `[已压缩前序上下文摘要]:\n${compactSummary}`
+    lines.push(chunk)
+    totalChars += chunk.length
+  }
 
   for (const idx of sortedIdx) {
     if (
@@ -3484,7 +3550,7 @@ export class AcpHost {
     }
   }
 
-  createSession({ title, agentId, modelId, effort, permissionMode = 'readonly', agentPermissionMode = null, parentSessionId = null, delegateRole = null, projectId = null, mcpServerIds = null } = {}) {
+  createSession({ title, agentId, modelId, effort, fastMode = undefined, permissionMode = 'readonly', agentPermissionMode = null, parentSessionId = null, delegateRole = null, projectId = null, mcpServerIds = null } = {}) {
     const now = new Date().toISOString()
     const cleanTitle = scrubInternalToolDetails(title || '新工作会话').trim().slice(0, 80) || '新工作会话'
     const cleanParentId = typeof parentSessionId === 'string' && parentSessionId.trim() ? parentSessionId.trim() : null
@@ -3509,6 +3575,7 @@ export class AcpHost {
       agentId: resolvedAgentId,
       modelId: modelId || '',
       effort: effort !== undefined ? effort : null,
+      ...(typeof fastMode === 'boolean' ? { fastMode } : {}),
       permissionMode: canonicalPerm,
       agentPermissionMode: resolvedNativePerm.id,
       parentSessionId: cleanParentId,
@@ -3541,7 +3608,7 @@ export class AcpHost {
     return resolved.dir
   }
 
-  updateSessionConfig({ sessionId, title, agentId, modelId, effort, permissionMode, agentPermissionMode, projectId, remote = false }) {
+  updateSessionConfig({ sessionId, title, agentId, modelId, effort, fastMode, permissionMode, agentPermissionMode, projectId, remote = false }) {
     const session = this.store.getSession(sessionId)
     if (!session) throw new Error(`未找到会话 ${sessionId}`)
     if (projectId && !this.workbenchManager?.getProjectSync?.(projectId)) throw new Error('当前设备未注册该项目')
@@ -3581,12 +3648,21 @@ export class AcpHost {
       session.remoteSessionId = null
       session.lastRemoteAgentId = null
       session.sentPreamble = false
+      delete session.fastModeState
+      delete session.fastModeDisabledReason
       if (agentPermissionMode === undefined) {
         session.agentPermissionMode = resolveAgentPermissionMode(agentId, null, session.permissionMode).id
       }
     }
     if (modelId !== undefined) session.modelId = String(modelId)
     if (effort !== undefined) session.effort = effort ? String(effort) : null
+    if (typeof fastMode === 'boolean') {
+      session.fastMode = fastMode
+      if (!fastMode) {
+        session.fastModeState = 'off'
+        delete session.fastModeDisabledReason
+      }
+    }
     const derivedPermMode =
       permissionMode !== undefined
         ? permissionMode
@@ -3699,9 +3775,91 @@ export class AcpHost {
     }
   }
 
+  /** Computes a zero-IO, secret-free context composition summary for the session inspector. */
+  buildContextMeta(session) {
+    if (!session) return null
+    try {
+      const preambleText = buildHsocialSystemPreamble(session.permissionMode || 'readonly', {
+        projectName: session.projectName || '',
+        projectPath: '',
+        desktopTools: !!this.workspaceTools,
+        socialPackEnabled: !!this.workbenchManager?.isPluginEnabled?.('social-pack'),
+      })
+      const preambleTokens = estimateRoughTokens(preambleText)
+      const instructions = typeof this.workbenchManager?.instructions === 'string' ? this.workbenchManager.instructions : ''
+      const instructionsTokens = estimateRoughTokens(instructions)
+      const memText = this.memory?.enabled ? this.memory.forPrompt?.(session.projectId) || '' : ''
+      const memoryTokens = estimateRoughTokens(memText)
+      const memoryCount = memText ? memText.split('\n').filter((l) => l.trim().startsWith('- ')).length || 1 : 0
+
+      // Enabled skills scoped to this agent (names only — never local file paths)
+      const rawSkills = Array.isArray(this.workbenchManager?.skills) ? this.workbenchManager.skills : []
+      const activeSkills = rawSkills.filter(
+        (s) => s && s.enabled !== false && (!session.agentId || !Array.isArray(s.agents) || s.agents.length === 0 || s.agents.includes(session.agentId)),
+      )
+      const skillIndexText = activeSkills
+        .slice(0, 60)
+        .map((s) => `- ${String(s.name || s.slug || '').slice(0, 64)}: ${String(s.description || '').slice(0, 180)}`)
+        .join('\n')
+      const skills = {
+        totalCount: activeSkills.length,
+        indexTokens: estimateRoughTokens(skillIndexText),
+        names: activeSkills.slice(0, 24).map((s) => String(s.name || s.slug || '').slice(0, 64)).filter(Boolean),
+      }
+
+      // Active MCP servers & estimated tool schema tokens (names & counts only — zero commands/env/URLs)
+      const mcps = []
+      const wbToolCount = this.workspaceTools ? 16 : 11
+      mcps.push({ name: 'workbench_agents', toolCount: wbToolCount, schemaTokens: wbToolCount * 190 })
+      try {
+        const { chrome, servers } = sessionTools(this.workbenchManager, {
+          agentId: session.agentId,
+          projectId: session.projectId,
+          mcpServerIds: session.mcpServerIds,
+        })
+        if (chrome) {
+          mcps.push({ name: 'hsocial-chrome', toolCount: 22, schemaTokens: 22 * 185 })
+        }
+        const customByName = new Map()
+        for (const cp of this.workbenchManager?.customPlugins || []) {
+          if (cp?.name) customByName.set(cp.name, cp)
+        }
+        for (const srv of (servers || []).slice(0, 18)) {
+          const srvName = String(srv?.name || srv?.id || '').slice(0, 64)
+          if (!srvName || mcps.some((m) => m.name === srvName)) continue
+          const custom = customByName.get(srvName)
+          const tools = Array.isArray(custom?.lastCheck?.tools) ? custom.lastCheck.tools : null
+          const toolCount = tools ? tools.length : 8
+          const schemaTokens = tools
+            ? tools.reduce((sum, t) => sum + 95 + estimateRoughTokens(t?.description || ''), 0)
+            : toolCount * 175
+          mcps.push({ name: srvName, toolCount, schemaTokens })
+        }
+      } catch {}
+
+      return {
+        preambleTokens,
+        instructionsTokens,
+        memoryCount,
+        memoryTokens,
+        skills,
+        mcps,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  enrichSessionForClient(session) {
+    if (!session) return null
+    const clean = sanitizeSessionForClient(session)
+    const contextMeta = this.buildContextMeta(session)
+    return contextMeta ? { ...clean, contextMeta } : clean
+  }
+
   getSanitizedSession(sessionId) {
     const session = this.store.getSession(sessionId)
-    return session ? sanitizeSessionForClient(session) : null
+    return session ? this.enrichSessionForClient(session) : null
   }
 
   getSessionEvents({ sessionId, afterSeq = 0, limit = 200 } = {}) {
@@ -3747,31 +3905,52 @@ export class AcpHost {
       throw new Error('会话正在执行中，请等待当前回复完成后再压缩上下文')
     }
     const entries = Array.isArray(session.entries) ? session.entries : []
-    if (entries.length < 4) {
+    let lastCompactIdx = -1
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i]?.kind === 'compaction') {
+        lastCompactIdx = i
+        break
+      }
+    }
+    const prefix = lastCompactIdx >= 0 ? entries.slice(0, lastCompactIdx + 1) : []
+    const activeEntries = lastCompactIdx >= 0 ? entries.slice(lastCompactIdx + 1) : entries
+    if (activeEntries.length < 4) {
       return { session, compacted: false, removedCount: 0 }
     }
-    const keepTail = Math.min(4, entries.length)
-    const older = entries.slice(0, entries.length - keepTail)
-    const tail = entries.slice(entries.length - keepTail)
+    const keepTail = Math.min(4, activeEntries.length)
+    const older = activeEntries.slice(0, activeEntries.length - keepTail)
+    const tail = activeEntries.slice(activeEntries.length - keepTail)
 
     const userGoals = []
     const keyReplies = []
     const toolSteps = []
+    let olderEstTokens = 0
     for (const e of older) {
       if (!e) continue
       if (e.kind === 'user' && e.text) {
         userGoals.push(String(e.text).trim().replace(/\s+/g, ' ').slice(0, 140))
+        olderEstTokens += estimateRoughTokens(e.text)
       } else if (e.kind === 'assistant' && e.text) {
         keyReplies.push(String(e.text).trim().replace(/\s+/g, ' ').slice(0, 200))
-      } else if (e.kind === 'tool' && e.title) {
-        toolSteps.push(`${String(e.title).slice(0, 60)} (${e.status || 'done'})`)
+        olderEstTokens += estimateRoughTokens(e.text)
+      } else if (e.kind === 'tool') {
+        if (e.title) toolSteps.push(`${String(e.title).slice(0, 60)} (${e.status || 'done'})`)
+        olderEstTokens += estimateRoughTokens(e.command) + estimateRoughTokens(e.output)
+      } else if (e.kind === 'thought' && e.text) {
+        olderEstTokens += estimateRoughTokens(e.text)
       }
+    }
+    let tailEstTokens = 0
+    for (const e of tail) {
+      if (!e) continue
+      if (e.kind === 'user' || e.kind === 'assistant' || e.kind === 'thought') tailEstTokens += estimateRoughTokens(e.text)
+      else if (e.kind === 'tool') tailEstTokens += estimateRoughTokens(e.command) + estimateRoughTokens(e.output)
     }
 
     const digestLines = [
-      `### ⚡ 会话上下文摘要（已压缩前 ${older.length} 条记录）`,
+      `### 会话上下文摘要（已归档压缩前 ${older.length} 条记录）`,
       ...(userGoals.length > 0
-        ? ['**前序核心需求**：', ...userGoals.slice(0, 4).map((g, i) => `${i + 1}. ${g}`)]
+        ? ['**前序核心需求**：', ...userGoals.slice(0, 5).map((g, i) => `${i + 1}. ${g}`)]
         : []),
       ...(toolSteps.length > 0
         ? [`**已执行关键步骤**：${toolSteps.slice(-6).join('；')}`]
@@ -3780,19 +3959,32 @@ export class AcpHost {
         ? [`**最近阶段性结论**：${keyReplies[keyReplies.length - 1]}`]
         : []),
     ]
+    const summaryText = digestLines.join('\n')
+    const reportedBefore = typeof session.usage?.contextUsed === 'number' && session.usage.contextUsed > 0 ? session.usage.contextUsed : 0
+    const tokensBefore = Math.max(reportedBefore, olderEstTokens + tailEstTokens)
+    const tokensAfter = estimateRoughTokens(summaryText) + tailEstTokens
 
-    const digestEntry = {
+    const compactionEntry = {
       id: `cmp_${randomUUID().slice(0, 8)}`,
-      kind: 'assistant',
-      text: digestLines.join('\n'),
+      kind: 'compaction',
+      summary: summaryText,
+      compactedCount: older.length,
+      compactedTurns: userGoals.length,
+      tokensBefore,
+      tokensAfter,
+      ...(session.remoteSessionId ? { previousRemoteSessionId: String(session.remoteSessionId).slice(0, 128) } : {}),
+      ...(session.lastRemoteAgentId || session.agentId ? { previousAgentId: String(session.lastRemoteAgentId || session.agentId).slice(0, 48) } : {}),
       at: new Date().toISOString(),
     }
 
     this._closeLiveAcp(sessionId)
-    session.entries = [digestEntry, ...tail]
+    // Preserve full history above the compaction boundary so the user can always expand & review it;
+    // model handoff starts from the compaction entry's summary + tail.
+    session.entries = [...prefix, ...older, compactionEntry, ...tail]
     session.remoteSessionId = null
     session.lastRemoteAgentId = null
     session.sentPreamble = false
+    delete session.usage
     session.updatedAt = new Date().toISOString()
     this.store.upsertSession(session)
     this._broadcastSession(session, false, true)
@@ -4104,6 +4296,7 @@ export class AcpHost {
     agentId,
     modelId,
     effort,
+    fastMode = undefined,
     permissionMode,
     agentPermissionMode = undefined,
     projectId = undefined,
@@ -4186,6 +4379,7 @@ export class AcpHost {
         agentId,
         modelId,
         effort,
+        fastMode,
         projectId: projectId ?? null,
         mcpServerIds,
         permissionMode: effectiveCeiling ? tighterPermissionMode(initPerm, effectiveCeiling) : initPerm,
@@ -4310,7 +4504,7 @@ export class AcpHost {
     // P0-03 / R4-01 / R4-03:
     // - 本地显式调整 permissionMode 时，先更新持久化配置再计算首回合权限，确保本机首回合与最新配置一致；
     // - 远端请求省略 permissionMode 时绝不写入持久化会话权限，且只读远端绝不修改任何持久化会话配置。
-    if (!noConfigMutation && (agentId || modelId !== undefined || effort !== undefined || effectivePermissionArg !== undefined || agentPermissionMode !== undefined || projectId !== undefined)) {
+    if (!noConfigMutation && (agentId || modelId !== undefined || effort !== undefined || fastMode !== undefined || effectivePermissionArg !== undefined || agentPermissionMode !== undefined || projectId !== undefined)) {
       const isTemporaryRemoteClamp =
         isRemoteRequest &&
         effectivePermissionArg !== undefined &&
@@ -4318,12 +4512,13 @@ export class AcpHost {
           normalizePermissionMode(session.permissionMode)
       const permUpdate = isTemporaryRemoteClamp ? undefined : effectivePermissionArg
       const nativePermUpdate = isTemporaryRemoteClamp ? undefined : agentPermissionMode
-      if (agentId || modelId !== undefined || effort !== undefined || permUpdate !== undefined || nativePermUpdate !== undefined || projectId !== undefined) {
+      if (agentId || modelId !== undefined || effort !== undefined || fastMode !== undefined || permUpdate !== undefined || nativePermUpdate !== undefined || projectId !== undefined) {
         this.updateSessionConfig({
           sessionId: session.id,
           agentId,
           modelId,
           effort,
+          fastMode,
           permissionMode: permUpdate,
           agentPermissionMode: nativePermUpdate,
           projectId,
@@ -4503,6 +4698,7 @@ export class AcpHost {
       permissionMode: effectiveTurnPerm,
       modelId: resolvedModelId,
       effort: resolvedEffort,
+      fastMode: typeof fastMode === 'boolean' ? fastMode : Boolean(session.fastMode),
       sourceDeviceId: startingRecord.sourceDeviceId, viaDeviceId, attachmentIds, permissionCeiling: effectiveCeiling,
       request: startingRecord.request,
       sourceGrantEpoch: startingRecord.sourceGrantEpoch,
@@ -4747,6 +4943,7 @@ export class AcpHost {
       permissionMode: effectiveRunPerm,
       modelId: turnMeta?.modelId || session.modelId,
       effort: turnMeta?.effort !== undefined ? turnMeta.effort : session.effort,
+      fastMode: typeof turnMeta?.fastMode === 'boolean' ? turnMeta.fastMode : Boolean(session.fastMode),
       sourceDeviceId: turnMeta?.sourceDeviceId || null, viaDeviceId: turnMeta?.viaDeviceId,
       attachmentIds: new Set(turnMeta.attachmentIds || []),
       sentAttachments: new Map(),
@@ -4818,11 +5015,13 @@ export class AcpHost {
           await this._runCodexTurn(session, agent, effectivePrompt, sessionDir, isCancelledOrStale, abortCallbacks, turnId, effectiveRunPerm, {
             modelId: runRecord.modelId,
             effort: runRecord.effort,
+            fastMode: runRecord.fastMode,
           })
         } else if (agent.protocol === 'claude') {
           await this._runClaudeTurn(session, agent, effectivePrompt, sessionDir, isCancelledOrStale, abortCallbacks, turnId, effectiveRunPerm, {
             modelId: runRecord.modelId,
             effort: runRecord.effort,
+            fastMode: runRecord.fastMode,
           })
         }
       }
@@ -5323,6 +5522,7 @@ export class AcpHost {
         hasNativeSystemPrompt: false,
         appliedModelId: null,
         appliedEffort: null,
+        appliedFastMode: undefined,
       }
 
       // Native ACP `session/resume` or `session/load` when reconnecting to the same ACP agent
@@ -5529,6 +5729,28 @@ export class AcpHost {
       }
     }
 
+    // Claude Code ACP Fast Mode (`FAST_MODE_CONFIG_ID = 'fast'`)
+    const turnFastMode = Boolean(runRecord?.fastMode ?? session.fastMode)
+    if (agent.id === 'claude-code' && (turnFastMode || (handle.appliedFastMode !== undefined && handle.appliedFastMode !== turnFastMode))) {
+      try {
+        const fastRes = await request(methods.agent.session.setConfigOption, {
+          sessionId: handle.remoteSessionId,
+          configId: 'fast',
+          value: turnFastMode ? 'on' : 'off',
+        })
+        handle.appliedFastMode = turnFastMode
+        const fastOpt = extractFastModeOptFromConfig(fastRes?.configOptions)
+        if (fastOpt) {
+          session.fastModeState = fastOpt.enabled ? 'on' : 'off'
+          if (fastOpt.reason) session.fastModeDisabledReason = fastOpt.reason
+          else delete session.fastModeDisabledReason
+          if (!session._ephemeral) this._broadcastSession(session, true)
+        }
+      } catch (err) {
+        if (err?.code === 'PERMISSION_CHANGED') throw err
+      }
+    }
+
     if (isCancelled()) return
 
     assertPermission()
@@ -5588,6 +5810,17 @@ export class AcpHost {
       if (isServerRestartNotice(update.title) || isServerRestartNotice(update.description)) {
         return
       }
+    }
+
+    if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+      const fastOpt = extractFastModeOptFromConfig(update.configOptions)
+      if (fastOpt) {
+        session.fastModeState = fastOpt.enabled ? 'on' : 'off'
+        if (fastOpt.reason) session.fastModeDisabledReason = fastOpt.reason
+        else delete session.fastModeDisabledReason
+        if (!session._ephemeral) this._broadcastSession(session, true)
+      }
+      return
     }
 
     if (kind === 'usage_update') {
@@ -6041,6 +6274,7 @@ export class AcpHost {
     const turnPerm = this._effectiveTurnPermission(session, explicitPerm)
     const turnModelId = turnConfig?.modelId || session.modelId
     const turnEffort = turnConfig?.effort !== undefined ? turnConfig.effort : session.effort
+    const turnFastMode = Boolean(turnConfig?.fastMode ?? session.fastMode)
     // `codex exec resume` starts its item counter over on every invocation.
     // Keep incremental updates within this turn, never overwrite an earlier reply.
     const itemPrefix = `${turnId || randomUUID()}_`
@@ -6053,6 +6287,9 @@ export class AcpHost {
     const { efforts: validEfforts } = resolveModelEfforts(agent, turnModelId)
     if (!useServer && turnEffort && validEfforts.includes(turnEffort)) {
       args.push('-c', `model_reasoning_effort=${JSON.stringify(turnEffort)}`)
+    }
+    if (!useServer && turnFastMode) {
+      args.push('-c', 'service_tier="fast"', '-c', 'features.fast_mode=true')
     }
     const { chrome: chromeEnabled, servers } = sessionTools(this.workbenchManager, { ...session, agentId: agent.id })
     const { wsDir: isolatedWorkspace, npxBin, mcpArgs } = await resolveWorkspaceRuntime(chromeEnabled)
@@ -6136,6 +6373,12 @@ export class AcpHost {
         if (isCancelled()) return
         if (ev.type === 'thread.started' && ev.thread_id) {
           session.remoteSessionId = ev.thread_id
+        } else if (ev.type === 'service.tier') {
+          const isFast = ev.serviceTier === 'fast' || ev.serviceTier === 'priority'
+          session.fastModeState = isFast ? 'on' : 'off'
+          if (turnFastMode && !isFast) session.fastModeDisabledReason = '当前账号或模型未启用 Codex 快速模式，已回退标准速度'
+          else delete session.fastModeDisabledReason
+          if (!session._ephemeral) this._broadcastSession(session, true)
         } else if (ev.type === 'token.usage') {
           const u = usageFromCodexTokenUsage(ev.params)
           if (u) {
@@ -6325,6 +6568,7 @@ export class AcpHost {
         runCodexServer(child, {
           cwd: sessionCwd, threadId: session.remoteSessionId, model: turnModelId, sandbox,
           effort: validEfforts.includes(turnEffort) ? turnEffort : null,
+          serviceTier: turnFastMode ? 'fast' : null,
           prompt: promptText, onEvent: processCodexEvent, approve, askUserInput, abortCallbacks,
           onSteerable: (steer) => { if (runRecord) runRecord.steerer = this._steerer(session, runRecord, isCancelled, agent, steer) },
         }).finally(() => { if (runRecord) runRecord.steerer = null }).then(resolveTurn, (err) => rejectTurn(createPublicBusinessError(formatPublicAgentError(err, { agentName: 'Codex' }))))
@@ -6378,6 +6622,7 @@ export class AcpHost {
     const turnPerm = this._effectiveTurnPermission(session, explicitPerm)
     const turnModelId = turnConfig?.modelId || session.modelId
     const turnEffort = turnConfig?.effort !== undefined ? turnConfig.effort : session.effort
+    const turnFastMode = Boolean(turnConfig?.fastMode ?? session.fastMode)
     const args = ['-p', '--output-format', 'stream-json', '--verbose']
     if (session.remoteSessionId) {
       args.push('--resume', session.remoteSessionId)
@@ -6388,6 +6633,9 @@ export class AcpHost {
     const { efforts: validEfforts } = resolveModelEfforts(agent, turnModelId)
     if (turnEffort && validEfforts.includes(turnEffort)) {
       args.push('--effort', turnEffort)
+    }
+    if (turnFastMode) {
+      args.push('--settings', JSON.stringify({ fastMode: true }))
     }
     const { chrome: chromeEnabled, servers: extraPlugins } = sessionTools(this.workbenchManager, { ...session, agentId: agent.id })
     const { wsDir: isolatedWorkspace, npxBin, mcpArgs } = await resolveWorkspaceRuntime(chromeEnabled)
@@ -6477,6 +6725,14 @@ export class AcpHost {
           if (ev.type === 'system' && ev.subtype === 'api_retry') {
             reportRetry(this, session, ev.attempt, ev.error_status)
             return
+          }
+          if (ev.fast_mode_state === 'on' || ev.fast_mode_state === 'off' || ev.fast_mode_state === 'cooldown') {
+            session.fastModeState = ev.fast_mode_state
+            if (ev.fast_mode_state !== 'on' && typeof ev.fast_mode_disabled_reason === 'string' && ev.fast_mode_disabled_reason !== 'sdk_opt_in_required' && ev.fast_mode_disabled_reason !== 'pending') {
+              session.fastModeDisabledReason = ev.fast_mode_disabled_reason
+            } else if (ev.fast_mode_state === 'on') {
+              delete session.fastModeDisabledReason
+            }
           }
           // Providers sometimes put an API error (including request details) in
           // an assistant block or a result event, even when the CLI exits zero.
@@ -7011,7 +7267,7 @@ export class AcpHost {
         channel: 'acp:session',
         sessionId: session.id,
         running,
-        session: sanitizeSessionForClient(session),
+        session: this.enrichSessionForClient(session),
       })
     } catch {}
   }

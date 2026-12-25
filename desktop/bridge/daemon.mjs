@@ -333,7 +333,13 @@ export async function createHeadlessDaemon(options = {}) {
         },
       })
     acpHost.attachAgentManager(agentManager)
-    const providerSwitch = new ProviderSwitch({ onSwitched: async (agentId) => { acpHost.onAgentConfigChanged(agentId); await botManager?.refreshSignIns() } })
+    const providerSwitch = new ProviderSwitch({
+      onSwitched: async (agentId) => {
+        acpHost.onAgentConfigChanged(agentId)
+        quotaReader?.invalidate()
+        await botManager?.refreshSignIns()
+      },
+    })
     const agentLogin = createAgentLogin({ acpHost, providerSwitch, onSignedIn: () => botManager?.refreshSignIns() })
     const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
     acpHost.attachProviders(providerSwitch)
@@ -438,8 +444,7 @@ export async function createHeadlessDaemon(options = {}) {
           }
         case 'acp.getSession': {
           const sid = String(params.sessionId || '')
-          const session = store.getSession(sid)
-          return { session: session ? sanitizeSessionForClient(session) : null, running: acpHost.activeRuns.has(sid) }
+          return { session: acpHost.getSanitizedSession(sid), running: acpHost.activeRuns.has(sid) }
         }
         case 'acp.createSession': {
           const session = acpHost.createSession({
@@ -449,21 +454,22 @@ export async function createHeadlessDaemon(options = {}) {
             agentId: params.agentId,
             modelId: params.modelId,
             effort: params.effort,
+            fastMode: typeof params.fastMode === 'boolean' ? params.fastMode : undefined,
             permissionMode: params.permissionMode || 'confirm_writes',
           })
-          return { session: sanitizeSessionForClient(session), running: false }
+          return { session: acpHost.enrichSessionForClient(session), running: false }
         }
         case 'acp.updateSession': {
           const session = acpHost.updateSessionConfig(params)
           return {
-            session: session ? sanitizeSessionForClient(session) : null,
+            session: session ? acpHost.enrichSessionForClient(session) : null,
             running: session ? acpHost.activeRuns.has(session.id) : false,
           }
         }
         case 'acp.compactSession': {
           const res = acpHost.compactSession(String(params.sessionId || ''))
           return {
-            session: res.session ? sanitizeSessionForClient(res.session) : null,
+            session: res.session ? acpHost.enrichSessionForClient(res.session) : null,
             compacted: res.compacted,
             removedCount: res.removedCount,
             running: false,
@@ -608,9 +614,11 @@ export async function createHeadlessDaemon(options = {}) {
         case 'workspace.instructions':
           return params.action === 'save' ? workbenchManager.setInstructions(params.instructions) : { instructions: workbenchManager.instructions }
         case 'usage.quotas':
-          return (quotaReader ??= new OAuthQuotaReader({ acpHost })).getAll()
+          return (quotaReader ??= new OAuthQuotaReader({ acpHost })).getAll({ forceRefresh: Boolean(params.forceRefresh) })
         case 'usage.summary':
           return usageReader.getSummary({ forceRefresh: Boolean(params.forceRefresh) })
+        case 'usage.sessions':
+          return usageReader.getSessions(params || {})
         case 'bots.list':
           await botManager.refreshSignIns()
           return botManager.getSnapshot()

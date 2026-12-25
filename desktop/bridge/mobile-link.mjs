@@ -3130,6 +3130,7 @@ export class MobileLink {
           delete next.agentId
           delete next.modelId
           delete next.effort
+          delete next.fastMode
           next.disallowConfigMutation = true
         }
       }
@@ -3171,12 +3172,35 @@ export class MobileLink {
     }
     if (method === 'acp.compactSession') return remoteSessionResult(await this.dispatch(method, { sessionId: next.sessionId }))
     if (method === 'usage.quotas') {
-      const { providers = [] } = (await this.dispatch(method, {})) || {}
+      const { providers = [], checkedAt } = (await this.dispatch(method, { forceRefresh: Boolean(next.forceRefresh) })) || {}
       return {
-        providers: providers.map(({ agentId, name, status, windows }) => ({
-          agentId, name, status,
-          windows: (windows || []).map(({ id, label, usedPercent, resetsAt }) => ({ id, label, usedPercent, resetsAt })),
+        providers: providers.map(({ agentId, name, enName, authMode, status, planLabel, note, enNote, activeRelay, windows }) => ({
+          agentId,
+          name,
+          ...(enName ? { enName } : {}),
+          ...(authMode ? { authMode } : {}),
+          status,
+          ...(planLabel ? { planLabel } : {}),
+          ...(note ? { note } : {}),
+          ...(enNote ? { enNote } : {}),
+          ...(activeRelay?.host ? { activeRelay: { host: String(activeRelay.host).slice(0, 120) } } : {}),
+          windows: (windows || []).map(({ id, label, enLabel, group, window, usedPercent, remainingPercent, resetsAt, resetInSeconds, used, limit, unit, status: wStatus }) => ({
+            id,
+            label,
+            ...(enLabel ? { enLabel } : {}),
+            ...(group ? { group } : {}),
+            ...(window ? { window } : {}),
+            usedPercent,
+            ...(remainingPercent !== undefined ? { remainingPercent } : {}),
+            resetsAt,
+            ...(resetInSeconds !== undefined ? { resetInSeconds } : {}),
+            ...(used !== undefined ? { used } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+            ...(unit !== undefined ? { unit } : {}),
+            ...(wStatus ? { status: wStatus } : {}),
+          })),
         })),
+        ...(checkedAt ? { checkedAt } : {}),
       }
     }
     if (method === 'acp.getSession') return remoteSessionResult(await this.dispatch(method, next))

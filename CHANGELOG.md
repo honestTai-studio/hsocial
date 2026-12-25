@@ -3,6 +3,18 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.2] - 2026-12-25
+
+### Added
+- **Self-contained bundled Node.js + npm/npx runtime**: Packaged desktop installers on macOS and Windows now bundle a verified standalone Node.js runtime (`runtime/node/`) with hardened-runtime JIT entitlements (`NodeEntitlements.plist`) and macOS `otool -L` standalone verification — eliminating the external Node.js prerequisite for fresh installs. Bundled `runtime/node/` is appended at the tail of child `PATH` as a fallback so any externally installed Node.js (`nvm`, `fnm`, `Volta`, Homebrew, or Windows `nodejs`) stays preferred in project terminals and Agent commands.
+- **In-app crash diagnostics & one-click GitHub Issue feedback**: Captures UI (`ErrorBoundary`, `window.error`, `unhandledrejection`), Bridge (`uncaughtException`, `unhandledRejection`), and native Rust panic / unexpected Bridge exit reports locally under `~/.hsocial/state/crash-reports/` (`0600`, `O_NOFOLLOW`, 256 KiB rotation). Adds a `BugFeedbackModal` with strict local redaction of secrets, cookies, emails, private IPs, and home paths, live redacted Markdown preview, `.md` export, pre-filled browser Issue flow, and optional confirmed `gh` CLI submission (local-only, never exposed to remote peers).
+- **Rich Usage Analytics & Session Ledger**: Redesigned Usage view with paginated, searchable, filterable session-level token ledgers (`usage.sessions`), 30-day & hourly breakdowns, token composition (cache read/write, input, output), active relay indicators on OAuth quota rows, and cross-device remote usage parity.
+- **Model Provider Switcher upgrades**: Unified official account + provider route summary bar, live inline OAuth quota bars, selective read-only preview & import modal for local CC Switch entries (`providers.previewCcSwitch`), post-switch receipts with redacted config previews, and automatic quota cache invalidation on provider switch.
+- **Codex Fast Mode (`serviceTier`) & session telemetry**: Support toggling Codex fast mode (`serviceTier`) per session and improved live context/compaction handoff and session telemetry in the composer, top bar, and session view.
+
+### Changed
+- **macOS runtime codesigning**: `pack-runtime.mjs` now also signs bundled `node`, native `.node` addons, and `spawn-helper` when `APPLE_SIGNING_IDENTITY` is configured, preparing packaged `.app`/`.dmg` builds for clean Apple Notarization.
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed

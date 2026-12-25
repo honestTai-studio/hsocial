@@ -214,3 +214,16 @@ test('commandExecution streams incremental outputDelta and preserves it on compl
   const completed = events.find((e) => e.type === 'item.completed' && e.item?.id === 'cmd_1')
   assert.equal(completed.item.aggregated_output, 'step 1\nstep 2\n')
 })
+
+test('serviceTier fast is forwarded on thread/start and turn/start and echoed via service.tier event', async (t) => {
+  const { sent, events, start, turn, complete, done } = connect(t, { serviceTier: 'fast' })
+  assert.equal(sent[2].method, 'thread/start')
+  assert.equal(sent[2].params.serviceTier, 'fast')
+  start({ serviceTier: 'fast' })
+  assert.equal(sent[3].method, 'turn/start')
+  assert.equal(sent[3].params.serviceTier, 'fast')
+  assert.ok(events.some((e) => e.type === 'service.tier' && e.serviceTier === 'fast'))
+  turn()
+  complete()
+  await done
+})

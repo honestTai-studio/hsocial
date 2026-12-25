@@ -1,9 +1,10 @@
 import {
-  ArrowUpCircle, Bell, Brain, Download, ExternalLink, Globe, LayoutGrid, Loader2, MousePointerClick, Plus,
+  ArrowUpCircle, Bell, Brain, Bug, ChevronDown, ChevronRight, Download, ExternalLink, Globe, LayoutGrid, Loader2, MousePointerClick, Plus,
   RefreshCw, Search, SlidersHorizontal, Store, Trash2, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AgentMark } from '../components/AgentMark'
+import type { FeedbackKind } from '../components/BugFeedbackModal'
 import type { ConfirmRequest } from '../components/ConfirmModal'
 import { UpdatePanel, type useUpdater } from '../components/UpdateModal'
 import { formatAgentJobMessage } from '../lib/agent-job-label'
@@ -11,8 +12,8 @@ import { openExternalUrl, rpc } from '../lib/api'
 import { workspaceRpc } from '../lib/execution'
 import { ComputerSettings } from '../components/ComputerSettings'
 import { Block, Card, Good, PageHead, Row, Segmented, Toggle, ToggleRow } from '../components/settings/kit'
-import { AgentAccount, AgentBehaviour, MemoryPage } from '../components/settings/AgentSettings'
-import { ProvidersPage, type ProvidersState } from '../components/settings/ProvidersPage'
+import { AgentBehaviour, MemoryPage } from '../components/settings/AgentSettings'
+import { ProvidersPage, providerModels, type ProvidersState } from '../components/settings/ProvidersPage'
 import { useDesktopI18n } from '../lib/i18n'
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
@@ -26,6 +27,9 @@ import type {
   AcpAgentInfo,
   AcpAgentsResponse,
   AgentLifecycleSettings,
+  CrashLogEntry,
+  CrashLogLayer,
+  CrashLogsPage,
   DoctorCheck,
   MarketplaceSnapshot,
   PlatformMeta,
@@ -57,6 +61,7 @@ interface SettingsViewProps {
   onOpenUsage?: () => void
   onOpenMobileBots?: () => void
   onOpenAccounts?: () => void
+  onOpenFeedback?: (opts?: { kind?: FeedbackKind; crash?: CrashLogEntry | null }) => void
   sidebarAutoHide?: boolean
   onToggleSidebarAutoHide?: (enabled: boolean) => void
   onTestDynamicIsland?: () => void
@@ -112,6 +117,7 @@ export function SettingsView({
   onOpenUsage,
   onOpenMobileBots: _onOpenMobileBots,
   onOpenAccounts,
+  onOpenFeedback,
   sidebarAutoHide = true,
   onToggleSidebarAutoHide,
   onTestDynamicIsland,
@@ -143,6 +149,23 @@ export function SettingsView({
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [updatePrefs, setUpdatePrefs] = useState<AccountUpdatePrefs | null>(null)
   const [relaySnap, setRelaySnap] = useState<RelayListResponse | null>(null)
+  const [crashPage, setCrashPage] = useState<CrashLogsPage | null>(null)
+  const [crashLayer, setCrashLayer] = useState<CrashLogLayer | 'all'>('all')
+  const [crashPageNum, setCrashPageNum] = useState(1)
+  const [loadingCrashes, setLoadingCrashes] = useState(false)
+  const [expandedCrashId, setExpandedCrashId] = useState<string | null>(null)
+
+  const loadCrashLogs = useCallback(async (layer: CrashLogLayer | 'all' = crashLayer, page = crashPageNum) => {
+    setLoadingCrashes(true)
+    try {
+      const res = await rpc<CrashLogsPage>('diagnostics.list', { layer, page, pageSize: 10 })
+      setCrashPage(res)
+    } catch (err) {
+      onToast('error', t('读取崩溃日志失败', 'Failed to load crash logs'), err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingCrashes(false)
+    }
+  }, [crashLayer, crashPageNum, onToast, t])
 
   const loadPrefsAndRelays = useCallback(async () => {
     const [prefsRes, relRes] = await Promise.allSettled([
@@ -231,7 +254,7 @@ export function SettingsView({
     ['network', t('跨设备中继', 'Device relay')], ['network', t('代理规则', 'Proxy rules')],
     ['extensions', t('市场来源', 'Marketplace source')],
     ...(platforms.length > 0 ? [['extensions', t('平台账号', 'Platform accounts')] as [SettingsSection, string]] : []),
-    ['updates', t('更新渠道', 'Release channel')], ['updates', t('启动时检查更新', 'Check on launch')], ['updates', t('数据目录', 'Data folder')],
+    ['updates', t('更新渠道', 'Release channel')], ['updates', t('启动时检查更新', 'Check on launch')], ['updates', t('崩溃日志与反馈', 'Crash logs & feedback')], ['updates', t('数据目录', 'Data folder')],
   ]
   const query = searchQuery.trim().toLowerCase()
   const hits = query ? settingsIndex.filter(([, label]) => label.toLowerCase().includes(query)) : []
@@ -287,6 +310,12 @@ export function SettingsView({
       void loadRemotePeerInfo()
     }
   }, [section, targetHostId, remoteOffline, loadPrefsAndRelays])
+
+  useEffect(() => {
+    if (section === 'updates' && !isRemoteTarget) {
+      void loadCrashLogs(crashLayer, crashPageNum)
+    }
+  }, [section, isRemoteTarget, crashLayer, crashPageNum, loadCrashLogs])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -549,6 +578,25 @@ export function SettingsView({
     })
   }
 
+  function handleClearCrashLogs() {
+    onRequestConfirm({
+      title: t('清空本地崩溃与错误日志', 'Clear local crash & error logs'),
+      description: t(
+        '将删除本机 ~/.hsocial/state/crash-reports/ 中保存的全部前端 UI、Bridge 与 Tauri 原生错误记录。',
+        'Removes all UI, Bridge, and Tauri native crash logs stored locally in ~/.hsocial/state/crash-reports/.',
+      ),
+      danger: true,
+      confirmLabel: t('确认清空', 'Clear logs'),
+      onConfirm: async () => {
+        await rpc('diagnostics.clearLogs', { confirm: true })
+        setCrashPageNum(1)
+        setExpandedCrashId(null)
+        await loadCrashLogs(crashLayer, 1)
+        onToast('success', t('已清空本地崩溃日志', 'Cleared local crash logs'))
+      },
+    })
+  }
+
   function handleDeleteConfig(key: string) {
     if (remoteOffline || remoteReadOnly) return
     onRequestConfirm({
@@ -695,6 +743,185 @@ export function SettingsView({
     <Block title={t('运行环境', 'Environment')} actions={<button type="button" className={btn} disabled={loadingDoctor || remoteOffline} onClick={() => void refreshDoctor(false)}><RefreshCw size={13} className={loadingDoctor ? 'animate-spin' : ''} />{t('重新检测', 'Check again')}</button>}>
       {effectiveDoctorChecks.length > 0 && <Card>{effectiveDoctorChecks.map((c) => <Row key={c.name} title={c.name} detail={c.message}>{c.ok ? <Good>{t('正常', 'OK')}</Good> : <span className="font-medium text-[var(--danger)]">{t('需要处理', 'Needs attention')}</span>}</Row>)}</Card>}
     </Block>
+    {!isRemoteTarget && (() => {
+      const counts = crashPage?.counts ?? { all: 0, ui: 0, bridge: 0, native: 0 }
+      const items = crashPage?.items ?? []
+      const totalPages = crashPage?.totalPages ?? 1
+      const layerLabel = (l: CrashLogLayer) =>
+        l === 'native' ? t('Tauri 原生', 'Tauri native') : l === 'bridge' ? 'Bridge' : t('前端 UI', 'Frontend UI')
+      const layerTone = (l: CrashLogLayer) =>
+        l === 'native'
+          ? { background: 'var(--danger-tint)', color: 'var(--danger)' }
+          : l === 'bridge'
+            ? { background: 'var(--fox-soft)', color: 'var(--fox-ink)' }
+            : { background: 'var(--bg-muted)', color: 'var(--text-secondary)' }
+      return (
+        <Block
+          title={t('崩溃日志与问题反馈', 'Crash logs & feedback')}
+          help={t(
+            '前端 UI、Bridge 与 Tauri 原生异常均仅保存在本机 ~/.hsocial/state/crash-reports/，提交前自动脱敏，绝不后台静默上传。',
+            'UI, Bridge, and Tauri native crash logs stay local in ~/.hsocial/state/crash-reports/, are redacted before preview, and are never uploaded silently.',
+          )}
+          actions={
+            <div className="flex items-center gap-1.5">
+              {onOpenFeedback && (
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={leave(() => onOpenFeedback({ kind: 'bug' }))}
+                >
+                  <Bug size={13} />
+                  {t('反馈问题', 'Report bug')}
+                </button>
+              )}
+              <button
+                type="button"
+                className={btn}
+                disabled={loadingCrashes}
+                onClick={() => void loadCrashLogs(crashLayer, crashPageNum)}
+                title={t('刷新日志列表', 'Refresh logs')}
+              >
+                <RefreshCw size={13} className={loadingCrashes ? 'animate-spin' : ''} />
+              </button>
+              {counts.all > 0 && (
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={handleClearCrashLogs}
+                >
+                  <Trash2 size={13} />
+                  {t('清空', 'Clear')}
+                </button>
+              )}
+            </div>
+          }
+        >
+          <Card>
+            <div
+              data-row={t('崩溃日志与反馈', 'Crash logs & feedback')}
+              className="set-extra flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex flex-wrap items-center gap-1">
+                {([
+                  ['all', t('全部', 'All'), counts.all],
+                  ['ui', t('前端 UI', 'UI'), counts.ui],
+                  ['bridge', 'Bridge', counts.bridge],
+                  ['native', t('Tauri 原生', 'Native'), counts.native],
+                ] as const).map(([id, label, count]) => {
+                  const active = crashLayer === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setCrashLayer(id)
+                        setCrashPageNum(1)
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border px-2.5 text-[12px] font-medium transition"
+                      style={{
+                        borderColor: active ? 'var(--border-strong)' : 'transparent',
+                        background: active ? 'var(--bg-selected)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <span>{label}</span>
+                      <span className="tabular text-[11px] opacity-75">{count}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  <button
+                    type="button"
+                    className="hs-btn-surface h-6.5 px-2 text-[11.5px] disabled:opacity-40"
+                    disabled={crashPageNum <= 1 || loadingCrashes}
+                    onClick={() => setCrashPageNum((p) => Math.max(1, p - 1))}
+                  >
+                    {t('上一页', 'Prev')}
+                  </button>
+                  <span className="tabular px-1">{crashPageNum} / {totalPages}</span>
+                  <button
+                    type="button"
+                    className="hs-btn-surface h-6.5 px-2 text-[11.5px] disabled:opacity-40"
+                    disabled={crashPageNum >= totalPages || loadingCrashes}
+                    onClick={() => setCrashPageNum((p) => Math.min(totalPages, p + 1))}
+                  >
+                    {t('下一页', 'Next')}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {items.length === 0 ? (
+              <div className="set-extra py-5 text-center text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                {loadingCrashes
+                  ? t('正在读取本地崩溃日志…', 'Loading local crash logs…')
+                  : t('当前筛选下没有崩溃或异常记录，运行稳定。', 'No crash or error logs recorded under this filter.')}
+              </div>
+            ) : (
+              items.map((item) => {
+                const expanded = expandedCrashId === item.id
+                return (
+                  <div key={item.id} className="set-extra space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedCrashId(expanded ? null : item.id)}
+                        className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                      >
+                        <span className="mt-0.5 shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                          {expanded ? <ChevronDown size={13.5} /> : <ChevronRight size={13.5} />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
+                              style={layerTone(item.layer)}
+                            >
+                              {layerLabel(item.layer)}
+                            </span>
+                            <span className="truncate text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {item.title}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                            <span>{new Date(item.at).toLocaleString()}</span>
+                            <span>·</span>
+                            <span className="font-mono-code">{item.kind}</span>
+                          </div>
+                        </div>
+                      </button>
+                      {onOpenFeedback && (
+                        <button
+                          type="button"
+                          className="hs-btn-surface h-7 shrink-0 px-2.5 text-[11.5px]"
+                          onClick={leave(() => onOpenFeedback({ kind: 'crash', crash: item }))}
+                        >
+                          {t('基于此日志提 Issue →', 'Report this log →')}
+                        </button>
+                      )}
+                    </div>
+                    {expanded && (
+                      <pre
+                        className="font-mono-code max-h-[200px] overflow-auto rounded-[8px] border p-2.5 text-[11.5px] leading-5 whitespace-pre-wrap break-all"
+                        style={{
+                          background: 'var(--bg-muted)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {item.stack || item.message || item.title}
+                      </pre>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </Card>
+        </Block>
+      )
+    })()}
     <Block title={t('关于', 'About')}><Card>
       <Row title={isRemoteTarget ? t('这台设备的版本', 'Version on this device') : 'hsocial'}><span className="font-mono-code">v{String((isRemoteTarget && (remotePeerInfo?.appVersion || activePeer?.version)) || displayVersion)}</span></Row>
       <Row title={t('数据目录', 'Data folder')} detail={isRemoteTarget ? String(remotePeerInfo?.osLabel || activePeer?.platform || '') : homePath ? displayValue(homePath) : '~/.hsocial/'} />
@@ -727,28 +954,39 @@ export function SettingsView({
       </nav>
 
       <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
-        {providerAgent ? <ProvidersPage key={`${targetHostId}:${providerAgent.id}`} agent={providerAgent} hostId={targetHostId} hostName={activePeer?.name} hostSelect={hostSelect}
-          locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))}
-          error={!activePeer ? providersError : remoteOffline ? t(`${activePeer.name} 不在线，暂时不能设置。`, `${activePeer.name} is offline.`)
-            : providersError && t(`读取失败：${providersError}。如果对方的 hsocial 版本较旧，请先更新。`, `Could not load: ${providersError}. If hsocial there is older, update it first.`)}
-          notice={activePeer && !remoteOffline && activePeer.grant !== 'full' ? activePeer.headless
-              ? t(`要更改供应商，先在「${activePeer.name}」上运行 daemon.mjs devices 查到这台电脑的 ID，再运行 daemon.mjs set-grant <ID> full。`, `To change providers, run "daemon.mjs devices" on ${activePeer.name} to find this computer's ID, then "daemon.mjs set-grant <ID> full".`)
-              : t(`要更改供应商，先在「${activePeer.name}」的设备页把这台电脑的权限改成「完全访问」。`, `To change providers, give this computer full access on the Devices page of ${activePeer.name}.`) : undefined}
-          devices={!activePeer ? visiblePeers.filter((p) => p.online && p.grant === 'full') : []}
-          top={<>
-            <AgentAccount key={`${targetHostId}:${providerAgent.id}:${providersByHost[targetHostId]?.agents[providerAgent.id]?.current}`} agent={providerAgent} hostId={targetHostId} hostName={activePeer?.name} locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))}
-              usesProvider={providersByHost[targetHostId]?.agents[providerAgent.id]?.current !== 'official'} onToast={onToast}
-              onChanged={() => { reloadProviders(); if (activePeer) { void loadRemoteAgents(true); onRefreshPeerAgents?.(activePeer.hostId) } else void onRefreshAgents() }} />
-            <AgentBehaviour agent={providerAgent} locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))} onSave={async (prefs) => {
-              try {
-                await callHostRpc('acp.updateAgentSettings', { agentId: providerAgent.id, prefs })
-                if (activePeer) { await loadRemoteAgents(false); onRefreshPeerAgents?.(activePeer.hostId) } else await onRefreshAgents()
-              } catch (err) { onToast('error', t('没有保存', 'Not saved'), err instanceof Error ? err.message : String(err)) }
-            }} />
-          </>}
-          state={providersByHost[targetHostId] ?? null} onState={(next) => setProvidersByHost((all) => ({ ...all, [targetHostId]: next }))} onToast={onToast} closeButton={closeButton}
-          onSwitched={() => { if (activePeer) { void loadRemoteAgents(true); onRefreshPeerAgents?.(activePeer.hostId) } else void onRefreshAgents() }}
-          onOpenUsage={!activePeer && onOpenUsage && ['claude-code', 'codex'].includes(providerAgent.id) ? leave(onOpenUsage) : undefined} /> : <>
+        {providerAgent ? (() => {
+          const hostProviders = providersByHost[targetHostId]?.agents[providerAgent.id]
+          const activeProv = hostProviders?.current && hostProviders.current !== 'official'
+            ? hostProviders.items.find((x) => x.id === hostProviders.current) ?? null
+            : null
+          const mappingSummary = activeProv && providerAgent.id === 'claude-code' ? providerModels(activeProv.models) : ''
+          return <ProvidersPage key={`${targetHostId}:${providerAgent.id}`} agent={providerAgent} hostId={targetHostId} hostName={activePeer?.name} hostSelect={hostSelect}
+            locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))}
+            error={!activePeer ? providersError : remoteOffline ? t(`${activePeer.name} 不在线，暂时不能设置。`, `${activePeer.name} is offline.`)
+              : providersError && t(`读取失败：${providersError}。如果对方的 hsocial 版本较旧，请先更新。`, `Could not load: ${providersError}. If hsocial there is older, update it first.`)}
+            notice={activePeer && !remoteOffline && activePeer.grant !== 'full' ? activePeer.headless
+                ? t(`要更改供应商，先在「${activePeer.name}」上运行 daemon.mjs devices 查到这台电脑的 ID，再运行 daemon.mjs set-grant <ID> full。`, `To change providers, run "daemon.mjs devices" on ${activePeer.name} to find this computer's ID, then "daemon.mjs set-grant <ID> full".`)
+                : t(`要更改供应商，先在「${activePeer.name}」的设备页把这台电脑的权限改成「完全访问」。`, `To change providers, give this computer full access on the Devices page of ${activePeer.name}.`) : undefined}
+            devices={!activePeer ? visiblePeers.filter((p) => p.online && p.grant === 'full') : []}
+            bottom={<AgentBehaviour
+              agent={providerAgent}
+              locked={Boolean(activePeer && (remoteOffline || activePeer.grant !== 'full'))}
+              mappingNote={mappingSummary ? t(`当前使用「${activeProv!.name}」，三档模型将映射为：${mappingSummary}。`, `Using "${activeProv!.name}". Role aliases map to: ${mappingSummary}.`) : undefined}
+              onSave={async (prefs) => {
+                try {
+                  await callHostRpc('acp.updateAgentSettings', { agentId: providerAgent.id, prefs })
+                  if (activePeer) { await loadRemoteAgents(false); onRefreshPeerAgents?.(activePeer.hostId) } else await onRefreshAgents()
+                } catch (err) { onToast('error', t('没有保存', 'Not saved'), err instanceof Error ? err.message : String(err)) }
+              }}
+            />}
+            state={providersByHost[targetHostId] ?? null}
+            onState={(next) => setProvidersByHost((all) => ({ ...all, [targetHostId]: next }))}
+            onReloadProviders={reloadProviders}
+            onToast={onToast}
+            closeButton={closeButton}
+            onSwitched={() => { if (activePeer) { void loadRemoteAgents(true); onRefreshPeerAgents?.(activePeer.hostId) } else void onRefreshAgents() }}
+            onOpenUsage={!activePeer && onOpenUsage ? leave(onOpenUsage) : undefined} />
+        })() : <>
           <PageHead title={pageLabel(section)}>
             {hostSelect}
             {section === 'agents' && <>

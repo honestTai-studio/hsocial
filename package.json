@@ -1,6 +1,6 @@
 {
   "name": "hsocial-cli",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "description": "hsocial: Open-source personal AI Agent workbench, CLI, and 26-tool stdio MCP runtime with hot-loadable platform plugins.",
   "keywords": [

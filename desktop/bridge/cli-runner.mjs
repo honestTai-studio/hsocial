@@ -189,23 +189,28 @@ export function buildAgentEnv(extraEnv = {}, options = {}) {
   const home = process.env.HOME || process.env.USERPROFILE || ''
   const appData = process.env.APPDATA || ''
   const localAppData = process.env.LOCALAPPDATA || ''
+  // In packaged builds, append bundled runtime/node at the tail of PATH so externally installed
+  // Node.js (Homebrew / nvm / fnm / Volta / Windows nodejs) always stays preferred inside project
+  // terminals and Agent commands, while fresh machines without Node fall back to bundled Node cleanly.
   const parts =
     process.platform === 'win32'
       ? [
           shimDir,
-          nodeDir,
+          ...(IS_PACKAGED_RUNTIME ? [] : [nodeDir]),
           appData ? join(appData, 'npm') : '',
           home ? join(home, '.local', 'bin') : '',
           localAppData ? join(localAppData, 'Programs', 'nodejs') : '',
           process.env.PATH || process.env.Path || '',
+          ...(IS_PACKAGED_RUNTIME ? [nodeDir] : []),
         ].filter(Boolean)
       : [
           shimDir,
-          nodeDir,
+          ...(IS_PACKAGED_RUNTIME ? [] : [nodeDir]),
           home ? join(home, '.local/bin') : '',
           '/opt/homebrew/bin',
           '/usr/local/bin',
           process.env.PATH || '',
+          ...(IS_PACKAGED_RUNTIME ? [nodeDir] : []),
         ].filter(Boolean)
 
   const sanitizedEnv = sanitizeSubprocessEnv(extraEnv, process.env, options)

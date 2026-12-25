@@ -10,6 +10,7 @@ import { arch, homedir, hostname, release, type as osType } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
+import { parse as parseToml } from 'smol-toml'
 
 const execFileAsync = promisify(execFile)
 const QUOTA_CACHE_TTL_MS = 45_000
@@ -399,6 +400,11 @@ export class OAuthQuotaReader {
     this.cacheAt = 0
   }
 
+  invalidate() {
+    this.cache = null
+    this.cacheAt = 0
+  }
+
   async getAll({ forceRefresh = false } = {}) {
     const now = Date.now()
     if (!forceRefresh && this.cache && now - this.cacheAt < QUOTA_CACHE_TTL_MS) {
@@ -523,12 +529,16 @@ export class OAuthQuotaReader {
     }
   }
 
-  async _readClaude(now) {
+  async _readClaude(now = Date.now()) {
     const claudeJson = await readJsonSafe(join(this.homeDir, '.claude.json'))
     const settingsJson = await readJsonSafe(join(this.homeDir, '.claude', 'settings.json'))
     const oauthAccount = claudeJson?.oauthAccount || null
     const baseUrl = settingsJson?.env?.ANTHROPIC_BASE_URL || ''
     const hasRelayOverride = Boolean(baseUrl && !/api\.anthropic\.com/i.test(baseUrl))
+    let relayHost = null
+    if (hasRelayOverride) {
+      try { relayHost = new URL(baseUrl).host } catch { relayHost = baseUrl }
+    }
     const planLabel = formatPlanLabel(oauthAccount?.organizationRateLimitTier || oauthAccount?.organizationType)
 
     // 1. Live ACP pushed quota from an active @agentclientprotocol/claude-agent-acp session
@@ -543,10 +553,15 @@ export class OAuthQuotaReader {
           authMode: hasRelayOverride ? 'relay' : 'oauth',
           status: 'ok',
           source: 'acp_live',
+          ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
           planLabel: planLabel || (hasRelayOverride ? 'Custom Relay' : 'Claude OAuth'),
           windows: liveWindows,
-          note: '来自活跃 Claude Code ACP 会话的实时配额快照',
-          enNote: 'Live quota snapshot from active Claude Code ACP session.',
+          note: hasRelayOverride
+            ? `当前对话路由指向中转 ${relayHost}（以下为最近官方配额快照）`
+            : '来自活跃 Claude Code ACP 会话的实时配额快照',
+          enNote: hasRelayOverride
+            ? `Active chat routes via ${relayHost} (showing latest official quota snapshot).`
+            : 'Live quota snapshot from active Claude Code ACP session.',
           checkedAt: new Date(liveQuota.updatedAt || now).toISOString(),
         }
       }
@@ -579,16 +594,17 @@ export class OAuthQuotaReader {
               agentId: 'claude-code',
               name: 'Claude Code',
               enName: 'Claude Code',
-              authMode: 'oauth',
+              authMode: hasRelayOverride ? 'relay' : 'oauth',
               status: 'ok',
               source: 'oauth_api',
+              ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
               planLabel: planLabel || 'Claude Subscription',
               windows,
               note: hasRelayOverride
-                ? '已读取官方 OAuth 订阅配额（当前对话路由指向自定义中转）'
+                ? `已读取官方 OAuth 订阅配额（当前对话路由指向中转 ${relayHost}）`
                 : '实时读取 Anthropic OAuth 5 小时与 7 天配额窗口',
               enNote: hasRelayOverride
-                ? 'Official OAuth subscription quota (active chat routes via custom relay).'
+                ? `Official OAuth subscription quota (active chat routes via ${relayHost}).`
                 : 'Live Anthropic OAuth 5-hour & weekly quota windows.',
               checkedAt: new Date(now).toISOString(),
             }
@@ -599,16 +615,14 @@ export class OAuthQuotaReader {
 
     // 3. Honest fallback reflecting real config state
     if (hasRelayOverride) {
-      let hostLabel = baseUrl
-      try {
-        hostLabel = new URL(baseUrl).host
-      } catch {}
+      const hostLabel = relayHost || baseUrl
       return {
         agentId: 'claude-code',
         name: 'Claude Code',
         enName: 'Claude Code',
         authMode: 'relay',
         status: 'relay_mode',
+        ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
         planLabel: planLabel ? `${planLabel} · 中转` : `API 中转 (${hostLabel})`,
         windows: [],
         note: `当前通过 ${hostLabel} 路由（非官方 OAuth 直连），订阅配额窗口仅在官方 OAuth 会话中下发`,
@@ -646,14 +660,18 @@ export class OAuthQuotaReader {
     }
   }
 
-  async _readCodex(now) {
+  async _readCodex(now = Date.now()) {
     const codexDir = join(this.homeDir, '.codex')
     let configToml = ''
     try {
       configToml = await readFile(join(codexDir, 'config.toml'), 'utf8')
     } catch {}
-    const provider = parseSimpleTomlKey(configToml, 'model_provider')
-    const baseUrl = parseSimpleTomlKey(configToml, 'openai_base_url')
+    let parsedToml = null
+    try {
+      if (configToml.trim()) parsedToml = parseToml(configToml)
+    } catch {}
+    const provider = (typeof parsedToml?.model_provider === 'string' && parsedToml.model_provider.trim()) || parseSimpleTomlKey(configToml, 'model_provider')
+    const baseUrl = (typeof parsedToml?.openai_base_url === 'string' && parsedToml.openai_base_url.trim()) || parseSimpleTomlKey(configToml, 'openai_base_url')
     const authJson = await readJsonSafe(join(codexDir, 'auth.json'))
     const accessToken = authJson?.tokens?.access_token || null
     const accountId = authJson?.tokens?.account_id || null
@@ -661,6 +679,18 @@ export class OAuthQuotaReader {
       (provider && !['openai', 'chatgpt'].includes(provider.toLowerCase())) ||
         (baseUrl && !/api\.openai\.com|chatgpt\.com/i.test(baseUrl)),
     )
+    const activeProviderEntry = provider && parsedToml?.model_providers && typeof parsedToml.model_providers === 'object'
+      ? parsedToml.model_providers[provider]
+      : null
+    const customBaseUrl =
+      (typeof activeProviderEntry?.base_url === 'string' && activeProviderEntry.base_url.trim()) ||
+      baseUrl ||
+      (!parsedToml ? parseSimpleTomlKey(configToml, 'base_url') : null)
+    const relayHost = isCustomGateway
+      ? (() => {
+          try { return customBaseUrl ? new URL(customBaseUrl).host : (provider || 'Custom Gateway') } catch { return provider || 'Custom Gateway' }
+        })()
+      : null
 
     // 1. Live official ChatGPT OAuth wham/usage endpoint when ~/.codex/auth.json has OAuth tokens
     if (accessToken && this.fetchImpl) {
@@ -683,13 +713,18 @@ export class OAuthQuotaReader {
               agentId: 'codex',
               name: 'Codex',
               enName: 'Codex',
-              authMode: 'oauth',
+              authMode: isCustomGateway ? 'relay' : 'oauth',
               status: 'ok',
               source: 'chatgpt_oauth',
+              ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
               planLabel: formatPlanLabel(planType) || 'ChatGPT OAuth',
               windows,
-              note: '实时读取 ChatGPT OAuth 5 小时与 7 天配额窗口',
-              enNote: 'Live ChatGPT OAuth 5-hour & weekly quota windows.',
+              note: isCustomGateway
+                ? `已读取官方 ChatGPT 订阅配额（当前对话路由指向中转 ${relayHost}）`
+                : '实时读取 ChatGPT OAuth 5 小时与 7 天配额窗口',
+              enNote: isCustomGateway
+                ? `Official ChatGPT quota (active chat routes via ${relayHost}).`
+                : 'Live ChatGPT OAuth 5-hour & weekly quota windows.',
               checkedAt: new Date(now).toISOString(),
             }
           }
@@ -704,32 +739,32 @@ export class OAuthQuotaReader {
         agentId: 'codex',
         name: 'Codex',
         enName: 'Codex',
-        authMode: 'oauth',
+        authMode: isCustomGateway ? 'relay' : 'oauth',
         status: 'ok',
         source: 'codex_session',
+        ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
         planLabel: formatPlanLabel(sessionRl.planType) || 'Codex OAuth',
         windows: sessionRl.windows,
-        note: '来自最近一次 Codex 会话上报的限额快照',
-        enNote: 'From latest Codex session rate-limit telemetry.',
+        note: isCustomGateway
+          ? `当前对话路由指向中转 ${relayHost}（以下为最近官方限额快照）`
+          : '来自最近一次 Codex 会话上报的限额快照',
+        enNote: isCustomGateway
+          ? `Active chat routes via ${relayHost} (showing latest official rate-limit snapshot).`
+          : 'From latest Codex session rate-limit telemetry.',
         checkedAt: sessionRl.updatedAt || new Date(now).toISOString(),
       }
     }
 
     // 3. Honest status when routed through custom gateway/API or not signed in
     if (isCustomGateway) {
-      const gwLabel = provider || (() => {
-        try {
-          return new URL(baseUrl).host
-        } catch {
-          return 'Custom Gateway'
-        }
-      })()
+      const gwLabel = relayHost || provider || 'Custom Gateway'
       return {
         agentId: 'codex',
         name: 'Codex',
         enName: 'Codex',
         authMode: 'relay',
         status: 'relay_mode',
+        ...(relayHost ? { activeRelay: { host: relayHost } } : {}),
         planLabel: `自定义网关 (${gwLabel})`,
         windows: [],
         note: `当前通过 ${gwLabel} 运行（未使用官方 ChatGPT OAuth 登录），无官方 5h/7d 配额窗口；下方仍完整统计本地 Token 消耗`,

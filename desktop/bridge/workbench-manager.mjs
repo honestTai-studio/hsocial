@@ -682,6 +682,16 @@ async function probeBinary(cmd, args) {
   }
 }
 
+function resolveBundledNpxCli() {
+  for (const candidate of [
+    join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js'),
+    join(dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'),
+  ]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
+
 function parseSkillFrontmatter(rawText, fallbackName) {
   const text = String(rawText || '')
   let name = fallbackName
@@ -1352,12 +1362,15 @@ export class WorkbenchManager {
   }
 
   async refreshProbes() {
+    const bundledNpxCli = resolveBundledNpxCli()
     const [hasGh, ghAuthed, hasPython3, hasNode, hasNpx, hasLibreOffice] = await Promise.all([
       probeBinary('gh', ['--version']),
       probeBinary('gh', ['auth', 'status']),
       probeBinary('python3', ['--version']),
-      probeBinary('node', ['--version']),
-      probeBinary(NPX_CMD, ['--version']),
+      probeBinary(process.execPath, ['--version']),
+      bundledNpxCli
+        ? probeBinary(process.execPath, [bundledNpxCli, '--version'])
+        : probeBinary(NPX_CMD, ['--version']),
       probeBinary('soffice', ['--version']),
     ])
     this.probes = {

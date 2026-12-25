@@ -114,6 +114,27 @@ test('Providers on another computer: viewing needs write access, changing needs 
   assert.deepEqual(full.calls.at(-1).params, { agentId: 'codex', provider: { name: 'P', key: 'k' } })
 })
 
+test('usage.sessions is readonly, strips extra params and sanitizes session rows', async (t) => {
+  const readonly = makeLink(t, 'readonly', {
+    dispatch: (_method, params) => ({
+      items: [{
+        sessionKey: 's1', agentId: 'codex', model: 'gpt-5', models: ['gpt-5'],
+        project: 'demo', sourceKind: 'codex', day: '2026-12-25',
+        startedAt: '2026-12-25T01:00:00Z', lastAt: '2026-12-25T02:00:00Z',
+        inputTokens: 100, outputTokens: 50, cacheReadTokens: 20, cacheWriteTokens: 0, totalTokens: 170, requests: 2, cacheHitRate: 17,
+        secretPath: '/Users/private/secret',
+      }],
+      total: 1, page: 1, pageSize: 10, totalPages: 1, scannedAt: '2026-12-25T02:00:00Z',
+      echoed: params,
+    }),
+  })
+  const res = await readonly.call('usage.sessions', { range: '7d', page: 1, pageSize: 10, injected: 'bad' })
+  assert.equal(res.total, 1)
+  assert.equal(res.items[0].project, 'demo')
+  assert.ok(!JSON.stringify(res).includes('secretPath'))
+  assert.equal(readonly.calls[0].params.injected, undefined)
+})
+
 test('A forwarded change needs full access on both computers', async (t) => {
   const target = 'b'.repeat(26)
   const cloud = makeLink(t, 'full', { role: 'peer' })

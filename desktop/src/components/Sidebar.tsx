@@ -2,6 +2,7 @@ import { formatShortcut } from '../lib/shortcut'
 import { gigabytes, liveStatsShort, useDeviceStats } from '../lib/device-stats'
 import {
   BarChart3,
+  Bug,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -89,6 +90,7 @@ interface SidebarProps {
   themeMode: ThemeMode
   onCycleTheme: () => void
   onOpenSettings: () => void
+  onOpenFeedback?: () => void
   onOpenOnboarding?: () => void
   agentUpdatesCount?: number
   onlinePeerCount?: number
@@ -199,6 +201,7 @@ export function Sidebar({
   themeMode,
   onCycleTheme,
   onOpenSettings,
+  onOpenFeedback,
   onOpenOnboarding,
   agentUpdatesCount = 0,
   onlinePeerCount = 0,
@@ -961,6 +964,20 @@ export function Sidebar({
             </button>
           )
         })}
+        {onOpenFeedback && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenFeedback()
+              autoHideIfOverlay()
+            }}
+            title={t('反馈问题与崩溃日志', 'Report a bug or crash')}
+            aria-label={t('反馈问题与崩溃日志', 'Report a bug or crash')}
+            className="hs-icon-btn !h-8 !w-8 shrink-0"
+          >
+            <Bug size={14} />
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenSettings}

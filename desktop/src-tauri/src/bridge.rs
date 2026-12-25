@@ -145,13 +145,6 @@ impl BridgeClient {
             self.finish(previous, "Bridge 进程已退出");
         }
 
-        let node_bin = resolve_node_binary().ok_or_else(|| {
-            json!({
-                "code": "NODE_NOT_FOUND",
-                "message": "未找到 Node.js (>=22/24) 可执行文件，请检查 PATH 或设置 HSOCIAL_NODE_BIN"
-            })
-        })?;
-
         let bridge_script = resolve_bridge_script().ok_or_else(|| {
             json!({
                 "code": "BRIDGE_NOT_FOUND",
@@ -163,6 +156,13 @@ impl BridgeClient {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
+
+        let node_bin = resolve_node_binary(Some(&work_dir)).map_err(|message| {
+            json!({
+                "code": "NODE_NOT_FOUND",
+                "message": message
+            })
+        })?;
 
         let mut cmd = Command::new(&node_bin);
         // The optional workbench bundle can run alongside the installed client.
@@ -200,16 +200,13 @@ impl BridgeClient {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        // Preserve user's PATH and include node's parent directory so child helpers find node cleanly
+        // Preserve user's PATH; append bundled runtime/node at the tail so any externally installed
+        // Node.js (Homebrew / nvm / fnm / Volta / Windows nodejs) stays preferred in child shells,
+        // while fresh machines without Node seamlessly fall back to the bundled runtime.
+        let is_bundled = resolve_bundled_node(Some(&work_dir)).as_deref() == Some(node_bin.as_path());
         if let Some(parent) = node_bin.parent() {
-            let sep = if cfg!(windows) { ";" } else { ":" };
             let existing = std::env::var("PATH").unwrap_or_default();
-            let merged = if existing.is_empty() {
-                parent.display().to_string()
-            } else {
-                format!("{}{sep}{existing}", parent.display())
-            };
-            cmd.env("PATH", merged);
+            cmd.env("PATH", merge_node_path(parent, &existing, is_bundled));
         }
 
         // Ensure Node's native fetch() honors env/OS system proxies (e.g. Clash/V2Ray on Windows/macOS)
@@ -335,8 +332,20 @@ impl BridgeClient {
     }
 
     fn finish(&self, process: BridgeProcess, reason: &str) {
+        let unexpected = !self.closing.load(Ordering::SeqCst);
+        let gen = process.generation;
         let child = process.disconnect(reason);
         tokio::spawn(reap(child));
+        if unexpected {
+            #[cfg(not(test))]
+            crate::record_native_crash(
+                "bridge_exit",
+                reason,
+                &format!("Bridge exited unexpectedly (generation={gen}): {reason}"),
+            );
+            #[cfg(test)]
+            let _ = gen;
+        }
         (self.emit)(json!({"type":"event","channel":"bridge:exit"}));
     }
 
@@ -703,6 +712,95 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
         assert_eq!(mac.http_proxy.as_deref(), Some("http://127.0.0.1:7897"));
         assert_eq!(mac.https_proxy.as_deref(), Some("http://127.0.0.1:7897"));
     }
+
+    #[test]
+    fn node_version_parsing_and_support_checks() {
+        assert_eq!(parse_node_version("v24.16.0\n"), Some((24, 16, 0)));
+        assert_eq!(parse_node_version("v22.22.2-nightly.1"), Some((22, 22, 2)));
+        assert_eq!(parse_node_version("invalid"), None);
+
+        assert!(!is_supported_node_version(20, 19, 0));
+        assert!(!is_supported_node_version(22, 22, 1));
+        assert!(is_supported_node_version(22, 22, 2));
+        assert!(is_supported_node_version(22, 23, 0));
+        assert!(!is_supported_node_version(23, 11, 0));
+        assert!(!is_supported_node_version(24, 14, 9));
+        assert!(is_supported_node_version(24, 15, 0));
+        assert!(is_supported_node_version(24, 16, 0));
+        assert!(!is_supported_node_version(25, 0, 0));
+        assert!(is_supported_node_version(26, 0, 0));
+    }
+
+    #[test]
+    fn windows_registry_path_parsing_and_env_expansion() {
+        let reg_out = "\
+HKEY_CURRENT_USER\\Environment\n\
+    Path    REG_EXPAND_SZ    %USERPROFILE%\\scoop\\shims;C:\\Program Files\\nodejs;\n";
+        let parsed = parse_windows_reg_path(reg_out);
+        assert_eq!(
+            parsed,
+            vec![
+                PathBuf::from(r"%USERPROFILE%\scoop\shims"),
+                PathBuf::from(r"C:\Program Files\nodejs"),
+            ]
+        );
+        let expanded = expand_windows_env_vars_with(r"%USERPROFILE%\scoop\shims", |key| {
+            if key.eq_ignore_ascii_case("USERPROFILE") {
+                Some(r"C:\Users\Alice".into())
+            } else {
+                None
+            }
+        });
+        assert_eq!(expanded, r"C:\Users\Alice\scoop\shims");
+    }
+
+    #[test]
+    fn bundled_node_resolves_inside_runtime_dir_and_honors_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let node_dir = dir.path().join("node");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        let bundled = node_dir.join(node_binary_name());
+        std::fs::write(&bundled, b"#!/bin/sh\necho v24.16.0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(resolve_bundled_node_in_dir(dir.path()), Some(bundled.clone()));
+        assert_eq!(
+            resolve_node_binary_with_override(Some(dir.path()), None).unwrap(),
+            bundled
+        );
+
+        let override_bin = dir.path().join(format!("custom-{}", node_binary_name()));
+        std::fs::write(&override_bin, b"#!/bin/sh\necho v24.16.0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&override_bin, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        assert_eq!(
+            resolve_node_binary_with_override(Some(dir.path()), Some(&override_bin)).unwrap(),
+            override_bin
+        );
+    }
+
+    #[test]
+    fn merge_node_path_appends_bundled_node_as_fallback() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let bundled = Path::new("/app/runtime/node");
+        let existing = format!("/opt/homebrew/bin{sep}/usr/bin");
+        assert_eq!(
+            merge_node_path(bundled, &existing, true),
+            format!("{existing}{sep}/app/runtime/node")
+        );
+        assert_eq!(
+            merge_node_path(bundled, &existing, false),
+            format!("/app/runtime/node{sep}{existing}")
+        );
+        assert_eq!(merge_node_path(bundled, "", true), "/app/runtime/node");
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -948,49 +1046,270 @@ fn apply_proxy_env(cmd: &mut Command) {
 }
 
 fn is_executable(path: &Path) -> bool {
-    path.is_file()
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
-fn resolve_node_binary() -> Option<PathBuf> {
-    if let Ok(env_bin) = std::env::var("HSOCIAL_NODE_BIN") {
-        let p = PathBuf::from(env_bin);
-        if is_executable(&p) {
-            return Some(p);
+fn node_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "node.exe"
+    } else {
+        "node"
+    }
+}
+
+fn parse_node_version(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let core = trimmed.split(['-', '+', ' ', '\r', '\n']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_supported_node_version(major: u32, minor: u32, patch: u32) -> bool {
+    (major == 22 && (minor > 22 || (minor == 22 && patch >= 2)))
+        || (major == 24 && minor >= 15)
+        || major >= 26
+}
+
+fn probe_node_version(path: &Path) -> Option<(u32, u32, u32)> {
+    let mut cmd = std::process::Command::new(path);
+    cmd.arg("-v")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_node_version(&text)
+}
+
+fn merge_node_path(parent: &Path, existing: &str, is_bundled: bool) -> String {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let dir = parent.display().to_string();
+    if existing.is_empty() {
+        return dir;
+    }
+    if is_bundled {
+        format!("{existing}{sep}{dir}")
+    } else {
+        format!("{dir}{sep}{existing}")
+    }
+}
+
+fn resolve_bundled_node_in_dir(runtime_dir: &Path) -> Option<PathBuf> {
+    let candidate = runtime_dir.join("node").join(node_binary_name());
+    is_executable(&candidate).then_some(candidate)
+}
+
+fn resolve_bundled_node(bridge_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = bridge_dir {
+        if let Some(found) = resolve_bundled_node_in_dir(dir) {
+            return Some(found);
         }
     }
 
-    let bin_name = if cfg!(windows) { "node.exe" } else { "node" };
+    #[cfg(not(debug_assertions))]
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..6 {
+            let Some(dir) = cur else { break };
+            for rel in ["Resources/runtime", "runtime"] {
+                if let Some(found) = resolve_bundled_node_in_dir(&dir.join(rel)) {
+                    return Some(found);
+                }
+            }
+            cur = dir.parent();
+        }
+    }
+
+    None
+}
+
+#[cfg(any(test, windows))]
+fn parse_windows_reg_path(output: &str) -> Vec<PathBuf> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("path") {
+            for marker in ["REG_EXPAND_SZ", "REG_SZ"] {
+                if let Some((_, val)) = trimmed.split_once(marker) {
+                    return val
+                        .trim()
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(any(test, windows))]
+fn expand_windows_env_vars_with(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() {
+                if let Some(val) = lookup(name) {
+                    out.push_str(&val);
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+            out.push('%');
+            out.push_str(name);
+            out.push('%');
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(windows)]
+fn read_windows_registry_path_dirs() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let reg = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\reg.exe");
+    let mut dirs = Vec::new();
+    for key in [
+        r"HKCU\Environment",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    ] {
+        let Ok(output) = std::process::Command::new(&reg)
+            .args(["query", key, "/v", "Path"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for raw_dir in parse_windows_reg_path(&text) {
+            let expanded = expand_windows_env_vars_with(&raw_dir.to_string_lossy(), |name| {
+                std::env::var(name).ok()
+            });
+            if !expanded.trim().is_empty() {
+                dirs.push(PathBuf::from(expanded));
+            }
+        }
+    }
+    dirs
+}
+
+fn collect_system_node_candidates() -> Vec<PathBuf> {
+    let bin_name = node_binary_name();
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .ok()
         .map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
+
     if let Some(ref h) = home {
         candidates.push(h.join(".local/bin").join(bin_name));
         candidates.push(h.join(".volta/bin").join(bin_name));
         candidates.push(h.join(".asdf/shims").join(bin_name));
+        candidates.push(h.join(".local/share/mise/shims").join(bin_name));
+        #[cfg(not(windows))]
+        {
+            candidates.push(h.join(".fnm/aliases/default/bin").join(bin_name));
+            candidates.push(h.join(".local/share/fnm/aliases/default/bin").join(bin_name));
+            candidates.push(
+                h.join("Library/Application Support/fnm/aliases/default/bin")
+                    .join(bin_name),
+            );
+            // Scan nvm installations sorted by descending semver so newer Node wins.
+            if let Ok(entries) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+                let mut nvm_bins: Vec<((u32, u32, u32), PathBuf)> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let ver = parse_node_version(&e.file_name().to_string_lossy())?;
+                        Some((ver, e.path().join("bin").join(bin_name)))
+                    })
+                    .collect();
+                nvm_bins.sort_by(|a, b| b.0.cmp(&a.0));
+                candidates.extend(nvm_bins.into_iter().map(|(_, p)| p));
+            }
+        }
     }
 
     #[cfg(windows)]
     {
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(PathBuf::from(pf).join("nodejs/node.exe"));
+            candidates.push(PathBuf::from(pf).join("nodejs").join(bin_name));
         }
         if let Ok(lad) = std::env::var("LOCALAPPDATA") {
-            candidates.push(PathBuf::from(&lad).join("Programs/nodejs/node.exe"));
-            candidates.push(PathBuf::from(&lad).join("fnm_multishells/node.exe"));
+            let lad_path = PathBuf::from(&lad);
+            candidates.push(lad_path.join("Programs/nodejs").join(bin_name));
+            candidates.push(lad_path.join("mise/shims").join(bin_name));
+            if let Ok(entries) = std::fs::read_dir(lad_path.join("fnm_multishells")) {
+                for entry in entries.flatten() {
+                    candidates.push(entry.path().join(bin_name));
+                }
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(appdata).join("fnm/aliases/default").join(bin_name));
         }
         if let Ok(nvm) = std::env::var("NVM_SYMLINK") {
-            candidates.push(PathBuf::from(nvm).join("node.exe"));
+            candidates.push(PathBuf::from(nvm).join(bin_name));
         }
+        if let Some(ref h) = home {
+            candidates.push(h.join("scoop/shims").join(bin_name));
+        }
+        candidates.push(PathBuf::from(r"C:\nvm4w\nodejs\node.exe"));
         candidates.push(PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
     }
 
-    // Scan PATH entries
+    // Scan current PATH entries
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             candidates.push(dir.join(bin_name));
         }
+    }
+
+    // On Windows, also consult the live registry PATH so newly installed Node is found on Retry.
+    #[cfg(windows)]
+    for dir in read_windows_registry_path_dirs() {
+        candidates.push(dir.join(bin_name));
     }
 
     #[cfg(not(windows))]
@@ -1000,12 +1319,56 @@ fn resolve_node_binary() -> Option<PathBuf> {
         candidates.push(PathBuf::from("/usr/bin/node"));
     }
 
-    for c in candidates {
-        if is_executable(&c) {
-            return Some(c);
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|p| seen.insert(p.clone()));
+    candidates
+}
+
+fn resolve_node_binary_with_override(
+    bridge_dir: Option<&Path>,
+    override_bin: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(p) = override_bin {
+        if is_executable(p) {
+            return Ok(p.to_path_buf());
         }
     }
-    None
+
+    // Packaged desktop builds ship a verified standalone Node.js runtime under runtime/node/.
+    if let Some(bundled) = resolve_bundled_node(bridge_dir) {
+        return Ok(bundled);
+    }
+
+    let mut unsupported_found: Option<(u32, u32, u32)> = None;
+    for candidate in collect_system_node_candidates() {
+        if !is_executable(&candidate) {
+            continue;
+        }
+        if let Some((major, minor, patch)) = probe_node_version(&candidate) {
+            if is_supported_node_version(major, minor, patch) {
+                return Ok(candidate);
+            }
+            if unsupported_found.is_none() {
+                unsupported_found = Some((major, minor, patch));
+            }
+        }
+    }
+
+    if let Some((major, minor, patch)) = unsupported_found {
+        return Err(format!(
+            "检测到 Node.js v{major}.{minor}.{patch}，版本过低（需要 >=22.22.2 / >=24.15.0），请重新安装最新版 hsocial 或升级 Node.js"
+        ));
+    }
+    Err("未找到可用的 Node.js (>=22/24) 运行时，请重新安装最新版 hsocial，或手动安装 Node.js 24 LTS 后点击重新连接".into())
+}
+
+fn resolve_node_binary(bridge_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let env_bin = std::env::var("HSOCIAL_NODE_BIN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    resolve_node_binary_with_override(bridge_dir, env_bin.as_deref())
 }
 
 fn resolve_bridge_script() -> Option<PathBuf> {

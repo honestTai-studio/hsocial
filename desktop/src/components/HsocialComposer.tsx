@@ -4,6 +4,8 @@ import {
   ArrowUp,
   AudioLines,
   ChartNoAxesCombined,
+  ChevronDown,
+  ChevronRight,
   Copy,
   CornerDownRight,
   ExternalLink,
@@ -33,14 +35,16 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { getAgentPermissionSpec, resolveAgentPermissionOption } from '../lib/agent-permissions'
-import { openExternalUrl } from '../lib/api'
+import { openExternalUrl, subscribeEvents } from '../lib/api'
+import { workspaceRpc } from '../lib/execution'
 import { clearAcceptedDraft, readDraft, saveDraft } from '../lib/composer-drafts'
 import { extractLinksFromText, removeLinkFromText, splitTextWithLinks } from '../lib/link-utils'
 import { formatQuotedPrompt, subscribeSelectionQuotes, type ComposerQuote } from '../lib/selection-quote'
 import { formatCompactTokens, type SessionTelemetrySnapshot } from '../lib/session-telemetry'
 import { uploadFile, useTransfers } from '../lib/transfers'
+import { usageCache } from '../lib/usage-cache'
 import { useDesktopI18n } from '../lib/i18n'
-import type { AcpAgentInfo, AcpPermissionMode, AcpQueuedPrompt, AgentPlan, PromptAttachment, WorkbenchProject } from '../types'
+import type { AcpAgentInfo, AcpPermissionMode, AcpQueuedPrompt, AgentPlan, OAuthQuotasResponse, PromptAttachment, WorkbenchProject } from '../types'
 import { ProjectAccessNotice } from './ProjectAccessNotice'
 import { attachmentTarget } from '../lib/file-preview-utils'
 import { AttachmentActions } from './AttachmentActions'
@@ -143,6 +147,15 @@ interface HsocialComposerProps {
   selectedAgentId: string
   selectedModelId: string
   selectedEffort: string | null
+  fastMode?: boolean
+  fastModeState?: 'on' | 'off' | 'cooldown' | null
+  fastModeDisabledReason?: string | null
+  onChangeFastMode?: (fastMode: boolean) => void
+  sessionId?: string | null
+  remoteSessionId?: string | null
+  onCopyText?: (text: string, label: string) => void
+  onOpenUsage?: () => void
+  onOpenAgentSettings?: (hostId: string, agentId: string) => void
   permissionMode: AcpPermissionMode
   agentPermissionMode?: string | null
   running: boolean
@@ -188,6 +201,15 @@ export function HsocialComposer({
   selectedAgentId,
   selectedModelId,
   selectedEffort,
+  fastMode = false,
+  fastModeState = null,
+  fastModeDisabledReason = null,
+  onChangeFastMode,
+  sessionId = null,
+  remoteSessionId = null,
+  onCopyText,
+  onOpenUsage,
+  onOpenAgentSettings,
   permissionMode,
   agentPermissionMode,
   running,
@@ -297,8 +319,14 @@ export function HsocialComposer({
   const dragDepthRef = useRef(0)
   const compositionEndAtRef = useRef(0)
   const [attachError, setAttachError] = useState<string | null>(null)
-  const [openMenu, setOpenMenu] = useState<'none' | 'plus' | 'perm' | 'context'>('none')
+  const [openMenu, setOpenMenu] = useState<'none' | 'plus' | 'perm' | 'context' | 'quota'>('none')
+  const [openCtxCat, setOpenCtxCat] = useState<string | null>('skills')
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({})
+  const [quotas, setQuotas] = useState<OAuthQuotasResponse | null>(() => {
+    const qKey = hostId === 'local' ? 'quotas' : `quotas:${hostId}`
+    return usageCache.peek<OAuthQuotasResponse>(qKey)?.value ?? null
+  })
+  const prevRunningRef = useRef(running)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const highlightBackdropRef = useRef<HTMLDivElement | null>(null)
   const [copiedLinkUrl, setCopiedLinkUrl] = useState<string | null>(null)
@@ -312,10 +340,54 @@ export function HsocialComposer({
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const permTriggerRef = useRef<HTMLButtonElement | null>(null)
   const ctxTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const quotaTriggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const presetMenuOpen = openMenu === 'plus'
   const permMenuOpen = openMenu === 'perm'
   const ctxMenuOpen = openMenu === 'context'
+  const quotaMenuOpen = openMenu === 'quota'
+
+  const refreshQuotas = useCallback((forceRefresh = false) => {
+    const qKey = hostId === 'local' ? 'quotas' : `quotas:${hostId}`
+    if (!forceRefresh) {
+      const cached = usageCache.peek<OAuthQuotasResponse>(qKey)?.value ?? null
+      if (cached) setQuotas(cached)
+    }
+    void workspaceRpc<OAuthQuotasResponse>(hostId, 'usage.quotas', { forceRefresh })
+      .then((res) => {
+        if (activeHost.current !== hostId) return
+        usageCache.put(qKey, res)
+        setQuotas(res)
+      })
+      .catch(() => {})
+  }, [hostId])
+
+  // Load OAuth quotas lazily on mount / host switch, refresh lightly when a turn completes or provider switches.
+  useEffect(() => {
+    refreshQuotas(false)
+    const stop = subscribeEvents((raw) => {
+      const ev = hostId === 'local' ? raw : raw?.channel === 'peer:event' && raw.hostId === hostId ? raw.event : null
+      if (ev?.channel === 'providers:changed') {
+        usageCache.clear(hostId === 'local' ? 'quotas' : `quotas:${hostId}`)
+        refreshQuotas(true)
+      }
+    }, () => {})
+    return stop
+  }, [hostId, refreshQuotas])
+
+  useEffect(() => {
+    if (prevRunningRef.current && !running) {
+      refreshQuotas(false)
+    }
+    prevRunningRef.current = running
+  }, [running, refreshQuotas])
+
+  const agentQuota = useMemo(
+    () => quotas?.providers?.find((p) => p.agentId === selectedAgentId) ?? null,
+    [quotas, selectedAgentId],
+  )
+  const isRelayRoute = Boolean(agentQuota?.activeRelay?.host || agentQuota?.status === 'relay_mode')
+  const supportsFastMode = selectedAgentId === 'claude-code' || selectedAgentId === 'codex'
 
   const currentAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null,
@@ -383,21 +455,23 @@ export function HsocialComposer({
         ? plusTriggerRef.current
         : openMenu === 'perm'
           ? permTriggerRef.current
-          : ctxTriggerRef.current
+          : openMenu === 'quota'
+            ? quotaTriggerRef.current
+            : ctxTriggerRef.current
     const updatePosition = () => {
       if (!triggerEl) return
       const rect = triggerEl.getBoundingClientRect()
       const vw = window.innerWidth
       const vh = window.innerHeight
-      const popW = Math.min(openMenu === 'context' ? 336 : openMenu === 'perm' ? 310 : 292, vw - 24)
-      const estH = openMenu === 'context' ? 300 : openMenu === 'perm' ? 240 : 340
-      const preferAbove = variant !== 'hero'
+      const popW = Math.min(openMenu === 'context' ? 404 : openMenu === 'quota' ? 320 : openMenu === 'perm' ? 310 : 292, vw - 24)
+      const estH = openMenu === 'context' ? 420 : openMenu === 'quota' ? 240 : openMenu === 'perm' ? 240 : 340
+      const preferAbove = variant !== 'hero' || openMenu === 'quota'
       const spaceAbove = rect.top - 14
       const spaceBelow = vh - rect.bottom - 14
       const openAbove = preferAbove ? spaceAbove >= Math.min(estH, 180) || spaceAbove > spaceBelow : spaceBelow < Math.min(estH, 200) && spaceAbove > spaceBelow
-      const preferredLeft = openMenu === 'context' ? rect.right - popW : rect.left
+      const preferredLeft = openMenu === 'context' || openMenu === 'quota' ? rect.right - popW : rect.left
       const left = Math.max(12, Math.min(preferredLeft, vw - popW - 12))
-      const maxHeight = Math.max(160, Math.min(380, openAbove ? spaceAbove : spaceBelow))
+      const maxHeight = Math.max(180, Math.min(480, openAbove ? spaceAbove : spaceBelow))
       setMenuStyle({
         position: 'fixed',
         left: `${Math.round(left)}px`,
@@ -414,7 +488,8 @@ export function HsocialComposer({
         (!popoverRef.current || !popoverRef.current.contains(target)) &&
         (!plusTriggerRef.current || !plusTriggerRef.current.contains(target)) &&
         (!permTriggerRef.current || !permTriggerRef.current.contains(target)) &&
-        (!ctxTriggerRef.current || !ctxTriggerRef.current.contains(target))
+        (!ctxTriggerRef.current || !ctxTriggerRef.current.contains(target)) &&
+        (!quotaTriggerRef.current || !quotaTriggerRef.current.contains(target))
       ) {
         setOpenMenu('none')
       }
@@ -1127,35 +1202,104 @@ export function HsocialComposer({
           </div>
         )}
 
-        {variant === 'thread' && telemetry && (telemetry.turnCount > 0 || telemetry.contextReported) && (() => {
-          const pct = telemetry.contextPct
+        {((variant === 'thread' && telemetry && (telemetry.turnCount > 0 || telemetry.contextReported)) ||
+          (agentQuota && (agentQuota.windows.length > 0 || isRelayRoute))) && (() => {
+          const showCtx = variant === 'thread' && Boolean(telemetry && (telemetry.turnCount > 0 || telemetry.contextReported))
+          const pct = telemetry?.contextPct ?? 0
           const tone = pct >= 85 ? 'var(--danger)' : pct >= 70 ? 'var(--fox-ink)' : 'var(--text-tertiary)'
+          const oauthWindows = !isRelayRoute && agentQuota?.windows?.length ? agentQuota.windows : []
+          const minLeft = oauthWindows.length
+            ? Math.min(...oauthWindows.map((w) => Math.max(0, Math.min(100, Math.round(w.remainingPercent ?? 100 - (w.usedPercent ?? 0))))))
+            : null
+          const quotaTone = minLeft === null ? 'var(--text-tertiary)' : minLeft <= 5 ? 'var(--danger)' : minLeft <= 25 ? 'var(--warning)' : 'var(--success)'
           return (
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'context' ? 'none' : 'context'))}
-              className="ks-composer-status mb-1.5 inline-flex max-w-full items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[11px] transition hover:bg-[var(--bg-hover)]"
-              style={{ color: 'var(--text-tertiary)' }}
-              title={telemetry.contextReported
-                ? t('上下文占用由 Agent 上报 · 点击查看详情', 'Context reported by the agent · click for details')
-                : t('Agent 尚未上报上下文，当前为估算 · 点击查看详情', 'Agent has not reported context yet; estimated · click for details')}
-            >
-              <span className="tabular flex shrink-0 items-center gap-1" style={{ color: tone }}>
-                <Layers size={11} />
-                {telemetry.contextReported ? '' : '≈'}{formatCompactTokens(telemetry.totalTokens)}
-                <span style={{ color: 'var(--text-disabled)' }}>/</span>
-                {formatCompactTokens(telemetry.contextWindow)}
-                <span className="font-semibold">{pct}%</span>
-              </span>
-              {telemetry.tokensReported && (
-                <span className="tabular hidden shrink-0 @[420px]:inline">
-                  ↑{formatCompactTokens(telemetry.inputTokens)} ↓{formatCompactTokens(telemetry.outputTokens)}
-                </span>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              {showCtx && telemetry ? (
+                <button
+                  type="button"
+                  onClick={() => setOpenMenu((m) => (m === 'context' ? 'none' : 'context'))}
+                  className="ks-composer-status inline-flex max-w-full items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[11px] transition hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-tertiary)' }}
+                  title={telemetry.contextReported
+                    ? t('上下文占用由 Agent 上报 · 点击查看 6 类构成与压缩', 'Context reported by the agent · click for 6-part breakdown')
+                    : t('Agent 尚未上报上下文，当前为估算 · 点击查看构成详情', 'Estimated context · click for breakdown')}
+                >
+                  <span className="tabular flex shrink-0 items-center gap-1" style={{ color: tone }}>
+                    <Layers size={11} />
+                    {telemetry.contextReported ? '' : '≈'}{formatCompactTokens(telemetry.totalTokens)}
+                    <span style={{ color: 'var(--text-disabled)' }}>/</span>
+                    {formatCompactTokens(telemetry.contextWindow)}
+                    <span className="font-semibold">{pct}%</span>
+                  </span>
+                  {telemetry.tokensReported && (
+                    <span className="tabular hidden shrink-0 @[420px]:inline">
+                      ↑{formatCompactTokens(telemetry.inputTokens)} ↓{formatCompactTokens(telemetry.outputTokens)}
+                    </span>
+                  )}
+                  {telemetry.cost && telemetry.cost.amount > 0 && (
+                    <span className="tabular hidden shrink-0 @[420px]:inline">${telemetry.cost.amount.toFixed(2)}</span>
+                  )}
+                  {supportsFastMode && fastMode && !isRelayRoute && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-medium"
+                      style={{
+                        background: fastModeState === 'cooldown' ? 'var(--warning-soft)' : 'var(--fox-soft)',
+                        color: fastModeState === 'cooldown' ? 'var(--warning)' : 'var(--fox-ink)',
+                      }}
+                    >
+                      <Zap size={9.5} />
+                      <span>{fastModeState === 'cooldown' ? t('快速冷却', 'Cooldown') : t('快速', 'Fast')}</span>
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <span />
               )}
-              {telemetry.cost && telemetry.cost.amount > 0 && (
-                <span className="tabular hidden shrink-0 @[420px]:inline">${telemetry.cost.amount.toFixed(2)}</span>
+
+              {agentQuota && (oauthWindows.length > 0 || isRelayRoute) && (
+                <button
+                  ref={quotaTriggerRef}
+                  type="button"
+                  aria-expanded={quotaMenuOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setOpenMenu((m) => (m === 'quota' ? 'none' : 'quota'))}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-2 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                  style={{ color: isRelayRoute ? 'var(--text-tertiary)' : 'var(--text-secondary)' }}
+                  title={isRelayRoute
+                    ? t('当前走第三方中转，点击查看线路或切换回官方 OAuth', 'Using custom relay; click to inspect or switch')
+                    : t('官方 OAuth 实时余量 · 点击查看恢复倒计时', 'Official OAuth quota · click for reset times')}
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: quotaTone }} />
+                  {isRelayRoute ? (
+                    <span className="truncate font-mono-code">
+                      {t('中转', 'Relay')} · {agentQuota.activeRelay?.host || t('自定义', 'Custom')}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="tabular font-mono-code truncate">
+                        {oauthWindows
+                          .slice(0, 2)
+                          .map((w) => {
+                            const left = Math.max(0, Math.min(100, Math.round(w.remainingPercent ?? 100 - (w.usedPercent ?? 0))))
+                            const shortLbl = w.id.includes('5h') || /5\s*h|5\s*小/i.test(w.label)
+                              ? '5h'
+                              : w.id.includes('7d') || /7\s*d|周|week/i.test(w.label)
+                                ? '7d'
+                                : (isEn ? w.enLabel : w.label).slice(0, 6)
+                            return `${shortLbl} ${t('剩', '')}${left}%`
+                          })
+                          .join(' · ')}
+                      </span>
+                      {minLeft !== null && (
+                        <span className="hidden h-1 w-7 shrink-0 overflow-hidden rounded-full @[440px]:inline-block" style={{ background: 'var(--bg-subtle)' }}>
+                          <span className="block h-full rounded-full" style={{ width: `${minLeft}%`, background: quotaTone }} />
+                        </span>
+                      )}
+                    </>
+                  )}
+                </button>
               )}
-            </button>
+            </div>
           )
         })()}
         {warning && <p role="status" className="mb-2 text-[12px]" style={{ color: 'var(--warning)' }}>{warning}</p>}
@@ -1395,6 +1539,54 @@ export function HsocialComposer({
               onCopyInstallCmd={onCopyInstallCmd}
             />
 
+            {/* Official OAuth Fast Mode Toggle for Claude Code & Codex */}
+            {supportsFastMode && onChangeFastMode && (() => {
+              const disabled = isRelayRoute || Boolean(warning)
+              const isCooldown = fastMode && fastModeState === 'cooldown'
+              const isActive = fastMode && !isRelayRoute
+              const tip = isRelayRoute
+                ? t('第三方中转不支持官方快速模式（仅官方 OAuth 账号可用）', 'Fast mode is available on official OAuth accounts only')
+                : isCooldown
+                  ? t('快速模式处于限流冷却期，恢复后自动重新生效', 'Fast mode is in rate-limit cooldown and will resume automatically')
+                  : fastModeDisabledReason && fastMode
+                    ? t(`快速模式未生效：${fastModeDisabledReason}`, `Fast mode unavailable: ${fastModeDisabledReason}`)
+                    : selectedAgentId === 'codex'
+                      ? t('Codex 官方快速模式（serviceTier="fast"，优先算力低延迟，按加速倍率计入额度）', 'Codex Fast Mode (serviceTier="fast", lower latency at higher quota rate)')
+                      : t('Claude Code 官方快速模式（ACP fast 开关，最高 2.5x 吐字速度，计入 Extra Usage 额度）', 'Claude Code Fast Mode (ACP fast toggle, bills Extra Usage credits)')
+              return (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={isActive}
+                  onClick={() => onChangeFastMode(!fastMode)}
+                  title={tip}
+                  className="flex h-[28px] shrink-0 items-center gap-1 rounded-[8px] border px-2 text-[11.5px] font-medium transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-45"
+                  style={{
+                    background: isCooldown
+                      ? 'var(--warning-soft)'
+                      : isActive
+                        ? 'var(--fox-soft)'
+                        : 'var(--bg-card-soft)',
+                    borderColor: isCooldown
+                      ? 'var(--warning)'
+                      : isActive
+                        ? 'var(--fox-border)'
+                        : 'var(--border-default)',
+                    color: isCooldown
+                      ? 'var(--warning)'
+                      : isActive
+                        ? 'var(--fox-ink)'
+                        : 'var(--text-secondary)',
+                  }}
+                >
+                  <Zap size={12.5} />
+                  <span className="hidden @[440px]:inline">
+                    {isCooldown ? t('冷却', 'Cooling') : isActive ? t('快速 开', 'Fast On') : t('快速', 'Fast')}
+                  </span>
+                </button>
+              )
+            })()}
+
             {/* Visible Conversation Context Ring & Inspector Trigger */}
             {(() => {
               const ctxPct = telemetry?.contextPct ?? 0
@@ -1626,67 +1818,106 @@ export function HsocialComposer({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
                 <Layers size={13.5} style={{ color: 'var(--accent)' }} />
-                <span>{t('对话上下文管理', 'Conversation Context')}</span>
+                <span>{t('对话上下文构成与管理', 'Conversation Context Breakdown')}</span>
               </div>
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                 style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
               >
                 {telemetry && telemetry.turnCount > 0
-                  ? t(`已连续继承 ${telemetry.turnCount} 轮`, `${telemetry.turnCount} turns linked`)
+                  ? t(`当前 ${telemetry.turnCount} 轮`, `${telemetry.turnCount} turns`)
                   : t('自动继承就绪', 'Auto handoff ready')}
               </span>
             </div>
 
             <div className="mt-2.5">
               <div className="mb-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                <span>{telemetry?.contextReported ? t('上下文窗口（Agent 上报）', 'Context window (agent-reported)') : t('上下文窗口（估算）', 'Context window (estimated)')}</span>
-                <span className="tabular font-mono-code">
+                <span>{telemetry?.contextReported ? t('上下文窗口（Agent 上报总计）', 'Context window (agent-reported)') : t('上下文窗口（估算）', 'Context window (estimated)')}</span>
+                <span className="tabular font-mono-code font-medium" style={{ color: 'var(--text-primary)' }}>
                   {formatCompactTokens(telemetry?.totalTokens ?? 0)} / {formatCompactTokens(telemetry?.contextWindow ?? 128000)} ({telemetry?.contextPct ?? 0}%)
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{
-                    width: `${Math.max(telemetry && telemetry.totalTokens > 0 ? 4 : 0, telemetry?.contextPct ?? 0)}%`,
-                    background:
-                      (telemetry?.contextPct ?? 0) >= 80
-                        ? 'var(--fox)'
-                        : 'linear-gradient(90deg, var(--accent), var(--fox))',
-                  }}
-                />
-              </div>
+              {telemetry?.breakdown && telemetry.breakdown.length > 0 ? (
+                <div className="flex h-2 w-full gap-px overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
+                  {telemetry.breakdown.filter((c) => c.tokens > 0).map((cat) => (
+                    <div
+                      key={cat.id}
+                      style={{ flexGrow: cat.tokens, flexBasis: 0, background: cat.color }}
+                      title={`${isEn ? cat.enLabel : cat.label}: ${formatCompactTokens(cat.tokens)}`}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${Math.max(telemetry && telemetry.totalTokens > 0 ? 4 : 0, telemetry?.contextPct ?? 0)}%`,
+                      background:
+                        (telemetry?.contextPct ?? 0) >= 80
+                          ? 'var(--fox)'
+                          : 'linear-gradient(90deg, var(--accent), var(--fox))',
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
-            <div className="mt-2.5 space-y-1.5 text-[11.5px]">
-              <div
-                className="flex items-center justify-between rounded-[8px] px-2.5 py-1.5"
-                style={{ background: 'var(--bg-card-soft)' }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>{t('工作区与规则上下文', 'Workspace & Rules')}</span>
-                <span className="truncate max-w-[140px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  {projectName || t('默认工作区', 'Default')}
-                </span>
-              </div>
-              <div
-                className="flex items-center justify-between rounded-[8px] px-2.5 py-1.5"
-                style={{ background: 'var(--bg-card-soft)' }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>{telemetry?.tokensReported ? t('累计输入 / 输出（Agent 上报）', 'Input / Output (agent-reported)') : t('累计输入 / 输出（估算）', 'Input / Output (estimated)')}</span>
-                <span className="tabular font-mono-code" style={{ color: 'var(--text-primary)' }}>
-                  {formatCompactTokens(telemetry?.inputTokens ?? 0)} / {formatCompactTokens(telemetry?.outputTokens ?? 0)}
-                </span>
-              </div>
-              <div
-                className="rounded-[8px] px-2.5 py-1.5 text-[11px] leading-relaxed"
-                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-              >
-                {t(
-                  '中途切换其他 AI 代理（如 Antigravity ↔ Claude ↔ Codex）时，会自动移交前序轮次与工具产物上下文。',
-                  'Switching agents mid-session automatically hands off prior turns and tool artifacts.',
-                )}
-              </div>
+            {/* Expandable 6-Category Breakdown */}
+            {telemetry?.breakdown && telemetry.breakdown.length > 0 && (() => {
+              const denom = Math.max(1, telemetry.breakdown.reduce((sum, c) => sum + c.tokens, 0))
+              return (
+                <div className="mt-2.5 overflow-hidden rounded-[9px] border" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+                  {telemetry.breakdown.map((cat) => {
+                    const expanded = openCtxCat === cat.id
+                    const pctShare = Math.round((cat.tokens / denom) * 100)
+                    const hasDetail = cat.items.length > 0
+                    return (
+                      <div key={cat.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <button
+                          type="button"
+                          disabled={!hasDetail}
+                          onClick={() => hasDetail && setOpenCtxCat(expanded ? null : cat.id)}
+                          aria-expanded={hasDetail ? expanded : undefined}
+                          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:hover:bg-transparent"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-[2px]" style={{ background: cat.color }} />
+                          <span className="min-w-0 flex-1 truncate">
+                            <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{isEn ? cat.enLabel : cat.label}</span>
+                            <span className="ml-1.5 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{isEn ? cat.enSummary : cat.summary}</span>
+                          </span>
+                          <span className="font-mono-code shrink-0 text-[11px] tabular" style={{ color: 'var(--text-primary)' }}>{formatCompactTokens(cat.tokens)}</span>
+                          <span className="font-mono-code w-7 shrink-0 text-right text-[10.5px] tabular" style={{ color: 'var(--text-tertiary)' }}>{pctShare}%</span>
+                          {hasDetail && (expanded ? <ChevronDown size={11} style={{ color: 'var(--text-tertiary)' }} /> : <ChevronRight size={11} style={{ color: 'var(--text-tertiary)' }} />)}
+                        </button>
+                        {expanded && hasDetail && (
+                          <div className="space-y-1 border-t px-3 py-1.5 pl-6 text-[11px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)' }}>
+                            {cat.items.map((item, idx) => (
+                              <div key={idx} className="flex items-center justify-between gap-2">
+                                <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-secondary)' }} title={isEn && item.enLabel ? item.enLabel : item.label}>
+                                  {isEn && item.enLabel ? item.enLabel : item.label}
+                                </span>
+                                <span className="font-mono-code shrink-0 tabular" style={{ color: 'var(--text-primary)' }}>
+                                  {formatCompactTokens(item.tokens)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            })()}
+
+            <div className="mt-2 flex items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[11px]" style={{ background: 'var(--bg-card-soft)' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {projectName || t('默认工作区', 'Default')} · {telemetry?.tokensReported ? t('累计输入/输出', 'Total in/out') : t('估算输入/输出', 'Est. in/out')}
+              </span>
+              <span className="tabular font-mono-code" style={{ color: 'var(--text-primary)' }}>
+                {formatCompactTokens(telemetry?.inputTokens ?? 0)} / {formatCompactTokens(telemetry?.outputTokens ?? 0)}
+              </span>
             </div>
 
             {/* Quick @ Context Chips */}
@@ -1718,7 +1949,7 @@ export function HsocialComposer({
             </div>
 
             {onCompactContext && (
-              <div className="mt-3 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="mt-2.5 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
                 <button
                   type="button"
                   disabled={running || compacting || (telemetry?.turnCount ?? 0) < 2}
@@ -1730,10 +1961,114 @@ export function HsocialComposer({
                   style={{ background: 'var(--fox)' }}
                 >
                   {compacting ? <Loader2 size={13} className="animate-spin" /> : <Minimize2 size={13} />}
-                  <span>{compacting ? t('正在压缩上下文…', 'Compacting…') : t('/compact 压缩历史上下文', '/compact History Context')}</span>
+                  <span>{compacting ? t('正在压缩上下文…', 'Compacting…') : t('/compact 压缩历史（保留原文可查）', '/compact History (preserves archive)')}</span>
                 </button>
               </div>
             )}
+
+            {sessionId && onCopyText && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-tertiary)' }}>
+                <span className="font-mono-code truncate" title={`${sessionId}${remoteSessionId ? ` · ${remoteSessionId}` : ''}`}>
+                  ID: {sessionId.slice(0, 12)}{remoteSessionId ? ` · CLI: ${remoteSessionId.slice(0, 8)}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onCopyText(remoteSessionId ? `sessionId=${sessionId} cliSessionId=${remoteSessionId}` : sessionId, t('会话 ID', 'Session ID'))}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <Copy size={11} />
+                  <span>{t('复制 ID', 'Copy ID')}</span>
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {quotaMenuOpen && agentQuota &&
+        createPortal(
+          <div ref={popoverRef} style={menuStyle} className="ks-picker-popover overflow-auto p-3 text-[12px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {isRelayRoute
+                  ? t('当前走第三方中转通道', 'Custom relay active')
+                  : t(`${(isEn && agentQuota.enName) || agentQuota.name} 官方订阅额度`, `${(isEn && agentQuota.enName) || agentQuota.name} Official Quota`)}
+              </span>
+              {agentQuota.planLabel && (
+                <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
+                  {agentQuota.planLabel}
+                </span>
+              )}
+            </div>
+
+            {isRelayRoute ? (
+              <p className="mt-2 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                {t(
+                  `当前请求走「${agentQuota.activeRelay?.host || '自定义中转'}」，按中转余额计费，不消耗官方订阅窗口。`,
+                  `Traffic routes through "${agentQuota.activeRelay?.host || 'custom relay'}". Official subscription windows are not consumed.`,
+                )}
+              </p>
+            ) : (
+              <div className="mt-2.5 space-y-2.5">
+                {agentQuota.windows.slice(0, 4).map((w) => {
+                  const left = Math.max(0, Math.min(100, Math.round(w.remainingPercent ?? 100 - (w.usedPercent ?? 0))))
+                  const barColor = left <= 5 ? 'var(--danger)' : left <= 25 ? 'var(--warning)' : 'var(--success)'
+                  const resetMs = w.resetsAt ? Date.parse(w.resetsAt) - Date.now() : NaN
+                  const resetMins = Number.isFinite(resetMs) ? Math.max(1, Math.round(resetMs / 60_000)) : null
+                  const resetLabel = resetMins === null
+                    ? t('尚未开始计时', 'Not started yet')
+                    : resetMins >= 1440
+                      ? t(`${Math.floor(resetMins / 1440)} 天 ${Math.floor((resetMins % 1440) / 60)} 小时后恢复`, `Resets in ${Math.floor(resetMins / 1440)}d ${Math.floor((resetMins % 1440) / 60)}h`)
+                      : resetMins >= 60
+                        ? t(`${Math.floor(resetMins / 60)} 小时 ${resetMins % 60} 分后恢复`, `Resets in ${Math.floor(resetMins / 60)}h ${resetMins % 60}m`)
+                        : t(`${resetMins} 分钟后恢复`, `Resets in ${resetMins}m`)
+                  return (
+                    <div key={w.id}>
+                      <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                        <span style={{ color: 'var(--text-secondary)' }}>{(isEn && w.enLabel) || w.label}</span>
+                        <span className="font-mono-code font-medium tabular" style={{ color: left <= 5 ? 'var(--danger)' : 'var(--text-primary)' }}>
+                          {t(`剩 ${left}%`, `${left}% left`)}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-subtle)' }}>
+                        <div className="h-full rounded-full" style={{ width: `${left}%`, background: barColor }} />
+                      </div>
+                      <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{resetLabel}</div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
+              {onOpenAgentSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('none')
+                    onOpenAgentSettings(hostId, selectedAgentId)
+                  }}
+                  className="hover:underline"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {t('切换供应商 / 账号', 'Providers & account')}
+                </button>
+              )}
+              {onOpenUsage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('none')
+                    onOpenUsage()
+                  }}
+                  className="ml-auto font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  {t('查看完整用量 →', 'Full usage →')}
+                </button>
+              )}
+            </div>
           </div>,
           document.body,
         )}

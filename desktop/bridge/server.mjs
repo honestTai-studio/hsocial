@@ -37,7 +37,8 @@ import { HsocialError, toHsocialError } from '../../dist/core/errors.js'
 import { inspectAuthHealth } from '../../dist/core/health.js'
 import { withHttpSignal } from '../../dist/core/http.js'
 import { createLogger, redact } from '../../dist/core/log.js'
-import { guardUnhandledRejections } from './crash-guard.mjs'
+import { guardProcessCrashes } from './crash-guard.mjs'
+import { DiagnosticsManager } from './diagnostics.mjs'
 import { describeOption, flagName } from '../../dist/core/options.js'
 import { hsocialHome, packageJson } from '../../dist/core/paths.js'
 import { sortCommands } from '../../dist/core/registry.js'
@@ -415,7 +416,8 @@ async function fetchProxiedImage({ url, platform }) {
 const browser = new BrowserManager()
 const pendingSubAccounts = new Map()
 const log = createLogger({ quiet: true })
-guardUnhandledRejections(join(hsocialHome(), 'state', 'bridge-errors.log'), redact)
+guardProcessCrashes(join(hsocialHome(), 'state', 'crash-reports', 'bridge-crashes.jsonl'), redact)
+const diagnosticsManager = new DiagnosticsManager()
 
 /** 活跃的长连接流任务：streamId -> { controller, platform, command, sseClients } */
 const activeStreams = new Map()
@@ -702,7 +704,13 @@ const usageReader = new UsageReader({
 })
 const oauthQuotaReader = new OAuthQuotaReader({ acpHost })
 const accountStore = new AccountAndRelayStore({ homeDir: hsocialHome() })
-const providerSwitch = new ProviderSwitch({ onSwitched: async (agentId) => acpHost.onAgentConfigChanged(agentId) })
+const providerSwitch = new ProviderSwitch({
+  onSwitched: async (agentId) => {
+    acpHost.onAgentConfigChanged(agentId)
+    oauthQuotaReader.invalidate()
+    emitEvent({ channel: 'providers:changed', agentId })
+  },
+})
 const agentLogin = createAgentLogin({ acpHost, providerSwitch })
 const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
 acpHost.attachProviders(providerSwitch)
@@ -1740,7 +1748,7 @@ async function dispatchBusiness(method, params) {
       }
     }
     case 'acp.createSession':
-      return { session: sanitizeSessionForClient(acpHost.createSession(params)) }
+      return { session: acpHost.enrichSessionForClient(acpHost.createSession(params)) }
     case 'acp.delegateSession': {
       const parentSessionId = String(params.parentSessionId || '').trim()
       const parent = parentSessionId ? dashboardStore.getSession(parentSessionId) : null
@@ -1779,13 +1787,13 @@ async function dispatchBusiness(method, params) {
       }
     }
     case 'acp.updateSession': {
-      const session = sanitizeSessionForClient(acpHost.updateSessionConfig(params))
+      const session = acpHost.enrichSessionForClient(acpHost.updateSessionConfig(params))
       return { session, running: acpHost.activeRuns.has(session.id) }
     }
     case 'acp.compactSession': {
       const res = acpHost.compactSession(String(params.sessionId || ''))
       return {
-        session: sanitizeSessionForClient(res.session),
+        session: acpHost.enrichSessionForClient(res.session),
         compacted: res.compacted,
         removedCount: res.removedCount,
         running: false,
@@ -2078,6 +2086,7 @@ async function dispatchBusiness(method, params) {
       if (params.agentId !== undefined) payload.agentId = String(params.agentId)
       if (params.modelId !== undefined) payload.modelId = String(params.modelId)
       if (params.effort !== undefined) payload.effort = params.effort === null ? null : String(params.effort)
+      if (typeof params.fastMode === 'boolean') payload.fastMode = params.fastMode
       if (params.permissionMode !== undefined) payload.permissionMode = String(params.permissionMode)
       return peerMesh.callPeer(String(params.hostId || ''), 'acp.updateSession', payload, 20_000)
     }
@@ -2176,6 +2185,7 @@ async function dispatchBusiness(method, params) {
         ...MEMORY_METHODS,
         ...BOT_METHODS,
         'usage.summary',
+        'usage.sessions',
         'usage.quotas',
         'remote.terminal',
       ])
@@ -2284,8 +2294,31 @@ async function dispatchBusiness(method, params) {
       return workbenchManager.readSkillContent(String(params.id || params.slug || ''), { allowDisabled: true })
     case 'usage.summary':
       return usageReader.getSummary({ forceRefresh: Boolean(params.forceRefresh) })
+    case 'usage.sessions':
+      return usageReader.getSessions(params || {})
     case 'usage.quotas':
       return oauthQuotaReader.getAll({ forceRefresh: Boolean(params.forceRefresh) })
+    // ==================== Bug Feedback & Local Crash Diagnostics (Local-Only) ====================
+    case 'diagnostics.list':
+      return diagnosticsManager.listCrashLogs(params || {})
+    case 'diagnostics.recordUiError':
+      return diagnosticsManager.recordUiError(params || {})
+    case 'diagnostics.ackCrashNotice':
+      return diagnosticsManager.acknowledgeCrashNotice()
+    case 'diagnostics.clearLogs':
+      return diagnosticsManager.clearCrashLogs()
+    case 'diagnostics.ghStatus':
+      return diagnosticsManager.getGhStatus()
+    case 'diagnostics.previewIssue': {
+      const agents = await acpHost.listAgents().then((r) => r.agents).catch(() => [])
+      return diagnosticsManager.buildIssuePreview({
+        ...(params || {}),
+        appVersion: pkg.version,
+        agents,
+      })
+    }
+    case 'diagnostics.submitIssue':
+      return diagnosticsManager.submitViaGh(params || {})
     // ==================== SSH One-Click VPS / Relay / AI Deployer ====================
     case 'vps.localKeys':
       return vpsDeployer.localKeys()
