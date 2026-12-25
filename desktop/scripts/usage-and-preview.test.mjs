@@ -428,3 +428,31 @@ test('OAuthQuotaReader: invalidate clears cache and reports activeRelay host wit
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('OAuthQuotaReader: finds ~/.local/bin/agy even under minimal GUI PATH', async () => {
+  if (process.platform === 'win32') return
+  const dir = mkdtempSync(join(tmpdir(), 'hsocial-quota-agy-'))
+  const prevPath = process.env.PATH
+  const prevAgy = process.env.HSOCIAL_AGY_BIN
+  try {
+    const binDir = join(dir, '.local', 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const fakeAgy = join(binDir, 'agy')
+    writeFileSync(
+      fakeAgy,
+      '#!/bin/sh\nprintf \'%s\\n\' \'{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-25T10:00:00Z"}]}]}}}\'\n',
+      { mode: 0o755 },
+    )
+    delete process.env.HSOCIAL_AGY_BIN
+    process.env.PATH = '/usr/bin:/bin'
+    const reader = new OAuthQuotaReader({ homeDir: dir })
+    const agy = await reader._readAntigravity(Date.now())
+    assert.equal(agy.status, 'ok')
+    assert.equal(agy.windows.length, 1)
+    assert.equal(agy.windows[0].remainingPercent, 75)
+  } finally {
+    process.env.PATH = prevPath
+    if (prevAgy !== undefined) process.env.HSOCIAL_AGY_BIN = prevAgy
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

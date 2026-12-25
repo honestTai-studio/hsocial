@@ -1,8 +1,9 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { arch, homedir, platform, release } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { redact } from '../../dist/core/log.js'
 import { readTextIfExists, writeFileAtomic } from '../../dist/core/fsutil.js'
@@ -13,6 +14,43 @@ const execFileAsync = promisify(execFile)
 const REPO_SLUG = 'honestTai/hsocial'
 const REPO_ISSUES_NEW_URL = `https://github.com/${REPO_SLUG}/issues/new`
 const MAX_URL_BODY_CHARS = 4800
+
+function buildGhCliEnv() {
+  const home = homedir()
+  const existing = String(process.env.PATH || process.env.Path || '')
+  const extra = process.platform === 'win32'
+    ? [
+        join(home, '.local', 'bin'),
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'GitHub CLI') : '',
+        'C:\\Program Files\\GitHub CLI',
+      ]
+    : [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  const merged = [...new Set([...existing.split(delimiter), ...extra].filter(Boolean))].join(delimiter)
+  return {
+    ...process.env,
+    PATH: merged,
+    ...(process.platform === 'win32' ? { Path: merged } : {}),
+  }
+}
+
+function resolveGhBinary() {
+  const home = homedir()
+  const names = process.platform === 'win32' ? ['gh.exe', 'gh'] : ['gh']
+  const dirs = process.platform === 'win32'
+    ? [
+        join(home, '.local', 'bin'),
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'GitHub CLI') : '',
+        'C:\\Program Files\\GitHub CLI',
+      ]
+    : [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  for (const dir of dirs.filter(Boolean)) {
+    for (const name of names) {
+      const candidate = join(dir, name)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return 'gh'
+}
 
 const EXTRA_SECRET_PATTERNS = [
   /\b(?:sk|pk|rk)-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
@@ -268,10 +306,11 @@ export class DiagnosticsManager {
   /** Checks whether local `gh` CLI is installed and logged in — NEVER reads or returns any token. */
   async getGhStatus() {
     try {
-      const { stdout, stderr } = await this.execFileImpl('gh', ['auth', 'status'], {
+      const { stdout, stderr } = await this.execFileImpl(resolveGhBinary(), ['auth', 'status'], {
         timeout: 4000,
         encoding: 'utf8',
         windowsHide: true,
+        env: buildGhCliEnv(),
       })
       const combined = `${stdout || ''}\n${stderr || ''}`
       const m = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(combined) || /Logged in to [^\s]+ as ([^\s(]+)/i.exec(combined)
@@ -410,7 +449,7 @@ export class DiagnosticsManager {
       const args = ['issue', 'create', '--repo', REPO_SLUG, '--title', cleanTitle, '--body-file', '-']
       for (const l of labelList) args.push('--label', l)
       return new Promise((resolve, reject) => {
-        const child = this.spawnImpl('gh', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+        const child = this.spawnImpl(resolveGhBinary(), args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: buildGhCliEnv() })
         let stdout = ''
         let stderr = ''
         const timer = setTimeout(() => {

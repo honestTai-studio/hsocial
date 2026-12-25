@@ -4,10 +4,10 @@
 // 2. 令牌仅在进程内存中用于官方配额端点只读查询，绝不写入日志、stdout、stderr 或返回给前端；
 // 3. 每个提供商独立超时隔离，单路超时或未登录不影响其他提供商。
 import { execFile } from 'node:child_process'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { arch, homedir, hostname, release, type as osType } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { parse as parseToml } from 'smol-toml'
@@ -15,6 +15,53 @@ import { parse as parseToml } from 'smol-toml'
 const execFileAsync = promisify(execFile)
 const QUOTA_CACHE_TTL_MS = 45_000
 const PROVIDER_TIMEOUT_MS = 8_500
+
+function buildCliEnv(homeDir) {
+  const existing = String(process.env.PATH || process.env.Path || '')
+  const extra = process.platform === 'win32'
+    ? [
+        join(homeDir, '.local', 'bin'),
+        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin') : '',
+      ]
+    : [
+        join(homeDir, '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/Applications/Antigravity.app/Contents/Resources/app/bin',
+      ]
+  const merged = [...new Set([...existing.split(delimiter), ...extra].filter(Boolean))].join(delimiter)
+  return {
+    ...process.env,
+    PATH: merged,
+    ...(process.platform === 'win32' ? { Path: merged } : {}),
+    NO_COLOR: '1',
+  }
+}
+
+function resolveAgyBinary(homeDir, explicitEnv = process.env.HSOCIAL_AGY_BIN) {
+  if (explicitEnv && String(explicitEnv).trim()) return String(explicitEnv).trim()
+  const names = process.platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy']
+  const dirs = process.platform === 'win32'
+    ? [
+        join(homeDir, '.local', 'bin'),
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin') : '',
+        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
+      ]
+    : [
+        join(homeDir, '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/Applications/Antigravity.app/Contents/Resources/app/bin',
+      ]
+  for (const dir of dirs.filter(Boolean)) {
+    for (const name of names) {
+      const candidate = join(dir, name)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return 'agy'
+}
 
 function clampPercent(v) {
   const n = Number(v)
@@ -474,12 +521,15 @@ export class OAuthQuotaReader {
       enNote: '',
       checkedAt: new Date(now).toISOString(),
     }
-    const agyBin = process.env.HSOCIAL_AGY_BIN || 'agy'
+    const agyBin = resolveAgyBinary(this.homeDir)
+    const needsCmdShell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(agyBin)
     try {
       const { stdout } = await execFileAsync(agyBin, ['usage', '--json'], {
         timeout: PROVIDER_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, NO_COLOR: '1' },
+        windowsHide: true,
+        ...(needsCmdShell ? { shell: true } : {}),
+        env: buildCliEnv(this.homeDir),
       })
       const text = String(stdout || '').trim()
       const jsonStart = text.indexOf('{')

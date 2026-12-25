@@ -15,6 +15,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **macOS runtime codesigning**: `pack-runtime.mjs` now also signs bundled `node`, native `.node` addons, and `spawn-helper` when `APPLE_SIGNING_IDENTITY` is configured, preparing packaged `.app`/`.dmg` builds for clean Apple Notarization.
 
+### Fixed
+- **Antigravity (`agy`) quota & `gh` CLI discovery in packaged macOS/Windows apps**: `OAuthQuotaReader` and `DiagnosticsManager` now probe standard user and package-manager install directories (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/Applications/Antigravity.app/...`, and Windows user/local bin paths) when launched from Finder/Dock with a minimal GUI `PATH`, preventing Antigravity quota cards from disappearing and `gh` submission checks from falsely reporting not installed.
+- **Windows crash-log symlink guard**: Added an explicit `lstatSync().isSymbolicLink()` check in `appendCrashLine()` alongside `O_NOFOLLOW` so crash logs refuse to follow symlinks on Windows where `fs.constants.O_NOFOLLOW` is unavailable.
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed
