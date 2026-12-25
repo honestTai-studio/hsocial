@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="desktop/src-tauri/icons/128x128@2x.png" width="88" height="88" alt="hsocial logo" />
+<img src="https://hsocial.app/media/logo.png" width="88" height="88" alt="hsocial logo" />
 
 # hsocial
 
@@ -42,7 +42,7 @@
 
 <div align="center">
   <a href="https://hsocial.app/media/hero-launch.mp4">
-    <img src="docs/assets/hsocial-launch-preview.gif" width="820" alt="hsocial 宣传片预览 —— 多引擎 AI Agent 工作台、Noise 端到端加密跨设备协同、4K/60fps 远程桌面与审批门禁" />
+    <img src="https://hsocial.app/media/hsocial-launch-preview.gif" width="820" alt="hsocial 宣传片预览 —— 多引擎 AI Agent 工作台、Noise 端到端加密跨设备协同、4K/60fps 远程桌面与审批门禁" />
   </a>
   <p>
     <a href="https://hsocial.app/media/hero-launch.mp4"><strong>▶ 观看完整 4K / 60fps 宣传片（15s，MP4）</strong></a>
@@ -58,15 +58,15 @@
 <table>
   <tr>
     <td width="40%" align="center" valign="bottom">
-      <img src="website/src/media/desktop-home.webp" alt="hsocial 桌面指挥中心" />
+      <img src="https://hsocial.app/media/desktop-home.webp" alt="hsocial 桌面指挥中心" />
       <br /><sub><b>指挥中心</b> —— 多引擎统一任务入口</sub>
     </td>
     <td width="40%" align="center" valign="bottom">
-      <img src="website/src/media/desktop-session.webp" alt="hsocial 实时会话与文件、Git、预览、浏览器、控屏面板" />
+      <img src="https://hsocial.app/media/desktop-session.webp" alt="hsocial 实时会话与文件、Git、预览、浏览器、控屏面板" />
       <br /><sub><b>实时会话</b> —— 对话、文件、Git、预览与控屏同窗</sub>
     </td>
     <td width="20%" align="center" valign="bottom">
-      <img src="website/src/media/ios-home.webp" alt="hsocial iOS 伴侣端扫码配对" />
+      <img src="https://hsocial.app/media/ios-home.webp" alt="hsocial iOS 伴侣端扫码配对" />
       <br /><sub><b>iOS 伴侣端</b> —— 扫码即连</sub>
     </td>
   </tr>

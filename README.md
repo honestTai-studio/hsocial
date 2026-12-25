@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="desktop/src-tauri/icons/128x128@2x.png" width="88" height="88" alt="hsocial logo" />
+<img src="https://hsocial.app/media/logo.png" width="88" height="88" alt="hsocial logo" />
 
 # hsocial
 
@@ -42,7 +42,7 @@ Check progress, approve actions, or take over the desktop from your iPhone.
 
 <div align="center">
   <a href="https://hsocial.app/media/hero-launch.mp4">
-    <img src="docs/assets/hsocial-launch-preview.gif" width="820" alt="hsocial launch film preview — multi-engine AI agent workbench, encrypted multi-device handoff, 4K 60fps remote desktop, and approval gate" />
+    <img src="https://hsocial.app/media/hsocial-launch-preview.gif" width="820" alt="hsocial launch film preview — multi-engine AI agent workbench, encrypted multi-device handoff, 4K 60fps remote desktop, and approval gate" />
   </a>
   <p>
     <a href="https://hsocial.app/media/hero-launch.mp4"><strong>▶ Watch Full 4K / 60fps Launch Film (15s, MP4)</strong></a>
@@ -58,15 +58,15 @@ Check progress, approve actions, or take over the desktop from your iPhone.
 <table>
   <tr>
     <td width="40%" align="center" valign="bottom">
-      <img src="website/src/media/desktop-home.webp" alt="hsocial Desktop Command Center" />
+      <img src="https://hsocial.app/media/desktop-home.webp" alt="hsocial Desktop Command Center" />
       <br /><sub><b>Command Center</b> — Unified multi-engine launcher</sub>
     </td>
     <td width="40%" align="center" valign="bottom">
-      <img src="website/src/media/desktop-session.webp" alt="hsocial Live Agent Session with Files, Git, Preview, Browser, and Remote Screen" />
+      <img src="https://hsocial.app/media/desktop-session.webp" alt="hsocial Live Agent Session with Files, Git, Preview, Browser, and Remote Screen" />
       <br /><sub><b>Live Session</b> — Agent chat, files, Git, preview &amp; remote control</sub>
     </td>
     <td width="20%" align="center" valign="bottom">
-      <img src="website/src/media/ios-home.webp" alt="hsocial iOS Companion QR Pairing" />
+      <img src="https://hsocial.app/media/ios-home.webp" alt="hsocial iOS Companion QR Pairing" />
       <br /><sub><b>iOS Companion</b> — Scan QR to link</sub>
     </td>
   </tr>
