@@ -480,9 +480,13 @@ const agentManager = new AgentManager({
   emitEvent,
   skipAutoSchedule: skipUpdater,
   isAgentBusy: (agentId) => acpHost.isAgentRunning(agentId),
+  onBeforeInstall: async (agentId) => {
+    acpHost.closeIdleConnectionsForAgent(agentId)
+  },
   onAgentUpdated: async (agentId) => {
     acpHost.closeIdleConnectionsForAgent(agentId)
     acpHost.cachedCatalog = null
+    try { oauthQuotaReader?.invalidate?.() } catch {}
     await acpHost.listAgents({ refresh: true }).catch(() => {})
   },
 })
@@ -711,7 +715,7 @@ const providerSwitch = new ProviderSwitch({
     emitEvent({ channel: 'providers:changed', agentId })
   },
 })
-const agentLogin = createAgentLogin({ acpHost, providerSwitch })
+const agentLogin = createAgentLogin({ acpHost, providerSwitch, getQuotaReader: () => oauthQuotaReader })
 const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
 acpHost.attachProviders(providerSwitch)
 acpHost.attachMemory(memoryStore)

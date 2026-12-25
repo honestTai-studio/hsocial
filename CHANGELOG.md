@@ -3,6 +3,16 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.3] - 2026-12-25
+
+### Added
+- **One-click Google Antigravity CLI (`agy`) install & auto-update**: `AgentManager` now supports installing and updating Google Antigravity CLI directly from official release manifests with strict `storage.googleapis.com` host allowlisting, `SHA-512` verification, proxy support, atomic staging into `~/.hsocial/agents/managed/antigravity/bin/`, and spawn-free version tracking via `manifest.json` (while preserving system-installed `agy` self-updates).
+- **Signed-in official account status & account name display**: `agentLogin.status` now verifies Antigravity OAuth sign-in via single-provider `OAuthQuotaReader.readAntigravity()` (reusing the 45s cache without probing unrelated providers) and surfaces non-secret local account display labels (`email` / display name) for Antigravity, Claude Code, and Codex in `AgentAccount` (showing signed-in status, account name, and a "Switch account" action instead of "Sign in").
+
+### Fixed
+- **Windows Antigravity CLI (`agy.exe`) detection**: `resolveBinary` in `acp-host.mjs` and `agySearchDirs` in `oauth-quota-reader.mjs` now search `%LOCALAPPDATA%\agy\bin`, `%LOCALAPPDATA%\Programs\Antigravity\bin`, `~/.hsocial/agents/managed/antigravity/bin`, and macOS `/Applications/Antigravity.app/Contents/Resources/app/bin` even when GUI `PATH` is stale.
+- **Safe Windows binary replacement & quota cache refresh**: Closes idle agent processes before replacing managed binaries on Windows and invalidates the OAuth quota cache after agent install/update or sign-in.
+
 ## [0.7.2] - 2026-12-25
 
 ### Added

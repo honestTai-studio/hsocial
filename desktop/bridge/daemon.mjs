@@ -326,9 +326,13 @@ export async function createHeadlessDaemon(options = {}) {
         emitEvent,
         skipAutoSchedule: true,
         isAgentBusy: (agentId) => acpHost.isAgentRunning(agentId),
+        onBeforeInstall: async (agentId) => {
+          acpHost.closeIdleConnectionsForAgent(agentId)
+        },
         onAgentUpdated: async (agentId) => {
           acpHost.closeIdleConnectionsForAgent(agentId)
           acpHost.cachedCatalog = null
+          try { quotaReader?.invalidate?.() } catch {}
           await acpHost.listAgents({ refresh: true }).catch(() => {})
         },
       })
@@ -340,7 +344,7 @@ export async function createHeadlessDaemon(options = {}) {
         await botManager?.refreshSignIns()
       },
     })
-    const agentLogin = createAgentLogin({ acpHost, providerSwitch, onSignedIn: () => botManager?.refreshSignIns() })
+    const agentLogin = createAgentLogin({ acpHost, providerSwitch, getQuotaReader: () => quotaReader, onSignedIn: () => botManager?.refreshSignIns() })
     const memoryStore = await new MemoryStore({ onChange: (memory) => emitEvent({ channel: 'memory:updated', memory }) }).init()
     acpHost.attachProviders(providerSwitch)
     acpHost.attachMemory(memoryStore)

@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   constants as fsConstants,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -10,18 +11,22 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeSync,
   closeSync,
 } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { loadConfig } from '../../dist/core/config.js'
-import { HttpClient } from '../../dist/core/http.js'
+import { HttpClient, withHttpSignal } from '../../dist/core/http.js'
 import { hsocialHome } from '../../dist/core/paths.js'
 import { sanitizeSubprocessEnv } from './cli-runner.mjs'
 
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+const ANTIGRAVITY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
+const ANTIGRAVITY_ALLOWED_ARTIFACT_HOST = 'storage.googleapis.com'
+const SHA512_HEX_RE = /^[a-f0-9]{128}$/i
 const SEMVER_RE =
   /(?:^|[\s(/:=])v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?=$|[\s),;])/
 const DEFAULT_CHECK_INTERVAL_HOURS = 12
@@ -90,15 +95,15 @@ export const AGENT_LIFECYCLE_CATALOG = Object.freeze({
   antigravity: Object.freeze({
     id: 'antigravity',
     name: 'Google Antigravity',
-    strategy: 'manual',
+    strategy: 'antigravity-cli',
     npmPackage: null,
     binaryNames: Object.freeze(['agy']),
-    supportsAutoInstall: false,
-    supportsAutoUpdate: false,
-    homepage: 'https://antigravity.google',
+    supportsAutoInstall: true,
+    supportsAutoUpdate: true,
+    homepage: 'https://antigravity.google/docs/getting-started/?tab=cli',
     manualGuide: Object.freeze({
-      zh: '请前往 Google Antigravity 官方页面安装桌面客户端，安装完成后重新检测即可接入。',
-      en: 'Download and install Google Antigravity from its official website, then click Rescan to connect.',
+      zh: '支持一键安装 Antigravity CLI（agy）；桌面客户端已登录的账号凭证会通过系统钥匙串自动共享。',
+      en: 'One-click installs Antigravity CLI (`agy`); desktop app credentials are shared via the OS keyring.',
     }),
   }),
   kimi: Object.freeze({
@@ -301,6 +306,54 @@ export function readManagedAgentPackageVersion(agentId) {
   }
 }
 
+/**
+ * Spawn-free version read for desktop-managed standalone binary agents (e.g. Antigravity CLI).
+ */
+export function readManagedBinaryVersion(agentId) {
+  const spec = getAgentLifecycleSpec(agentId)
+  if (!spec || spec.strategy !== 'antigravity-cli') return null
+  try {
+    const dir = managedAgentDir(spec.id)
+    const manifestPath = join(dir, 'manifest.json')
+    if (!existsSync(manifestPath) || !isPathInsideDir(manifestPath, dir)) return null
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const ver = parseSemver(parsed?.version)
+    return ver ? ver.raw : null
+  } catch {
+    return null
+  }
+}
+
+export function resolveAntigravityPlatform(platform = process.platform, arch = process.arch) {
+  if (platform === 'win32') {
+    if (arch === 'x64') return 'windows_amd64'
+    if (arch === 'arm64') return 'windows_arm64'
+  } else if (platform === 'darwin') {
+    if (arch === 'arm64') return 'darwin_arm64'
+    if (arch === 'x64') return 'darwin_amd64'
+  } else if (platform === 'linux') {
+    if (arch === 'x64') return 'linux_amd64'
+    if (arch === 'arm64') return 'linux_arm64'
+  }
+  return null
+}
+
+function parseAntigravityManifest(raw) {
+  const version = parseSemver(raw?.version)?.raw || null
+  const sha512 = typeof raw?.sha512 === 'string' && SHA512_HEX_RE.test(raw.sha512.trim()) ? raw.sha512.trim().toLowerCase() : null
+  let url = null
+  if (typeof raw?.url === 'string' && raw.url.trim()) {
+    try {
+      const parsed = new URL(raw.url.trim())
+      if (parsed.protocol === 'https:' && parsed.hostname === ANTIGRAVITY_ALLOWED_ARTIFACT_HOST) {
+        url = parsed.toString()
+      }
+    } catch {}
+  }
+  if (!version || !url || !sha512) return null
+  return { version, url, sha512 }
+}
+
 export function probeBinaryVersion(binary, timeoutMs = 4000) {
   return new Promise((resolvePromise) => {
     if (!binary) {
@@ -444,17 +497,23 @@ export class AgentManager {
   constructor({
     emitEvent = () => {},
     isAgentBusy = () => false,
+    onBeforeInstall = async () => {},
     onAgentUpdated = async () => {},
     fetchLatestVersionFn = null,
+    fetchAntigravityManifestFn = null,
     runNpmInstallFn = null,
+    runAntigravityInstallFn = null,
     probeVersionFn = null,
     skipAutoSchedule = false,
   } = {}) {
     this.emitEvent = emitEvent
     this.isAgentBusy = isAgentBusy
+    this.onBeforeInstall = onBeforeInstall
     this.onAgentUpdated = onAgentUpdated
     this._fetchLatestVersionFn = fetchLatestVersionFn
+    this._fetchAntigravityManifestFn = fetchAntigravityManifestFn
     this._runNpmInstallFn = runNpmInstallFn
+    this._runAntigravityInstallFn = runAntigravityInstallFn
     this._probeVersionFn = probeVersionFn || probeBinaryVersion
     this.skipAutoSchedule = Boolean(skipAutoSchedule)
 
@@ -648,10 +707,10 @@ export class AgentManager {
     // user's MCP configuration. This manually installed agent has no updater.
     if (id === 'antigravity' && installSource === 'system') return null
     if (installSource === 'managed') {
-      const pkgVer = readManagedAgentPackageVersion(id)
-      if (pkgVer) {
-        this.versionCache.set(id, { binary, version: pkgVer })
-        return pkgVer
+      const managedVer = readManagedAgentPackageVersion(id) || readManagedBinaryVersion(id)
+      if (managedVer) {
+        this.versionCache.set(id, { binary, version: managedVer })
+        return managedVer
       }
     }
     const cached = this.versionCache.get(id)
@@ -702,6 +761,12 @@ export class AgentManager {
     }
   }
 
+  async _createHttpClient(timeoutSeconds = 10) {
+    const cfg = await loadConfig().catch(() => ({}))
+    const proxy = typeof cfg?.proxy === 'string' && cfg.proxy.trim() ? cfg.proxy.trim() : null
+    return new HttpClient({ proxy, timeout: timeoutSeconds })
+  }
+
   async _fetchLatestNpmVersion(npmPackage) {
     if (!SAFE_NPM_PKG_RE.test(String(npmPackage || ''))) {
       throw createPublicError('无效的智能体包名', 'USAGE')
@@ -711,9 +776,7 @@ export class AgentManager {
       const parsed = parseSemver(ver)
       return parsed ? parsed.raw : null
     }
-    const cfg = await loadConfig().catch(() => ({}))
-    const proxy = typeof cfg?.proxy === 'string' && cfg.proxy.trim() ? cfg.proxy.trim() : null
-    const client = new HttpClient({ proxy, timeout: 10 })
+    const client = await this._createHttpClient(10)
     const encoded = encodeURIComponent(npmPackage).replace('%2F', '%2f')
     const data = await client.json({
       method: 'GET',
@@ -725,6 +788,33 @@ export class AgentManager {
     })
     const parsed = parseSemver(data?.version)
     return parsed ? parsed.raw : null
+  }
+
+  async _fetchAntigravityManifest(signal = null) {
+    const plat = resolveAntigravityPlatform()
+    if (!plat) {
+      throw createPublicError('当前系统架构暂不支持自动安装 Google Antigravity CLI', 'UNSUPPORTED')
+    }
+    if (this._fetchAntigravityManifestFn) {
+      const raw = await this._fetchAntigravityManifestFn(plat)
+      const parsed = parseAntigravityManifest(raw)
+      if (!parsed) throw createPublicError('暂未获取到有效的 Google Antigravity 发布清单', 'AGENT_INSTALL_FAILED')
+      return parsed
+    }
+    const client = await this._createHttpClient(15)
+    const url = `${ANTIGRAVITY_MANIFEST_BASE_URL}/${plat}.json`
+    const doFetch = () => client.json({
+      method: 'GET',
+      url,
+      headers: { accept: 'application/json' },
+      timeout: 15,
+    })
+    const data = signal ? await withHttpSignal(signal, doFetch) : await doFetch()
+    const parsed = parseAntigravityManifest(data)
+    if (!parsed) {
+      throw createPublicError('暂未获取到有效的 Google Antigravity 发布清单', 'AGENT_INSTALL_FAILED')
+    }
+    return parsed
   }
 
   async checkUpdates({ force = false, installedAgentIds = null } = {}) {
@@ -743,7 +833,8 @@ export class AgentManager {
 
     this._checkInFlight = (async () => {
       const targetSpecs = Object.values(AGENT_LIFECYCLE_CATALOG).filter((spec) => {
-        if (!spec.supportsAutoUpdate || !spec.npmPackage) return false
+        if (!spec.supportsAutoUpdate) return false
+        if (spec.strategy === 'npm' && !spec.npmPackage) return false
         if (Array.isArray(installedAgentIds) && installedAgentIds.length > 0) {
           return installedAgentIds.includes(spec.id)
         }
@@ -756,7 +847,10 @@ export class AgentManager {
       await Promise.all(
         targetSpecs.map(async (spec) => {
           try {
-            const latest = await this._fetchLatestNpmVersion(spec.npmPackage)
+            const latest =
+              spec.strategy === 'antigravity-cli'
+                ? (await this._fetchAntigravityManifest().catch(() => null))?.version || null
+                : await this._fetchLatestNpmVersion(spec.npmPackage)
             if (latest) {
               anySucceeded = true
               versions[spec.id] = latest
@@ -901,12 +995,187 @@ export class AgentManager {
     })
   }
 
+  async _runAntigravityInstall(spec, targetDir, { signal, onPhase }) {
+    ensureSecureDir(managedAgentsRoot())
+    ensureSecureDir(join(managedAgentsRoot(), 'managed'))
+    ensureSecureDir(targetDir)
+
+    if (this._runAntigravityInstallFn) {
+      return this._runAntigravityInstallFn({ spec, targetDir, signal, onPhase })
+    }
+
+    onPhase('downloading', 20, `正在获取 ${spec.name} 官方版本清单…`)
+    const manifest = await this._fetchAntigravityManifest(signal)
+    if (signal?.aborted) {
+      throw Object.assign(new Error('ABORTED'), { code: 'ABORTED' })
+    }
+
+    const stagingDir = join(targetDir, `.staging-${randomUUID().slice(0, 8)}`)
+    ensureSecureDir(stagingDir)
+
+    try {
+      const isTarGz = new URL(manifest.url).pathname.endsWith('.tar.gz')
+      const binName = process.platform === 'win32' ? 'agy.exe' : 'agy'
+      const stagingPayload = join(stagingDir, isTarGz ? 'agy.tar.gz' : binName)
+      onPhase('downloading', 30, `正在下载 ${spec.name} v${manifest.version}…`)
+
+      const client = await this._createHttpClient(600)
+      const res = await withHttpSignal(signal, () => client.request({
+        method: 'GET',
+        url: manifest.url,
+        redirect: 'manual',
+        timeout: 600,
+      }))
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}`)
+        err.code = res.status === 404 ? '404' : 'NETWORK'
+        throw err
+      }
+
+      const hash = createHash('sha512')
+      const totalBytes = Number(res.headers.get('content-length') || 0)
+      let downloaded = 0
+      let lastPct = 30
+      assertNotSymlink(stagingPayload)
+      const fd = openSync(stagingPayload, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW_FLAG, 0o600)
+      try {
+        const writeChunk = (buf) => {
+          hash.update(buf)
+          let off = 0
+          while (off < buf.length) {
+            const n = writeSync(fd, buf, off, buf.length - off)
+            if (n <= 0) throw new Error('安装包写入失败')
+            off += n
+          }
+          downloaded += buf.length
+          if (totalBytes > 0) {
+            const pct = Math.min(75, 30 + Math.floor((downloaded / totalBytes) * 45))
+            if (pct >= lastPct + 5) {
+              lastPct = pct
+              onPhase('downloading', pct, `正在下载 ${spec.name} v${manifest.version}…`)
+            }
+          }
+        }
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader()
+          try {
+            while (true) {
+              if (signal?.aborted) {
+                await reader.cancel().catch(() => {})
+                throw Object.assign(new Error('ABORTED'), { code: 'ABORTED' })
+              }
+              const { done, value } = await reader.read()
+              if (done) break
+              if (value && value.length > 0) writeChunk(Buffer.from(value))
+            }
+          } finally {
+            reader.releaseLock()
+          }
+        } else {
+          const buf = Buffer.from(await res.arrayBuffer())
+          if (signal?.aborted) throw Object.assign(new Error('ABORTED'), { code: 'ABORTED' })
+          writeChunk(buf)
+        }
+      } finally {
+        closeSync(fd)
+      }
+
+      if (signal?.aborted) {
+        throw Object.assign(new Error('ABORTED'), { code: 'ABORTED' })
+      }
+      if (hash.digest('hex').toLowerCase() !== manifest.sha512) {
+        throw createPublicError(`${spec.name} 安装包校验失败，请重试`, 'AGENT_INSTALL_FAILED')
+      }
+
+      onPhase('installing', 80, `正在校验并配置 ${spec.name} 本地入口…`)
+
+      let extractedBin = stagingPayload
+      if (isTarGz) {
+        await new Promise((resolvePromise, rejectPromise) => {
+          const child = spawn('tar', ['-xzf', stagingPayload, '-C', stagingDir, 'antigravity'], {
+            shell: false,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+          let stderrBuf = ''
+          let settled = false
+          const finishOk = () => {
+            if (settled) return
+            settled = true
+            signal?.removeEventListener('abort', onAbort)
+            resolvePromise()
+          }
+          const finishErr = (err) => {
+            if (settled) return
+            settled = true
+            signal?.removeEventListener('abort', onAbort)
+            rejectPromise(err)
+          }
+          const onAbort = () => {
+            try { child.kill('SIGTERM') } catch {}
+            finishErr(Object.assign(new Error('ABORTED'), { code: 'ABORTED' }))
+          }
+          if (signal?.aborted) {
+            onAbort()
+            return
+          }
+          signal?.addEventListener('abort', onAbort, { once: true })
+          child.stderr?.on('data', (c) => { stderrBuf = (stderrBuf + c.toString('utf8')).slice(-4096) })
+          child.on('error', finishErr)
+          child.on('close', (code) => {
+            if (code === 0) finishOk()
+            else finishErr(Object.assign(new Error(`tar exit ${code ?? 1}`), { stderr: stderrBuf }))
+          })
+        })
+        extractedBin = join(stagingDir, 'antigravity')
+        if (!existsSync(extractedBin) || lstatSync(extractedBin).isSymbolicLink()) {
+          throw createPublicError(`${spec.name} 安装包解包异常，请重试`, 'AGENT_INSTALL_FAILED')
+        }
+      }
+
+      const binDir = join(targetDir, 'bin')
+      ensureSecureDir(binDir)
+      const finalBin = join(binDir, binName)
+      assertNotSymlink(finalBin)
+      try {
+        await this.onBeforeInstall(spec.id)
+      } catch {}
+      if (process.platform !== 'win32') {
+        chmodSync(extractedBin, 0o755)
+      }
+      try {
+        renameSync(extractedBin, finalBin)
+      } catch (err) {
+        if (err?.code === 'EXDEV') {
+          copyFileSync(extractedBin, finalBin)
+          try { unlinkSync(extractedBin) } catch {}
+        } else {
+          throw err
+        }
+      }
+      if (process.platform !== 'win32') {
+        chmodSync(finalBin, 0o755)
+      }
+      writeJsonAtomicSecure(join(targetDir, 'manifest.json'), {
+        version: manifest.version,
+        installedAt: new Date().toISOString(),
+      })
+      return manifest.version
+    } finally {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true })
+      } catch {}
+    }
+  }
+
   async installOrUpdateAgent(agentId, { action = 'install', trigger = 'manual' } = {}) {
     const spec = getAgentLifecycleSpec(agentId)
     if (!spec) {
       throw createPublicError('未找到指定的智能体', 'USAGE')
     }
-    if (!spec.supportsAutoInstall || spec.strategy !== 'npm' || !spec.npmPackage) {
+    const canInstallNpm = spec.strategy === 'npm' && Boolean(spec.npmPackage)
+    const canInstallAntigravity = spec.strategy === 'antigravity-cli'
+    if (!spec.supportsAutoInstall || (!canInstallNpm && !canInstallAntigravity)) {
       throw createPublicError(
         spec.manualGuide?.zh || `${spec.name} 需通过官方安装器完成安装`,
         'UNSUPPORTED',
@@ -970,22 +1239,34 @@ export class AgentManager {
 
     const targetDir = managedAgentDir(spec.id)
     try {
-      await this._runNpmInstall(spec, targetDir, {
-        signal: controller.signal,
-        onPhase: updateProgress,
-      })
+      let installedManifestVersion = null
+      if (spec.strategy === 'antigravity-cli') {
+        installedManifestVersion = await this._runAntigravityInstall(spec, targetDir, {
+          signal: controller.signal,
+          onPhase: updateProgress,
+        })
+      } else {
+        await this._runNpmInstall(spec, targetDir, {
+          signal: controller.signal,
+          onPhase: updateProgress,
+        })
+      }
 
       updateProgress('verifying', 90, `正在核验 ${spec.name} 版本与模型能力…`)
 
       const resolvedBin = resolveManagedAgentBinary(spec.id, spec.binaryNames)
-      if (!resolvedBin && !this._runNpmInstallFn) {
+      const hasCustomInstaller =
+        spec.strategy === 'antigravity-cli' ? Boolean(this._runAntigravityInstallFn) : Boolean(this._runNpmInstallFn)
+      if (!resolvedBin && !hasCustomInstaller) {
         throw createPublicError(`${spec.name} 安装完成但未找到可执行入口，请重试`, 'AGENT_ERROR')
       }
 
       this.invalidateVersionCache(spec.id)
       const installedVersion =
         readManagedAgentPackageVersion(spec.id) ||
-        (resolvedBin ? await this._probeVersionFn(resolvedBin) : null)
+        readManagedBinaryVersion(spec.id) ||
+        installedManifestVersion ||
+        (resolvedBin && spec.id !== 'antigravity' ? await this._probeVersionFn(resolvedBin) : null)
 
       const finishedAt = new Date().toISOString()
       const prev = this.state.agents[spec.id] || {}

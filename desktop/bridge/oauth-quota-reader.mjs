@@ -11,25 +11,35 @@ import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { parse as parseToml } from 'smol-toml'
+import { hsocialHome } from '../../dist/core/paths.js'
 
 const execFileAsync = promisify(execFile)
 const QUOTA_CACHE_TTL_MS = 45_000
 const PROVIDER_TIMEOUT_MS = 8_500
 
-function buildCliEnv(homeDir) {
-  const existing = String(process.env.PATH || process.env.Path || '')
-  const extra = process.platform === 'win32'
+function agySearchDirs(homeDir) {
+  const managedBin = join(hsocialHome(), 'agents', 'managed', 'antigravity', 'bin')
+  return (process.platform === 'win32'
     ? [
+        managedBin,
         join(homeDir, '.local', 'bin'),
-        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'agy', 'bin') : '',
         process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin') : '',
+        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
       ]
     : [
+        managedBin,
         join(homeDir, '.local', 'bin'),
         '/opt/homebrew/bin',
         '/usr/local/bin',
         '/Applications/Antigravity.app/Contents/Resources/app/bin',
       ]
+  ).filter(Boolean)
+}
+
+function buildCliEnv(homeDir) {
+  const existing = String(process.env.PATH || process.env.Path || '')
+  const extra = agySearchDirs(homeDir)
   const merged = [...new Set([...existing.split(delimiter), ...extra].filter(Boolean))].join(delimiter)
   return {
     ...process.env,
@@ -42,19 +52,7 @@ function buildCliEnv(homeDir) {
 function resolveAgyBinary(homeDir, explicitEnv = process.env.HSOCIAL_AGY_BIN) {
   if (explicitEnv && String(explicitEnv).trim()) return String(explicitEnv).trim()
   const names = process.platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy']
-  const dirs = process.platform === 'win32'
-    ? [
-        join(homeDir, '.local', 'bin'),
-        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin') : '',
-        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
-      ]
-    : [
-        join(homeDir, '.local', 'bin'),
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-        '/Applications/Antigravity.app/Contents/Resources/app/bin',
-      ]
-  for (const dir of dirs.filter(Boolean)) {
+  for (const dir of agySearchDirs(homeDir)) {
     for (const name of names) {
       const candidate = join(dir, name)
       if (existsSync(candidate)) return candidate
@@ -445,11 +443,45 @@ export class OAuthQuotaReader {
     this.fetchImpl = fetchImpl
     this.cache = null
     this.cacheAt = 0
+    this._agyCache = null
+    this._agyCacheAt = 0
+    this._agyInflight = null
   }
 
   invalidate() {
     this.cache = null
     this.cacheAt = 0
+    this._agyCache = null
+    this._agyCacheAt = 0
+  }
+
+  async readAntigravity({ forceRefresh = false } = {}) {
+    const now = Date.now()
+    if (!forceRefresh) {
+      if (this.cache && now - this.cacheAt < QUOTA_CACHE_TTL_MS) {
+        const cached = this.cache.providers?.find((p) => p.agentId === 'antigravity')
+        if (cached) return cached
+      }
+      if (this._agyCache && now - this._agyCacheAt < QUOTA_CACHE_TTL_MS) {
+        return this._agyCache
+      }
+    }
+    if (this._agyInflight && !forceRefresh) return this._agyInflight
+    const run = this._readAntigravity(now).then((res) => {
+      this._agyCache = res
+      this._agyCacheAt = Date.now()
+      if (this.cache?.providers) {
+        this.cache = {
+          ...this.cache,
+          providers: this.cache.providers.map((p) => (p.agentId === 'antigravity' ? res : p)),
+        }
+      }
+      return res
+    }).finally(() => {
+      if (this._agyInflight === run) this._agyInflight = null
+    })
+    this._agyInflight = run
+    return run
   }
 
   async getAll({ forceRefresh = false } = {}) {

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { AgentLogin, readPrompt } from '../bridge/agent-login.mjs'
+import { createAgentLogin, readAccountLabel } from '../bridge/agent-signin.mjs'
 import { runCodexServer } from '../bridge/codex-app-server.mjs'
 import { MemoryStore } from '../bridge/memory-store.mjs'
 import { pickModel, ProviderSwitch } from '../bridge/provider-switch.mjs'
@@ -87,7 +88,7 @@ test('signing in: the pasted code reaches the command, and only a real sign-in c
   let child, signed = false
   const done = []
   const login = new AgentLogin({
-    resolveBinary: async () => '/bin/claude', signedIn: async () => signed, onSignedIn: async (id) => done.push(id),
+    resolveBinary: async () => '/bin/claude', signedIn: async () => signed, accountLabel: async () => 'alice@example.com', onSignedIn: async (id) => done.push(id),
     spawn: (_bin, args) => { child = fakeChild(); child.args = args; setTimeout(() => child.stdout.write('https://claude.ai/oauth/authorize?a=1\nPaste code: '), 10); return child },
   })
   await assert.rejects(login.start('gemini'), /API Key/)
@@ -106,12 +107,48 @@ test('signing in: the pasted code reaches the command, and only a real sign-in c
   child.end(0)
   await new Promise((r) => setTimeout(r, 10))
   const last = await login.status('claude-code')
-  assert.deepEqual([last.state, last.url, last.signedIn, done], ['done', null, true, ['claude-code']])
+  assert.deepEqual([last.state, last.url, last.signedIn, last.account, done], ['done', null, true, 'alice@example.com', ['claude-code']])
 
   await login.start('codex', { remote: true })
   assert.deepEqual(child.args, ['login', '--device-auth'])
   assert.equal(login.cancel('codex').state, 'idle')
   assert.equal(child.killed, 1)
+})
+
+test('readAccountLabel extracts safe non-secret account identifiers for Antigravity, Claude, and Codex', async (t) => {
+  const dir = await temp(t)
+  await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'claude@example.com' } }))
+  await mkdir(join(dir, '.codex'), { recursive: true })
+  const jwtPayload = Buffer.from(JSON.stringify({ email: 'codex@example.com' })).toString('base64url')
+  await writeFile(join(dir, '.codex', 'auth.json'), JSON.stringify({ tokens: { id_token: `hdr.${jwtPayload}.sig`, access_token: 'secret-never-returned' } }))
+  await mkdir(join(dir, 'Library', 'Application Support', 'Antigravity'), { recursive: true })
+  await writeFile(join(dir, 'Library', 'Application Support', 'Antigravity', 'app_storage.json'), JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'agy@gmail.com' }))
+  await mkdir(join(dir, 'AppData', 'Roaming', 'Antigravity'), { recursive: true })
+  await writeFile(join(dir, 'AppData', 'Roaming', 'Antigravity', 'app_storage.json'), JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'winagy@gmail.com' }))
+
+  assert.equal(await readAccountLabel('claude-code', { home: dir, env: {} }), 'claude@example.com')
+  assert.equal(await readAccountLabel('codex', { home: dir, env: {} }), 'codex@example.com')
+  assert.equal(await readAccountLabel('antigravity', { home: dir, env: {}, platform: 'darwin' }), 'agy@gmail.com')
+  assert.equal(await readAccountLabel('antigravity', { home: dir, env: {}, platform: 'win32' }), 'winagy@gmail.com')
+  assert.equal(await readAccountLabel('kimi', { home: dir, env: {} }), null)
+
+  let quotaCalls = 0
+  let quotaStatus = 'ok'
+  const agyLogin = createAgentLogin({
+    acpHost: { agentBinary: () => '/fake/agy', spawnAgent: () => fakeChild(), onAgentConfigChanged() {} },
+    providerSwitch: { active: async () => false, use: async () => {} },
+    getQuotaReader: () => ({
+      invalidate() {},
+      async readAntigravity() { quotaCalls += 1; return { agentId: 'antigravity', status: quotaStatus } },
+    }),
+  })
+  const st1 = await agyLogin.status('antigravity')
+  assert.equal(st1.signedIn, true)
+  assert.equal(quotaCalls, 1)
+  quotaStatus = 'needs_login'
+  const st2 = await agyLogin.status('antigravity')
+  assert.equal(st2.signedIn, false)
+  assert.equal(st2.account, null)
 })
 
 test('memory: shared, deduplicated, scoped to a project, never a secret', async (t) => {

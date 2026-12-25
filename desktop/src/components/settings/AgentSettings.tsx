@@ -1,5 +1,5 @@
 import { ExternalLink, KeyRound, Loader2, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { openExternalUrl, subscribeEvents } from '../../lib/api'
 import { workspaceRpc, type ExecutionWorkspace } from '../../lib/execution'
 import { useDesktopI18n } from '../../lib/i18n'
@@ -8,7 +8,7 @@ import { AgentMark } from '../AgentMark'
 import { Block, Card, Row, Segmented, Toggle } from './kit'
 
 type Toast = (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
-type Login = { state: 'idle' | 'waiting' | 'done' | 'error'; url?: string | null; code?: string | null; paste?: boolean; error?: string | null; supported?: boolean; signedIn?: boolean | null }
+type Login = { state: 'idle' | 'waiting' | 'done' | 'error'; url?: string | null; code?: string | null; paste?: boolean; error?: string | null; supported?: boolean; signedIn?: boolean | null; account?: string | null }
 const text = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /** Signs an agent in to its official account — and doubles as the unified Official Route card when switchable. */
@@ -61,6 +61,19 @@ export function AgentAccount({
 
   const canLogin = Boolean(login?.supported)
   const windows = quota?.windows ?? []
+  const isSignedIn = Boolean(login?.signedIn || (quota?.authMode === 'oauth' && (quota?.status === 'ok' || quota?.status === 'connected_no_window')))
+  const accountLabel = isSignedIn ? (login?.account?.trim() || null) : null
+  const refreshedForQuotaRef = useRef('')
+
+  useEffect(() => {
+    const key = `${hostId}:${agent.id}`
+    if (locked || !isSignedIn || login === null || login.signedIn === true || refreshedForQuotaRef.current === key) return
+    refreshedForQuotaRef.current = key
+    let live = true
+    void call('status').then((next) => { if (live) setLogin(next) }).catch(() => {})
+    return () => { live = false }
+  }, [agent.id, call, hostId, isSignedIn, locked, login])
+
   if (!switchable && !canLogin && !windows.length) return null
 
   const run = async (work: () => Promise<Login>) => {
@@ -81,7 +94,7 @@ export function AgentAccount({
     ? (login.error || t('登录失败', 'Sign-in failed'))
     : waiting
       ? t('在打开的网页里登录，完成后这里会自动更新。', 'Sign in on the page that opened. This updates by itself.')
-      : login?.signedIn
+      : isSignedIn
         ? (usesProvider
           ? t('官方账号已登录（当前走下方供应商，不消耗官方额度）', 'Signed in (a provider below is active; official quota is unused)')
           : t('官方账号已登录，直接使用智能体自带订阅与额度', 'Signed in with your official subscription and quota'))
@@ -131,19 +144,20 @@ export function AgentAccount({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate font-medium">{t('官方账号', 'Official account')}</span>
               {canLogin && (
-                <span className={`prov-tag ${login?.signedIn ? 'prov-tag-ok' : ''}`}>
-                  {login?.signedIn ? t('已登录', 'Signed in') : t('未登录', 'Not signed in')}
+                <span className={`prov-tag ${isSignedIn ? 'prov-tag-ok' : ''}`}>
+                  {isSignedIn ? t('已登录', 'Signed in') : t('未登录', 'Not signed in')}
                 </span>
               )}
+              {accountLabel && <span className="font-mono-code truncate text-[12px] text-[var(--text-secondary)]">{accountLabel}</span>}
             </div>
             <div className="prov-detail">{detail}</div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {canLogin && (waiting
               ? <button type="button" className="hs-btn-surface h-7.5 px-2.5 text-[12px]" onClick={() => void run(() => call('cancel'))}>{t('取消', 'Cancel')}</button>
-              : <button type="button" className={`${login?.signedIn ? 'hs-btn-surface' : 'hs-btn-primary'} inline-flex h-7.5 items-center gap-1 px-2.5 text-[12px]`} disabled={busy || locked} onClick={() => void start()}>
+              : <button type="button" className={`${isSignedIn ? 'hs-btn-surface' : 'hs-btn-primary'} inline-flex h-7.5 items-center gap-1 px-2.5 text-[12px]`} disabled={busy || locked} onClick={() => void start()}>
                   {busy && <Loader2 size={12} className="animate-spin" />}
-                  {login?.signedIn ? t('换号', 'Switch') : t('登录', 'Sign in')}
+                  {isSignedIn ? t('换号', 'Switch') : t('登录', 'Sign in')}
                 </button>
             )}
             {isOfficialActive ? (
@@ -162,10 +176,10 @@ export function AgentAccount({
   }
 
   return <div className="mb-3.5"><Card>
-    <Row title={t('登录官方账号', 'Sign in to the official account')} icon={<KeyRound size={16} className="text-[var(--icon-default)]" />} detail={detail}>
+    <Row title={isSignedIn ? (accountLabel ? t(`官方账号 · ${accountLabel}`, `Official account · ${accountLabel}`) : t('官方账号已登录', 'Official account signed in')) : t('登录官方账号', 'Sign in to the official account')} icon={<KeyRound size={16} className="text-[var(--icon-default)]" />} detail={detail}>
       {canLogin && (waiting ? <button type="button" className="hs-btn-surface h-7.5 px-3 text-[12.5px]" onClick={() => void run(() => call('cancel'))}>{t('取消', 'Cancel')}</button>
-        : <button type="button" className={`${login?.signedIn ? 'hs-btn-surface' : 'hs-btn-primary'} inline-flex h-7.5 items-center gap-1.5 px-3 text-[12.5px]`} disabled={busy || locked} onClick={() => void start()}>
-          {busy && <Loader2 size={13} className="animate-spin" />}{login?.signedIn ? t('换个账号', 'Switch account') : t('登录', 'Sign in')}</button>)}
+        : <button type="button" className={`${isSignedIn ? 'hs-btn-surface' : 'hs-btn-primary'} inline-flex h-7.5 items-center gap-1.5 px-3 text-[12.5px]`} disabled={busy || locked} onClick={() => void start()}>
+          {busy && <Loader2 size={13} className="animate-spin" />}{isSignedIn ? t('换个账号', 'Switch account') : t('登录', 'Sign in')}</button>)}
     </Row>
     {waitingPanel}
     {quotaStrip}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { AcpHost } from '../bridge/acp-host.mjs'
+import { AcpHost, resolveBinary } from '../bridge/acp-host.mjs'
 import { DashboardStore } from '../bridge/dashboard-store.mjs'
 import {
   AGENT_LIFECYCLE_CATALOG,
@@ -16,6 +16,8 @@ import {
   parseSemver,
   probeBinaryVersion,
   readManagedAgentPackageVersion,
+  readManagedBinaryVersion,
+  resolveAntigravityPlatform,
   resolveManagedAgentBinary,
 } from '../bridge/agent-manager.mjs'
 
@@ -94,9 +96,8 @@ test('AgentManager: isolated install, single-flight lock, busy guard, cancellati
       },
     })
 
-    // 1. Strict allowlist rejects unknown & manual-only agents
+    // 1. Strict allowlist rejects unknown agents
     await assert.rejects(() => manager.installOrUpdateAgent('evil-pkg;rm -rf /'), (err) => err?.code === 'USAGE')
-    await assert.rejects(() => manager.installOrUpdateAgent('antigravity'), (err) => err?.code === 'UNSUPPORTED')
 
     // 2. Managed install creates binary inside isolated ~/.hsocial/agents/managed/codex & reads version
     const installRes = await manager.installOrUpdateAgent('codex', { action: 'install', trigger: 'manual' })
@@ -303,13 +304,15 @@ test('Bridge HTTP RPC: acp.agents lifecycle metadata, acp.updateAgentSettings, o
     assert.equal(obSaved.data.onboarding.completed, true)
     assert.equal(obSaved.data.onboarding.lastStep, 3)
 
-    // 4. acp.installAgent strictly rejects non-allowlisted / manual-only agents with public error code
+    const antigravity = agentsRes.data.agents.find((a) => a.id === 'antigravity')
+    assert.ok(antigravity)
+    assert.equal(antigravity.supportsAutoInstall, true)
+    assert.equal(antigravity.supportsAutoUpdate, true)
+
+    // 4. acp.installAgent strictly rejects non-allowlisted agents with public error code
     const badInstall = await rpcRaw('acp.installAgent', { agentId: 'bad-id' })
     assert.equal(badInstall.ok, false)
     assert.equal(badInstall.error.code, 'USAGE')
-    const manualInstall = await rpcRaw('acp.installAgent', { agentId: 'antigravity' })
-    assert.equal(manualInstall.ok, false)
-    assert.equal(manualInstall.error.code, 'UNSUPPORTED')
   } finally {
     try {
       serverProc.kill('SIGTERM')
@@ -480,6 +483,134 @@ test('Transactional & Lifecycle Safeguards: queue ceiling, atomic deleteSession 
     mgr.dispose()
   } finally {
     await host.dispose().catch(() => {})
+    if (prevHome === undefined) delete process.env.HSOCIAL_HOME
+    else process.env.HSOCIAL_HOME = prevHome
+    try {
+      rmSync(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } catch {}
+  }
+})
+
+test('Antigravity CLI resolution on Windows checks %LOCALAPPDATA%\\agy\\bin and %LOCALAPPDATA%\\Programs\\Antigravity\\bin even without PATH', () => {
+  const env = {
+    APPDATA: 'C:\\Users\\demo\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local',
+    PATH: 'C:\\Windows\\System32',
+  }
+  const home = 'C:\\Users\\demo'
+
+  assert.equal(
+    resolveBinary(['agy'], {
+      platform: 'win32',
+      env,
+      home,
+      exists: (p) => p === 'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe',
+    }),
+    'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe',
+  )
+
+  assert.equal(
+    resolveBinary(['agy'], {
+      platform: 'win32',
+      env,
+      home,
+      exists: (p) => p === 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.cmd',
+    }),
+    'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.cmd',
+  )
+
+  assert.equal(resolveAntigravityPlatform('win32', 'x64'), 'windows_amd64')
+  assert.equal(resolveAntigravityPlatform('win32', 'arm64'), 'windows_arm64')
+  assert.equal(resolveAntigravityPlatform('darwin', 'arm64'), 'darwin_arm64')
+  assert.equal(resolveAntigravityPlatform('darwin', 'x64'), 'darwin_amd64')
+  assert.equal(resolveAntigravityPlatform('linux', 'x64'), 'linux_amd64')
+  assert.equal(resolveAntigravityPlatform('linux', 'arm64'), 'linux_arm64')
+
+  assert.equal(AGENT_LIFECYCLE_CATALOG.antigravity.supportsAutoInstall, true)
+  assert.equal(AGENT_LIFECYCLE_CATALOG.antigravity.supportsAutoUpdate, true)
+  assert.match(AGENT_LIFECYCLE_CATALOG.antigravity.homepage, /tab=cli/)
+  assert.match(AGENT_LIFECYCLE_CATALOG.antigravity.manualGuide.zh, /Antigravity CLI/)
+  assert.match(AGENT_LIFECYCLE_CATALOG.antigravity.manualGuide.en, /Antigravity CLI/)
+})
+
+test('Antigravity CLI one-click install, manifest validation, and managed auto-update lifecycle', async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), 'hsocial-agy-mgr-'))
+  const prevHome = process.env.HSOCIAL_HOME
+  process.env.HSOCIAL_HOME = tempHome
+
+  const writeFakeAgyManaged = (version) => {
+    const dir = managedAgentDir('antigravity')
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const binPath = join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy')
+    writeFileSync(binPath, process.platform === 'win32' ? 'MZ' : '#!/bin/sh\necho ok\n', { mode: 0o755 })
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ version }), 'utf8')
+    return binPath
+  }
+
+  try {
+    let manifestResp = {
+      version: '1.6.3',
+      url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3/windows-x64/cli_windows_x64.exe',
+      sha512: 'a'.repeat(128),
+    }
+    const installVersions = []
+    const mgr = new AgentManager({
+      skipAutoSchedule: true,
+      fetchAntigravityManifestFn: async () => manifestResp,
+      runAntigravityInstallFn: async ({ onPhase }) => {
+        onPhase('downloading', 40, '正在下载 Google Antigravity')
+        const ver = manifestResp.version
+        installVersions.push(ver)
+        writeFakeAgyManaged(ver)
+        return ver
+      },
+      probeVersionFn: async () => {
+        throw new Error('must not spawn agy --version')
+      },
+    })
+
+    // 1. One-click install places managed binary + manifest.json & reads version without spawning
+    const res = await mgr.installOrUpdateAgent('antigravity', { action: 'install', trigger: 'manual' })
+    assert.equal(res.ok, true)
+    assert.equal(res.installedVersion, '1.6.3')
+    const binPath = resolveManagedAgentBinary('antigravity')
+    assert.ok(binPath && binPath.includes(join('agents', 'managed', 'antigravity', 'bin')))
+    assert.equal(readManagedBinaryVersion('antigravity'), '1.6.3')
+    assert.equal(await mgr.detectInstalledVersion('antigravity', binPath, 'managed'), '1.6.3')
+    assert.equal(await mgr.detectInstalledVersion('antigravity', '/usr/local/bin/agy', 'system'), null)
+
+    // 2. checkUpdates + runAutoUpdateCycle upgrades managed antigravity when newer manifest ships
+    manifestResp = {
+      version: '1.6.4',
+      url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4/windows-x64/cli_windows_x64.exe',
+      sha512: 'b'.repeat(128),
+    }
+    const chk = await mgr.checkUpdates({ force: true, installedAgentIds: ['antigravity'] })
+    assert.equal(chk.checked, true)
+    assert.equal(chk.versions.antigravity, '1.6.4')
+
+    const sysCycle = await mgr.runAutoUpdateCycle(async () => ({
+      agents: [{ id: 'antigravity', installed: true, binary: '/usr/local/bin/agy', installSource: 'system' }],
+    }))
+    assert.equal(sysCycle.updated.length, 0, '系统安装版 agy 自行更新，hsocial 不得越权覆盖')
+
+    const managedCycle = await mgr.runAutoUpdateCycle(async () => ({
+      agents: [{ id: 'antigravity', installed: true, binary: binPath, installSource: 'managed' }],
+    }))
+    assert.deepEqual(managedCycle.updated, [{ agentId: 'antigravity', version: '1.6.4' }])
+    assert.equal(readManagedBinaryVersion('antigravity'), '1.6.4')
+    assert.deepEqual(installVersions, ['1.6.3', '1.6.4'])
+
+    // 3. Untrusted manifest artifact host is rejected before download
+    manifestResp = {
+      version: '1.6.5',
+      url: 'https://evil.example.com/agy.exe',
+      sha512: 'c'.repeat(128),
+    }
+    await assert.rejects(() => mgr._fetchAntigravityManifest(), (err) => err?.code === 'AGENT_INSTALL_FAILED')
+    mgr.dispose()
+  } finally {
     if (prevHome === undefined) delete process.env.HSOCIAL_HOME
     else process.env.HSOCIAL_HOME = prevHome
     try {

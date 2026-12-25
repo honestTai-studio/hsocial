@@ -27,8 +27,8 @@ export function readPrompt(output) {
 }
 
 export class AgentLogin {
-  constructor({ resolveBinary, env = () => process.env, signedIn = async () => null, onSignedIn = async () => {}, spawn = nodeSpawn, limitMs = LIMIT_MS }) {
-    Object.assign(this, { resolveBinary, env, signedIn, onSignedIn, spawn, limitMs })
+  constructor({ resolveBinary, env = () => process.env, signedIn = async () => null, accountLabel = async () => null, onSignedIn = async () => {}, spawn = nodeSpawn, limitMs = LIMIT_MS }) {
+    Object.assign(this, { resolveBinary, env, signedIn, accountLabel, onSignedIn, spawn, limitMs })
     this.jobs = new Map()
   }
 
@@ -60,7 +60,7 @@ export class AgentLogin {
     child.once('close', async (exit) => {
       if (job.state !== 'waiting') return
       // The exit code alone is not proof: some commands also end with 0 when the user cancels.
-      const ok = exit === 0 && await this.signedIn(agentId).catch(() => null) !== false
+      const ok = exit === 0 && await this.signedIn(agentId, { refresh: true }).catch(() => null) !== false
       if (job.state !== 'waiting') return
       if (!ok) return this._end(job, 'error', '没有登录成功，请重试')
       try { await this.onSignedIn(agentId) } catch {}
@@ -72,7 +72,9 @@ export class AgentLogin {
   }
 
   async status(agentId) {
-    return { ...this._view(agentId), supported: canSignIn(agentId), signedIn: await this.signedIn(agentId).catch(() => null) }
+    const signedIn = await this.signedIn(agentId, { refresh: false }).catch(() => null)
+    const account = signedIn ? ((await this.accountLabel(agentId).catch(() => null)) || null) : null
+    return { ...this._view(agentId), supported: canSignIn(agentId), signedIn, account }
   }
 
   /** The one-time code a sign-in page shows at the end, for commands that ask for it. */

@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import http from 'node:http'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, posix, resolve, sep, win32 } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -992,36 +992,47 @@ export function parseElicitationToQuestions(params) {
   }
 }
 
-function resolveBinary(names) {
-  const home = homedir()
-  const isWin = process.platform === 'win32'
-  const appData = process.env.APPDATA || ''
-  const localAppData = process.env.LOCALAPPDATA || ''
-  const rawPath = process.env.PATH || process.env.Path || ''
+export function resolveBinary(
+  names,
+  {
+    platform = process.platform,
+    env = process.env,
+    home = homedir(),
+    exists = existsSync,
+  } = {},
+) {
+  const isWin = platform === 'win32'
+  const pathImpl = isWin ? win32 : posix
+  const appData = env?.APPDATA || ''
+  const localAppData = env?.LOCALAPPDATA || ''
+  const rawPath = env?.PATH || env?.Path || ''
   const dirs = isWin
     ? [
-        appData ? join(appData, 'npm') : '',
-        join(home, '.local', 'bin'),
-        join(home, '.kimi-code', 'bin'),
-        join(home, '.opencode', 'bin'),
-        localAppData ? join(localAppData, 'Programs') : '',
-        ...rawPath.split(delimiter),
+        appData ? pathImpl.join(appData, 'npm') : '',
+        pathImpl.join(home, '.local', 'bin'),
+        pathImpl.join(home, '.kimi-code', 'bin'),
+        pathImpl.join(home, '.opencode', 'bin'),
+        localAppData ? pathImpl.join(localAppData, 'agy', 'bin') : '',
+        localAppData ? pathImpl.join(localAppData, 'Programs', 'Antigravity', 'bin') : '',
+        localAppData ? pathImpl.join(localAppData, 'Programs') : '',
+        ...rawPath.split(pathImpl.delimiter),
       ].filter(Boolean)
     : [
-        join(home, '.local/bin'),
-        join(home, '.kimi-code/bin'),
-        join(home, '.opencode/bin'),
+        pathImpl.join(home, '.local/bin'),
+        pathImpl.join(home, '.kimi-code/bin'),
+        pathImpl.join(home, '.opencode/bin'),
         '/opt/homebrew/bin',
         '/usr/local/bin',
-        ...rawPath.split(delimiter),
+        '/Applications/Antigravity.app/Contents/Resources/app/bin',
+        ...rawPath.split(pathImpl.delimiter),
       ].filter(Boolean)
 
   const exts = isWin ? ['.exe', '.cmd', '.bat', ''] : ['']
   for (const name of names) {
     for (const dir of dirs) {
       for (const ext of exts) {
-        const candidate = join(dir, `${name}${ext}`)
-        if (existsSync(candidate)) return candidate
+        const candidate = pathImpl.join(dir, `${name}${ext}`)
+        if (exists(candidate)) return candidate
       }
     }
   }
