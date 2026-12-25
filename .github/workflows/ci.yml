@@ -3,8 +3,34 @@ name: ci
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'README*.md'
+      - 'CHANGELOG.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'llms.txt'
+      - 'docs/**'
+      - 'website/**'
+      - 'desktop/README*.md'
+      - 'deploy/linux-node/README*.md'
   pull_request:
+    paths-ignore:
+      - 'README*.md'
+      - 'CHANGELOG.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'llms.txt'
+      - 'docs/**'
+      - 'website/**'
+      - 'desktop/README*.md'
+      - 'deploy/linux-node/README*.md'
   workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -17,6 +43,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node: [22, 24, 26]
+        exclude:
+          # Keep hosted macOS runner concurrency within GitHub capacity limits
+          - { os: macos-latest, node: 22 }
+          - { os: macos-latest, node: 26 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +85,9 @@ jobs:
       matrix:
         node: [22, 24]
         target: [win32-x64, win32-arm64, darwin-arm64, darwin-x64, linux-x64-gnu, linux-arm64-gnu, linux-x64-musl, linux-arm64-musl]
+        exclude:
+          - { target: darwin-arm64, node: 22 }
+          - { target: darwin-x64, node: 22 }
         include:
           - { target: win32-x64, os: windows-latest }
           - { target: win32-arm64, os: windows-11-arm }

@@ -6,8 +6,10 @@ updates:
       - /desktop
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
     groups:
+      production-dependencies:
+        dependency-type: production
       dev-dependencies:
         dependency-type: development
     ignore:

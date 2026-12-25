@@ -20,6 +20,37 @@
     }
   };
 
+  // Safe inline Markdown renderer for release notes (HTML-escaped first; only https/http links allowed).
+  const renderInlineMd = (raw) => {
+    let out = esc(raw);
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const href = safeUrl(url.replace(/&amp;/g, '&'));
+      return href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+    });
+    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    return out;
+  };
+
+  const parseReleaseNoteBullets = (notes) => {
+    const items = [];
+    let section = '';
+    for (const rawLine of String(notes || '').split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const heading = /^#{1,4}\s+(.+)$/.exec(line);
+      if (heading) {
+        section = heading[1].trim();
+        continue;
+      }
+      if (/^(?:完整变更记录见|Full release history)/i.test(line)) continue;
+      const bullet = line.replace(/^[-*]\s+/, '').trim();
+      if (!bullet) continue;
+      items.push(section && !/^[-*]\s+/.test(rawLine) ? `${section}: ${bullet}` : bullet);
+    }
+    return items;
+  };
+
   let lang = (() => {
     try {
       const qLang = new URLSearchParams(location.search).get('lang');
@@ -50,7 +81,7 @@
   let isoProgress = 0; // 0..4 (4 interactive 3D stations)
 
   const state = {
-    version: DATA.version || '0.6.0',
+    version: DATA.version || '0.7.1',
     repo: DATA.repo || 'honestTai/hsocial',
     sponsorEmail: DATA.sponsorEmail || 'sponsor@hsocial.app',
     sponsors: Array.isArray(DATA.defaultSponsors) ? DATA.defaultSponsors.slice() : [],
@@ -58,7 +89,7 @@
     announcement: { enabled: false, text: '' },
     marketplace: Array.isArray(DATA.defaultMarketplace) ? DATA.defaultMarketplace.slice() : [],
     changelog: Array.isArray(DATA.defaultChangelog) ? DATA.defaultChangelog.slice() : [],
-    github: DATA.github || { stars: null, forks: null, latestTag: '0.6.0', commits: 0, days: [] },
+    github: DATA.github || { stars: null, forks: null, latestTag: '0.7.1', commits: 0, days: [] },
     artifacts: {},
   };
 
@@ -272,7 +303,10 @@
     const macIntel = $('#dl-mac-intel');
     const winExe = $('#dl-win-exe');
     if (macArm) macArm.href = safeUrl(state.artifacts['darwin-arm64']?.installerUrl) || relFallback;
-    if (macIntel) macIntel.href = safeUrl(state.artifacts['darwin-x64']?.installerUrl) || relFallback;
+    if (macIntel) {
+      const intelUrl = safeUrl(state.artifacts['darwin-x64']?.installerUrl);
+      macIntel.href = intelUrl || `https://github.com/${state.repo}#-quick-start`;
+    }
     if (winExe) winExe.href = safeUrl(state.artifacts['win32-x64']?.installerUrl) || relFallback;
     const iosTf = $('#dl-ios-tf');
     if (iosTf && DATA.iosTestFlightUrl) iosTf.href = safeUrl(DATA.iosTestFlightUrl) || iosTf.href;
@@ -536,7 +570,7 @@
           </div>
           <h4>${esc(title)}</h4>
           ${summary ? `<p class="cl-sum">${esc(summary)}</p>` : ''}
-          ${items.length ? `<ul class="cl-bullets">${items.map((it) => `<li>${esc(it)}</li>`).join('')}</ul>` : ''}
+          ${items.length ? `<ul class="cl-bullets">${items.map((it) => `<li>${renderInlineMd(it)}</li>`).join('')}</ul>` : ''}
         </article>`;
       })
       .join('');
@@ -867,18 +901,24 @@
           state.artifacts = b.latestRelease.artifacts || {};
         }
         if (Array.isArray(b.releases) && b.releases.length > 0) {
+          const curated = new Map((Array.isArray(DATA.defaultChangelog) ? DATA.defaultChangelog : []).map((e) => [String(e.version), e]));
           state.changelog = b.releases.map((r) => {
+            const ver = String(r.version || '').replace(/^v/, '');
             const ms = Number(r.pubDate) > 1e12 ? Number(r.pubDate) : Number(r.pubDate) * 1000;
+            const liveDate = Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 10) : '';
+            const preset = curated.get(ver);
+            if (preset) {
+              return { ...preset, date: liveDate || preset.date };
+            }
+            const parsedItems = parseReleaseNoteBullets(r.notes);
             return {
-              version: r.version,
-              date: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 10) : '',
-              title: `Release v${r.version}`,
-              enTitle: `Release v${r.version}`,
+              version: ver,
+              date: liveDate,
+              title: `Release v${ver}`,
+              enTitle: `Release v${ver}`,
               summary: '',
-              items: String(r.notes || '')
-                .split('\n')
-                .map((l) => l.replace(/^[-*]\s*/, '').trim())
-                .filter(Boolean),
+              items: parsedItems,
+              enItems: parsedItems,
             };
           });
         }

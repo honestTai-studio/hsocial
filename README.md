@@ -16,7 +16,7 @@ Check progress, approve actions, or take over the desktop from your iPhone.
 </p>
 
 <p>
-  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=Download%20v0.7.1&color=059669" alt="Latest Release" /></a>
+  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=Download&color=059669" alt="Latest Release" /></a>
   <a href="https://hsocial.app"><img src="https://img.shields.io/badge/Website-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
   <a href="https://testflight.apple.com/join/FnP6fz5z"><img src="https://img.shields.io/badge/iOS-TestFlight%20Beta-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="AGPL-3.0 License" /></a>
@@ -100,7 +100,7 @@ Check progress, approve actions, or take over the desktop from your iPhone.
   <tr>
     <td width="50%" valign="top">
       <h3>📱 Multi-Device Mesh · 24/7 Cloud Assistants &amp; Telemetry</h3>
-      Pair once and link your devices into a private <b>Noise IK / IKpsk1</b> mesh — LAN/Tailscale first, automatic fastest-relay failover across up to 4 self-hosted relays. Deploy a Linux VPS with HTTPS &amp; relay in one step, run 24/7 <b>server personal assistants</b> with Google official Workspace MCP sign-in, routines &amp; mail cards, and watch live <b>CPU / memory / disk</b> right in the sidebar.
+      Pair once and link your devices into a private <b>Noise IK / IKpsk1</b> mesh — LAN/Tailscale first, automatic fastest-relay failover across up to 4 self-hosted relays. Deploy a Linux VPS with HTTPS &amp; relay in one step, run 24/7 <b>server personal assistants</b> with Google official Workspace MCP sign-in (bring your own <a href="docs/en/google-sign-in.md">Google OAuth client</a>), routines &amp; mail cards, and watch live <b>CPU / memory / disk</b> right in the sidebar.
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Live Artifacts, Git, Terminal &amp; Encrypted Transfers</h3>
@@ -185,13 +185,13 @@ flowchart TB
 | Platform | Artifact | Download |
 | --- | --- | --- |
 | **macOS (Apple Silicon)** | `hsocial_0.7.1_macos_aarch64.dmg` (Bilingual Retina Studio DMG) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
-| **macOS (Intel x64)** | `hsocial_0.7.1_macos_x64.dmg` (build from source) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
+| **macOS (Intel x64)** | Build from source (`npx tauri build`) | [Quick Start](#-quick-start) · [Desktop Guide](desktop/README.md) |
 | **Windows (x64)** | `hsocial_0.7.1_windows_x64-setup.exe` (Branded EN/ZH Setup) | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [Website](https://hsocial.app/#download) |
 | **iOS Companion (iPhone)** | TestFlight Public Beta (`0.2.0`) | [Join TestFlight Beta](https://testflight.apple.com/join/FnP6fz5z) · [Website](https://hsocial.app/#download) |
 | **Linux Server / NAS** | Docker Compose / bare-metal `systemd` | [Headless Node Guide](deploy/linux-node/README.md) |
 | **Core CLI & MCP** | Node.js `22 / 24 / 26` | Build from source (`npm ci && npm run build && npm link`) |
 
-> Full release history in [CHANGELOG.md](CHANGELOG.md).
+> **First-launch note**: Verify checksums against `SHA256SUMS.txt` on GitHub Releases. On Windows, click **More info → Run anyway** if SmartScreen prompts for an open-source installer without an EV certificate. See [FAQ](docs/en/faq.md) for macOS/Windows install tips and [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 ---
 

@@ -104,13 +104,14 @@ const jsonLd = {
         description: s.enTagline || s.tagline,
       })),
       featureList: [
-        'Orchestrate 7+ AI Agent engines (Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, OpenCode)',
-        'macOS native 4K/60fps hardware H.264 Remote Desktop (ScreenCaptureKit + VideoToolbox)',
+        'Orchestrate 7+ AI Agent engines (Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, OpenCode) with in-app official sign-in, shared local memory, and machine-wide shared MCP servers',
+        'macOS & Windows 4K/60fps hardware H.264 Remote Desktop (ScreenCaptureKit + VideoToolbox on macOS, standalone Rust DXGI + Media Foundation H.264 host on Windows) plus iPhone screen mirroring',
         'Privacy-first local Voice Input (AVAudioEngine + SFSpeechRecognizer; Web Speech fallback)',
         'Silent macOS background Computer Control (Accessibility + Vision) with hardcoded vault blocklist',
+        '24/7 server personal assistants, one-step Linux VPS & HTTPS relay deployment, Google Workspace MCP support, and live CPU/memory/disk hardware telemetry',
         'One-click Model Provider Switcher with 30+ presets, HRouter & CC Switch import, encrypted remote sync',
         'Live Artifact preview (HTML, PDF, DOCX, XLSX, PPTX, CSV, Markdown) & 64 MiB Noise encrypted transfers',
-        'Noise IK / IKpsk1 end-to-end encrypted multi-device mesh (LAN, Tailscale, optional self-hosted relay)',
+        'Noise IK / IKpsk1 end-to-end encrypted multi-device mesh (LAN, Tailscale, automatic failover across up to 4 self-hosted relays)',
         '26-tool stdio MCP runtime & hot-loadable Plugin SDK (~/.hsocial/plugins/)',
       ],
     },
@@ -300,9 +301,9 @@ const html = `<!doctype html>
   <!-- Schema.org @graph Structured Data (SEO + GEO) -->
   <script type="application/ld+json">${safeJsonLd}</script>
 
-  <link rel="stylesheet" href="style.css?v=4k60v6" />
+  <link rel="stylesheet" href="style.css?v=071" />
   <script>window.__HSOCIAL_SITE__=${safeJson};</script>
-  <script src="app.js?v=4k60v5" defer></script>
+  <script src="app.js?v=071" defer></script>
 </head>
 <body>
   <!-- Optional Live Announcement Ribbon controlled from console.hsocial.app -->
@@ -667,11 +668,11 @@ const html = `<!doctype html>
           <article class="b-card wide" data-feat="remote">
             <div class="b-vis">
               <div class="mini-chips">
-                <span class="mini-chip hi">ScreenCaptureKit + VideoToolbox H.264</span>
+                <span class="mini-chip hi">macOS VideoToolbox · Windows Rust H.264</span>
                 <span class="mini-chip">4K · 60 fps</span>
                 <span class="mini-chip">LAN 60 Mbps / 4G Auto RTT</span>
                 <span class="mini-chip">Multi-Display</span>
-                <span class="mini-chip">iPhone Touch &amp; Gestures</span>
+                <span class="mini-chip">iPhone Control &amp; Mirroring</span>
                 <span class="mini-chip">Noise E2EE</span>
               </div>
             </div>
@@ -761,10 +762,10 @@ const html = `<!doctype html>
           <article class="b-card" data-feat="mesh">
             <div class="b-vis">
               <div class="mini-chips">
-                <span class="mini-chip hi">Noise IK / IKpsk1</span>
-                <span class="mini-chip">LAN / Tailscale</span>
+                <span class="mini-chip hi">Noise IK Mesh · Auto-Failover</span>
+                <span class="mini-chip">24/7 Cloud Assistants</span>
+                <span class="mini-chip">Live CPU / RAM / Disk</span>
                 <span class="mini-chip">26-Tool stdio MCP</span>
-                <span class="mini-chip">Self-Hosted Relay</span>
               </div>
             </div>
             <div class="b-copy">
@@ -846,7 +847,7 @@ const html = `<!doctype html>
             <p data-i18n="download.macDesc">${esc(zh.download.macDesc)}</p>
             <div class="dl-acts">
               <a class="btn btn-dark btn-sm" id="dl-mac-arm" href="${GH}/releases/latest" data-i18n="download.macArm">${esc(zh.download.macArm)}</a>
-              <a class="btn btn-light btn-sm" id="dl-mac-intel" href="${GH}/releases/latest" data-i18n="download.macIntel">${esc(zh.download.macIntel)}</a>
+              <a class="btn btn-light btn-sm" id="dl-mac-intel" href="${GH}#-quick-start" target="_blank" rel="noopener noreferrer" data-i18n="download.macIntel">${esc(zh.download.macIntel)}</a>
             </div>
           </article>
 
@@ -1187,11 +1188,11 @@ const llmsTxt = `# hsocial
 - Full Machine-Readable Guide: ${SITE_URL}/llms-full.txt
 
 ## Key Differentiators
-- **7+ AI Engines & 30+ Model Providers**: Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, OpenCode; one-click presets including HRouter, DeepSeek, OpenRouter, Ollama, and CC Switch import with 0600 local key storage and encrypted remote host sync.
-- **4K / 60fps Hardware Remote Desktop (macOS)**: Apple ScreenCaptureKit + VideoToolbox H.264 with adaptive RTT congestion control (LAN up to 60 Mbps, smooth 4G/5G scaling), multi-display switching, clipboard sync, iPhone gestures, off by default with an instant disconnect switch.
+- **7+ AI Engines, Official Sign-In & 30+ Model Providers**: Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, OpenCode; in-app official sign-in (local & remote), per-agent default models, Codex steering, cross-agent local memory, machine-wide shared MCP servers, and one-click presets including HRouter, DeepSeek, OpenRouter, Ollama, and CC Switch import with 0600 local key storage and encrypted remote host sync.
+- **4K / 60fps Hardware Remote Desktop (macOS & Windows) & iPhone Mirroring**: Apple ScreenCaptureKit + VideoToolbox H.264 on macOS and a standalone native Rust host on Windows (DXGI + GPU NV12 + Media Foundation H.264 with software fallback), with adaptive RTT congestion control, multi-display switching, clipboard sync, iPhone gestures, and view-only iPhone-to-Desktop mirroring — off by default with an instant disconnect switch.
 - **Privacy-First Local Voice Input**: Native macOS AVAudioEngine + SFSpeechRecognizer with live waveform and smart CJK + English punctuation; automatic Web Speech fallback on Windows and Linux.
 - **Silent Background Computer Control (macOS)**: Accessibility + Vision targeting sends events directly to background windows without stealing cursor focus; hardcoded vault blocklist blocks 1Password, Bitwarden, KeePassXC, Keychain, SecurityAgent, and hsocial approval prompts.
-- **Noise IK End-to-End Encrypted Multi-Device Mesh**: Direct LAN and Tailscale connections across Mac, PC, headless Linux nodes, and iPhone, plus an optional self-hosted zero-knowledge WebSocket relay.
+- **Noise IK Multi-Device Mesh, 24/7 Cloud Assistants & Hardware Telemetry**: Pair once to interconnect desktops, 24/7 Linux nodes, and iPhone directly over LAN/Tailscale or up to 4 self-hosted zero-knowledge relays with auto-failover. Deploy a Linux VPS with HTTPS in one step, run cloud personal assistants with Google official Workspace MCP support (BYO OAuth client), and monitor live CPU/memory/disk stats in the sidebar.
 - **Pure Open-Source Core + Hot-Loadable Plugin SDK**: Zero proprietary social platform code in core; install official MCP servers and platform adapters on demand into \`~/.hsocial/plugins/\`.
 
 ## Official Documentation & Links

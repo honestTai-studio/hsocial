@@ -16,7 +16,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD%20v0.7.1&color=059669" alt="最新版本" /></a>
+  <a href="https://github.com/honestTai/hsocial/releases/latest"><img src="https://img.shields.io/github/v/release/honestTai/hsocial?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD&color=059669" alt="最新版本" /></a>
   <a href="https://hsocial.app"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-hsocial.app-111827?style=for-the-badge&logo=googlechrome&logoColor=white" alt="官网" /></a>
   <a href="https://testflight.apple.com/join/FnP6fz5z"><img src="https://img.shields.io/badge/iOS-TestFlight%20%E5%85%AC%E6%B5%8B-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="AGPL-3.0 许可证" /></a>
@@ -100,7 +100,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>📱 全设备 Mesh 组网 · 云端个人助理与硬件监控</h3>
-      一次配对自动互相引荐，连成私有 <b>Noise IK / IKpsk1</b> Mesh 网络；优先 <b>局域网 / Tailscale 直连</b>，跨网在最多 4 个自建零知识中继间自动择优并故障切换。支持<b>一键部署服务器与 HTTPS</b>、7×24 <b>云端个人助理</b>（Google 官方 Workspace MCP + 定时任务 + 发信卡片确认），侧边栏实时展示 <b>CPU / 内存 / 磁盘</b>状态。
+      一次配对自动互相引荐，连成私有 <b>Noise IK / IKpsk1</b> Mesh 网络；优先 <b>局域网 / Tailscale 直连</b>，跨网在最多 4 个自建零知识中继间自动择优并故障切换。支持<b>一键部署服务器与 HTTPS</b>、7×24 <b>云端个人助理</b>（支持接入 <a href="docs/zh-CN/google-sign-in.md">Google 官方 Workspace MCP</a> + 定时任务 + 发信卡片确认），侧边栏实时展示 <b>CPU / 内存 / 磁盘</b>状态。
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Artifact 预览、终端、Git 与端到端文件互传</h3>
@@ -185,13 +185,13 @@ flowchart TB
 | 平台 | 安装包 / 部署方式 | 下载入口 |
 | --- | --- | --- |
 | **macOS（Apple Silicon M 系列）** | `hsocial_0.7.1_macos_aarch64.dmg`（双语 Retina 白瓷工坊安装盘） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
-| **macOS（Intel x64）** | `hsocial_0.7.1_macos_x64.dmg`（可源码自建） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Intel x64）** | 从源码构建（`npx tauri build`） | [快速开始](#-快速开始) · [桌面端指南](desktop/README.zh-CN.md) |
 | **Windows（x64）** | `hsocial_0.7.1_windows_x64-setup.exe`（品牌化中英双语向导） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
 | **iOS 伴侣端（iPhone）** | TestFlight 公开测试版（`0.2.0`） | [加入 TestFlight 公测](https://testflight.apple.com/join/FnP6fz5z) · [官网下载](https://hsocial.app/#download) |
 | **Linux 服务器 / NAS** | Docker Compose / 裸机 `systemd` | [无头节点部署指南](deploy/linux-node/README.zh-CN.md) |
 | **核心 CLI 与 MCP** | Node.js `22 / 24 / 26` | 源码构建（`npm ci && npm run build && npm link`） |
 
-> 完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **首次安装提示**：可在 GitHub Releases 核对 `SHA256SUMS.txt` 完整性。Windows 安装包目前无商业 EV 代码签名，如遇 SmartScreen 弹窗请点击「**更多信息 → 仍要运行**」；更多首次启动说明见 [常见问题](docs/zh-CN/faq.md)，完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

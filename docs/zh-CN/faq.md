@@ -21,4 +21,14 @@
 上游平台触发了频率限制（HTTP `429`）或人机验证。hsocial 已在本地自动开启冷却熔断保护账号，可执行 `hsocial auth health` 查看冷却剩余时间，稍后再试。
 
 ### 电脑控制与远程桌面支持 Windows / Linux 吗？
-核心 CLI、MCP、桌面工作台、Git、终端、内置浏览器、Artifact 预览、文件互传及 Linux 无头节点均跨平台可用；原生**后台窗口控制**与**远程桌面推流**目前仅支持 macOS（需系统「辅助功能」与「录屏与系统录音」权限）。
+- **全平台支持**：核心 CLI、26 工具 MCP、桌面工作台、Git、终端、内置浏览器、Artifact 预览、加密文件互传、设备 Mesh 与 Linux 无头节点均跨平台可用。
+- **4K / 60fps 硬件远程桌面**：现已同时支持 **macOS**（`ScreenCaptureKit + VideoToolbox`）与 **Windows**（独立 Rust 原生被控端：`DXGI + GPU NV12 + Media Foundation H.264` 硬件编码与自动软编回落）作为被控主机，可从 Mac、Windows 和 iPhone 互控，同时支持 **iPhone 投屏到电脑**（只看不可触控）。
+- **后台静默电脑操控**：目前仅支持 **macOS**（依赖系统「辅助功能」与「录屏与系统录音」权限）。
+
+### 为什么首次安装时 Windows SmartScreen 或 macOS 提示安全拦截？
+独立开源构建若尚未附带商业 EV 签名证书或 Apple 公证票据，浏览器下载后可能触发系统首次运行警告。你可以在 GitHub Releases 核对 `SHA256SUMS.txt` 与 Ed25519 签名更新清单确认安装包未被篡改：
+- **Windows**：在 SmartScreen 蓝色弹窗中点击「**更多信息 → 仍要运行**」。
+- **macOS**：若系统拦截打开，可在「**系统设置 → 隐私与安全性**」底部点击「**仍要打开**」（或在核对 `SHA256SUMS.txt` 后执行 `xattr -dr com.apple.quarantine /Applications/hsocial.app`）。
+
+### 为什么点击 Google 登录提示「尚未配置」？
+Google 要求每个分发方注册自己的 Desktop OAuth 客户端（且 Gmail / Drive 读取属于受限权限，面向公众开放需通过 Google 审核）。你可以按 [Google 登录指南](google-sign-in.md) 几分钟内填入自己的客户端凭证启用完整 Google Workspace MCP。
