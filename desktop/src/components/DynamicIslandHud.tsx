@@ -41,9 +41,12 @@ export function DynamicIslandHud() {
   hoveredRef.current = hovered
 
   useEffect(() => {
+    document.documentElement.classList.add('hs-island')
     document.documentElement.style.background = 'transparent'
     document.body.style.background = 'transparent'
     document.body.style.overflow = 'hidden'
+    const rootEl = document.getElementById('root')
+    if (rootEl) rootEl.style.background = 'transparent'
     let active = true
     const offs: Array<() => void> = []
     const on = <T,>(name: string, fn: (payload: T) => void) =>
@@ -106,10 +109,10 @@ export function DynamicIslandHud() {
     if (notice) setBusyId((cur) => (cur === notice.id ? null : cur))
   }, [notice])
 
-  const strip = Math.max(28, geo.topInset)
+  const strip = Math.max(28, Math.round(geo.topInset))
   const open = hovered || (Boolean(item) && item?.id === timedOpenId)
-  const w = open ? OPEN_WIDTH : geo.notchWidth + 170
-  const h = open ? strip + bodyHeight : strip
+  const w = open ? OPEN_WIDTH : Math.round(geo.notchWidth + 170)
+  const h = open ? Math.ceil(strip + bodyHeight) : strip
 
   useLayoutEffect(() => {
     const el = bodyRef.current

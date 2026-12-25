@@ -100,9 +100,13 @@ mod mac {
     }
 
     pub unsafe fn configure(ns_window: *mut AnyObject) {
+        let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
+        let _: () = msg_send![ns_window, setOpaque: false];
+        let _: () = msg_send![ns_window, setBackgroundColor: clear];
         let _: () = msg_send![ns_window, setLevel: LEVEL_ABOVE_MENU_BAR];
         let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOR];
         let _: () = msg_send![ns_window, setHasShadow: false];
+        let _: () = msg_send![ns_window, invalidateShadow];
         let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
         let _: () = msg_send![ns_window, setMovable: false];
         let _: () = msg_send![ns_window, setIgnoresMouseEvents: false];
@@ -177,7 +181,7 @@ fn apply(app: &AppHandle) {
         let size = *store.size.lock().unwrap();
         match unsafe { mac::notch_screen() } {
             Some((geo, frame)) if wanted => {
-                let (w, h) = size.unwrap_or((geo.notch_width + 170.0, geo.top_inset));
+                let (w, h) = size.unwrap_or(((geo.notch_width + 170.0).round(), geo.top_inset.max(28.0).round()));
                 let top = unsafe {
                     mac::place(ns, frame, w, h);
                     mac::show(ns);
@@ -285,8 +289,12 @@ pub async fn island_sync(app: AppHandle, store: State<'_, IslandStore>, payload:
                 .title("hsocial-island")
                 .decorations(false)
                 .transparent(true)
+                .background_color(tauri::window::Color(0, 0, 0, 0))
                 .shadow(false)
                 .resizable(false)
+                .minimizable(false)
+                .maximizable(false)
+                .closable(false)
                 .skip_taskbar(true)
                 .focusable(false)
                 .focused(false)

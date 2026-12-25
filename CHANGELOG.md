@@ -3,6 +3,16 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.4] - 2026-12-25
+
+### Added
+- **Automatic marketplace plugin updates & one-click update UI**: `MarketplaceManager` now detects newer semver releases and same-version SHA-256 hotfixes, automatically updates enabled official marketplace plugins in the background on startup and every 6 hours (with an opt-out toggle in Marketplace, toast notifications via `marketplace:autoUpdated`, single-flight concurrency protection, and automatic rollback to the previous working version if an update fails to load). Added per-card `vOld → vNew` Update buttons, `↑N` badge, and one-click `Update All` in `MarketplaceView`, plus `marketplace.update` / `marketplace.setAutoUpdate` RPCs on desktop and headless Linux daemons.
+- **Clickable external links in inline Markdown & messages**: Added `markdown-inline.ts` tokenizer and `ExternalLinkText` across `SessionView`, `BotsView`, and `MobileView` to safely render bare HTTP(S) URLs, `<url>` autolinks, `www.` links, and standalone code-wrapped URLs as clickable external links.
+
+### Fixed
+- **macOS Dynamic Island white border & corner bleed**: Cleared `#root` background for the `?window=island` HUD from frame 0 (`index.html` pre-paint `hs-island` class + `index.css` transparent `#root` / `color-scheme: dark`), aligned pill dimensions to integer points, and hardened `island.rs` (`WebviewWindowBuilder::background_color(0,0,0,0)`, pure borderless style mask via `minimizable(false)/maximizable(false)/closable(false)`, `setOpaque: false`, `clearColor`, `invalidateShadow`).
+- **Marketplace state persistence on restart**: Added missing `await` calls on `ensureSecurePrivateDir` and `readPrivateJsonStrict` in `MarketplaceManager` so custom registry URLs and plugin auto-update preferences reliably reload across restarts.
+
 ## [0.7.3] - 2026-12-25
 
 ### Added

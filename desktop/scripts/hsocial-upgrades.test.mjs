@@ -26,7 +26,8 @@ import {
 import { WorkbenchManager, parseCodexTomlMcpServers } from '../bridge/workbench-manager.mjs'
 import { WorkspaceTools } from '../bridge/workspace-tools.mjs'
 import { extractPreviewableFilesFromText, resolveChatFileTarget } from '../src/lib/file-preview-utils.ts'
-import { extractLinksFromText, removeLinkFromText, splitTextWithLinks } from '../src/lib/link-utils.ts'
+import { classifyUrl, extractLinksFromText, extractStandaloneExternalUrl, removeLinkFromText, splitTextWithLinks } from '../src/lib/link-utils.ts'
+import { tokenizeInlineMarkdown } from '../src/lib/markdown-inline.ts'
 import { formatQuotedPrompt, parseQuotedUserMessage } from '../src/lib/selection-quote.ts'
 
 test('Chat file routing opens project source files in ProjectInspector and keeps dotfiles/configs out of bottom preview pills', () => {
@@ -541,6 +542,138 @@ test('Composer hyperlink utils classify local dev servers and web URLs accuratel
   const segs = splitTextWithLinks(txt)
   assert.equal(segs.filter((s) => s.kind === 'link').length, 2)
   assert.equal(removeLinkFromText(txt, links[0].raw).includes('127.0.0.1'), false)
+
+  // Balanced parens, curly quotes, ellipsis, and placeholder rejection
+  const wiki = classifyUrl('https://en.wikipedia.org/wiki/TypeScript_(language)).')
+  assert.equal(wiki?.raw, 'https://en.wikipedia.org/wiki/TypeScript_(language)')
+  assert.equal(wiki?.url, 'https://en.wikipedia.org/wiki/TypeScript_(language)')
+
+  const quotedSegs = splitTextWithLinks('参考“https://x.com/Honestn1w/status/2136397356790903045”与 https://x.com/foo…')
+  const quotedLinks = quotedSegs.filter((s) => s.kind === 'link').map((s) => s.link?.url)
+  assert.deepEqual(quotedLinks, [
+    'https://x.com/Honestn1w/status/2136397356790903045',
+    'https://x.com/foo',
+  ])
+  assert.equal(classifyUrl('https://...'), null)
+  assert.equal(classifyUrl('https://example'), null)
+  assert.equal(extractStandaloneExternalUrl('https://x.com/Honestn1w/status/2136397356790903045'), 'https://x.com/Honestn1w/status/2136397356790903045')
+  assert.equal(extractStandaloneExternalUrl('https://api.example.com/v1/{id}'), null)
+  assert.equal(extractStandaloneExternalUrl('https://api.example.com/users/:id'), null)
+  assert.equal(extractStandaloneExternalUrl('https://x.com/...'), null)
+  assert.equal(extractStandaloneExternalUrl('curl https://x.com/foo'), null)
+})
+
+test('Inline Markdown tokenizer turns bare URLs, angle autolinks, www links, and standalone code URLs into clickable external links safely', () => {
+  // Exact Chinese prose pattern: label + fullwidth colon + bare URL (with or without trailing CJK text)
+  const tweetNodes = tokenizeInlineMarkdown('主推文链接：https://x.com/Honestn1w/status/2136397356790903045')
+  assert.deepEqual(tweetNodes, [
+    { kind: 'text', value: '主推文链接：' },
+    {
+      kind: 'autolink',
+      display: 'https://x.com/Honestn1w/status/2136397356790903045',
+      href: 'https://x.com/Honestn1w/status/2136397356790903045',
+    },
+  ])
+  const cjkAttached = tokenizeInlineMarkdown('打开https://x.com/Honestn1w/status/2136397356790903045看看')
+  assert.deepEqual(cjkAttached, [
+    { kind: 'text', value: '打开' },
+    {
+      kind: 'autolink',
+      display: 'https://x.com/Honestn1w/status/2136397356790903045',
+      href: 'https://x.com/Honestn1w/status/2136397356790903045',
+    },
+    { kind: 'text', value: '看看' },
+  ])
+
+  // Surrounding parens + trailing punctuation + balanced Wikipedia parens
+  const wikiNodes = tokenizeInlineMarkdown('详见 (https://en.wikipedia.org/wiki/TypeScript_(language)).')
+  assert.deepEqual(wikiNodes, [
+    { kind: 'text', value: '详见 (' },
+    {
+      kind: 'autolink',
+      display: 'https://en.wikipedia.org/wiki/TypeScript_(language)',
+      href: 'https://en.wikipedia.org/wiki/TypeScript_(language)',
+    },
+    { kind: 'text', value: ').' },
+  ])
+
+  // Angle-bracket autolink & www link
+  const angleAndWww = tokenizeInlineMarkdown('见 <https://hsocial.app/docs> 或 www.github.com/honestTai/hsocial。')
+  assert.deepEqual(angleAndWww, [
+    { kind: 'text', value: '见 ' },
+    { kind: 'autolink', display: 'https://hsocial.app/docs', href: 'https://hsocial.app/docs' },
+    { kind: 'text', value: ' 或 ' },
+    { kind: 'autolink', display: 'www.github.com/honestTai/hsocial', href: 'https://www.github.com/honestTai/hsocial' },
+    { kind: 'text', value: '。' },
+  ])
+
+  // Underscores and tildes inside bare URLs must NOT trigger __bold__ or ~~strike~~
+  const specialUrl = tokenizeInlineMarkdown('https://example.com/a__b__c/~~d~~?x=1&y=2')
+  assert.deepEqual(specialUrl, [
+    {
+      kind: 'autolink',
+      display: 'https://example.com/a__b__c/~~d~~?x=1&y=2',
+      href: 'https://example.com/a__b__c/~~d~~?x=1&y=2',
+    },
+  ])
+
+  // Emphasis wrapping bare URLs and zero-space bold boundaries
+  const boldWrapped = tokenizeInlineMarkdown('**链接：https://x.com/foo**')
+  assert.deepEqual(boldWrapped, [
+    {
+      kind: 'strong',
+      children: [
+        { kind: 'text', value: '链接：' },
+        { kind: 'autolink', display: 'https://x.com/foo', href: 'https://x.com/foo' },
+      ],
+    },
+  ])
+  const tightBold = tokenizeInlineMarkdown('**看这里**https://x.com/foo**结束**')
+  assert.deepEqual(tightBold, [
+    { kind: 'strong', children: [{ kind: 'text', value: '看这里' }] },
+    { kind: 'autolink', display: 'https://x.com/foo', href: 'https://x.com/foo' },
+    { kind: 'strong', children: [{ kind: 'text', value: '结束' }] },
+  ])
+
+  // Backticked standalone URLs vs normal inline code / templates
+  const codeNodes = tokenizeInlineMarkdown('`Honest` `https://x.com/Honestn1w/status/2136397356790903045` `https://api.example.com/{id}`')
+  assert.deepEqual(codeNodes, [
+    { kind: 'code', value: 'Honest' },
+    { kind: 'text', value: ' ' },
+    {
+      kind: 'code',
+      value: 'https://x.com/Honestn1w/status/2136397356790903045',
+      externalUrl: 'https://x.com/Honestn1w/status/2136397356790903045',
+    },
+    { kind: 'text', value: ' ' },
+    { kind: 'code', value: 'https://api.example.com/{id}' },
+  ])
+
+  // Markdown links keep balanced parens and NEVER nest autolinks inside link labels
+  const mdLink = tokenizeInlineMarkdown('[https://x.com/foo](https://en.wikipedia.org/wiki/Rust_(programming_language))')
+  assert.equal(mdLink.length, 1)
+  assert.equal(mdLink[0].kind, 'link')
+  if (mdLink[0].kind === 'link') {
+    assert.equal(mdLink[0].href, 'https://en.wikipedia.org/wiki/Rust_(programming_language)')
+    assert.equal(mdLink[0].isFile, false)
+    assert.deepEqual(mdLink[0].children, [{ kind: 'text', value: 'https://x.com/foo' }])
+  }
+  const codeInLink = tokenizeInlineMarkdown('[`https://x.com/foo`](https://x.com/foo)')
+  assert.equal(codeInLink[0].kind, 'link')
+  if (codeInLink[0].kind === 'link') {
+    assert.deepEqual(codeInLink[0].children, [{ kind: 'code', value: 'https://x.com/foo' }])
+  }
+
+  // Unsafe schemes, false-positive words, and file:// references
+  const unsafe = tokenizeInlineMarkdown('javascript:alert(1) [x](javascript:alert(1)) www.1.2 foohttps://x.com https://...')
+  assert.equal(unsafe.some((n) => n.kind === 'link' || n.kind === 'autolink'), false)
+
+  const fileLink = tokenizeInlineMarkdown('[README](file:///Users/demo/README.md)')
+  assert.equal(fileLink[0].kind, 'link')
+  if (fileLink[0].kind === 'link') {
+    assert.equal(fileLink[0].isFile, true)
+    assert.equal(fileLink[0].href, 'file:///Users/demo/README.md')
+  }
 })
 
 test('Selection-to-reply quote formatter and parser round-trip multiple quotes from AI replies and artifacts cleanly', () => {

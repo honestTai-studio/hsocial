@@ -31,7 +31,7 @@ import {
   X,
   Clock,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode, useLayoutEffect } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, useLayoutEffect } from 'react'
 import { coverImageSrc, exportDatasetFull, openExternalUrl, rpc } from '../lib/api'
 import { useDesktopI18n } from '../lib/i18n'
 import { formatCount, getPlatformVisual } from '../lib/platform-meta'
@@ -62,6 +62,7 @@ import {
 import { groupSteps, summarizeTools, unwrapShellCommand } from '../lib/step-format'
 import { PlanBar, ThinkingBars, ThoughtText, ToolGroup } from '../components/TurnSteps'
 import { extractLinksFromText, splitTextWithLinks } from '../lib/link-utils'
+import { tokenizeInlineMarkdown, type InlineMarkdownNode } from '../lib/markdown-inline'
 import { parseQuotedUserMessage } from '../lib/selection-quote'
 import {
   formatCompactTokens,
@@ -293,67 +294,104 @@ export function groupEntriesIntoBlocks(entries: AcpEntry[], running = false): Th
   return blocks
 }
 
-const INLINE_TOKEN_RE =
-  /(`[^`\n]+`|\[[^\]]+\]\((?:https?:\/\/|file:\/\/)[^\s)]+\)|\*\*(?:(?!\*\*)[\s\S])+\*\*|__(?:(?!__)[\s\S])+__|~~[^~\n]+~~|(?<![*\w])\*[^*\n]+\*(?!\*))/g
+function handleExternalLinkClick(e: ReactMouseEvent<HTMLAnchorElement>, href: string) {
+  e.preventDefault()
+  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+  if (sel && sel.trim().length > 0) return
+  openExternalUrl(href)
+}
 
-function renderInlineFormatting(
-  line: string,
-  depth = 0,
-  onPreviewFile?: (target: string) => void,
-): ReactNode[] {
-  if (!line) return []
-  const cleaned = depth === 0 ? line.replace(/^\s*#{1,6}\s+/, '') : line
-  if (depth > 4) return [<span key="raw">{cleaned}</span>]
-
-  const nodes: ReactNode[] = []
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-  const re = new RegExp(INLINE_TOKEN_RE.source, 'g')
-  let idx = 0
-
-  while ((match = re.exec(cleaned)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(<span key={`t-${idx++}`}>{cleaned.slice(lastIndex, match.index)}</span>)
-    }
-    const token = match[0]
-    if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
-      const innerCode = token.slice(1, -1)
-      if (onPreviewFile && isPreviewableFileReference(innerCode)) {
-        nodes.push(
-          <button
-            key={`fp-${idx++}`}
-            type="button"
-            onClick={() => onPreviewFile(innerCode)}
-            title="点击在右侧预览栏直接渲染查看该文档"
-            className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono-code text-[12px] font-medium transition hover:opacity-85"
-            style={{
-              background: 'var(--fox-soft)',
-              color: 'var(--fox-ink)',
-              boxShadow: '0 0 0 0.5px var(--border-default)',
-            }}
+export function ExternalLinkText({ text, linkColor = 'var(--send)' }: { text: string; linkColor?: string }) {
+  const { t } = useDesktopI18n()
+  const segments = useMemo(() => splitTextWithLinks(text), [text])
+  if (!text) return null
+  if (segments.length === 1 && segments[0].kind === 'text') return <>{text}</>
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.kind === 'link' && seg.link ? (
+          <a
+            key={idx}
+            href={seg.link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t(`在外部浏览器打开 ${seg.link.url}`, `Open ${seg.link.url} in external browser`)}
+            onClick={(e) => handleExternalLinkClick(e, seg.link!.url)}
+            className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+            style={{ color: linkColor }}
           >
-            <FileText size={11.5} className="shrink-0" />
-            <span>{innerCode}</span>
-          </button>,
+            {seg.value}
+            <ExternalLink size={11} aria-hidden="true" className="ml-0.5 inline-block align-[-1.5px] opacity-70" />
+          </a>
+        ) : (
+          <span key={idx}>{seg.value}</span>
+        ),
+      )}
+    </>
+  )
+}
+
+function renderInlineNodes(
+  nodes: InlineMarkdownNode[],
+  onPreviewFile?: (target: string) => void,
+  openExternalTitle?: (href: string) => string,
+  keyPrefix = 'n',
+): ReactNode[] {
+  return nodes.map((node, idx) => {
+    const key = `${keyPrefix}-${idx}`
+    switch (node.kind) {
+      case 'text':
+        return <span key={key}>{node.value}</span>
+      case 'code':
+        if (onPreviewFile && isPreviewableFileReference(node.value)) {
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onPreviewFile(node.value)}
+              title="点击在右侧预览栏直接渲染查看该文档"
+              className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono-code text-[12px] font-medium transition hover:opacity-85"
+              style={{
+                background: 'var(--fox-soft)',
+                color: 'var(--fox-ink)',
+                boxShadow: '0 0 0 0.5px var(--border-default)',
+              }}
+            >
+              <FileText size={11.5} className="shrink-0" />
+              <span>{node.value}</span>
+            </button>
+          )
+        }
+        if (node.externalUrl) {
+          const href = node.externalUrl
+          return (
+            <a
+              key={key}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={openExternalTitle ? openExternalTitle(href) : href}
+              onClick={(e) => handleExternalLinkClick(e, href)}
+              className="hs-code-inline cursor-pointer underline decoration-current/45 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+            >
+              {node.value}
+              <ExternalLink size={11} aria-hidden="true" className="ml-1 inline-block align-[-1.5px] opacity-75" />
+            </a>
+          )
+        }
+        return (
+          <code key={key} className="hs-code-inline">
+            {node.value}
+          </code>
         )
-      } else {
-        nodes.push(
-          <code key={`c-${idx++}`} className="hs-code-inline">
-            {innerCode}
-          </code>,
-        )
-      }
-    } else if (token.startsWith('[')) {
-      const linkMatch = token.match(/^\[([^\]]+)\]\(((?:https?:\/\/|file:\/\/)[^\s)]+)\)$/)
-      if (linkMatch) {
-        const [, label, href] = linkMatch
-        if (href.startsWith('file://')) {
-          if (onPreviewFile && isPreviewableFileReference(href)) {
-            nodes.push(
+      case 'link':
+        if (node.isFile) {
+          if (onPreviewFile && isPreviewableFileReference(node.href)) {
+            return (
               <button
-                key={`flp-${idx++}`}
+                key={key}
                 type="button"
-                onClick={() => onPreviewFile(href)}
+                onClick={() => onPreviewFile(node.href)}
                 title="点击在右侧预览栏直接渲染查看该文档"
                 className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono-code text-[12px] font-medium transition hover:opacity-85"
                 style={{
@@ -363,69 +401,77 @@ function renderInlineFormatting(
                 }}
               >
                 <FileText size={11.5} className="shrink-0" />
-                <span>{label}</span>
-              </button>,
-            )
-          } else {
-            nodes.push(
-              <code key={`fl-${idx++}`} className="hs-code-inline">
-                {label}
-              </code>,
+                <span>{node.label}</span>
+              </button>
             )
           }
-        } else {
-          nodes.push(
-            <a
-              key={`a-${idx++}`}
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => {
-                e.preventDefault()
-                openExternalUrl(href)
-              }}
-              className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80"
-              style={{ color: 'var(--send)' }}
-            >
-              {renderInlineFormatting(label, depth + 1)}
-            </a>,
+          return (
+            <code key={key} className="hs-code-inline">
+              {node.label}
+            </code>
           )
         }
-      } else {
-        nodes.push(<span key={`p-${idx++}`}>{token}</span>)
-      }
-    } else if (
-      ((token.startsWith('**') && token.endsWith('**')) ||
-        (token.startsWith('__') && token.endsWith('__'))) &&
-      token.length >= 4
-    ) {
-      nodes.push(
-        <strong key={`b-${idx++}`} className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-          {renderInlineFormatting(token.slice(2, -2), depth + 1, onPreviewFile)}
-        </strong>,
-      )
-    } else if (token.startsWith('~~') && token.endsWith('~~') && token.length >= 4) {
-      nodes.push(
-        <del key={`s-${idx++}`} className="opacity-65">
-          {renderInlineFormatting(token.slice(2, -2), depth + 1, onPreviewFile)}
-        </del>,
-      )
-    } else if (token.startsWith('*') && token.endsWith('*') && token.length >= 3) {
-      nodes.push(
-        <em key={`i-${idx++}`} className="italic">
-          {renderInlineFormatting(token.slice(1, -1), depth + 1, onPreviewFile)}
-        </em>,
-      )
-    } else {
-      nodes.push(<span key={`u-${idx++}`}>{token}</span>)
+        return (
+          <a
+            key={key}
+            href={node.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={openExternalTitle ? openExternalTitle(node.href) : node.href}
+            onClick={(e) => handleExternalLinkClick(e, node.href)}
+            className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+            style={{ color: 'var(--send)' }}
+          >
+            {renderInlineNodes(node.children, undefined, openExternalTitle, `${key}-c`)}
+            <ExternalLink size={11} aria-hidden="true" className="ml-0.5 inline-block align-[-1.5px] opacity-70" />
+          </a>
+        )
+      case 'autolink':
+        return (
+          <a
+            key={key}
+            href={node.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={openExternalTitle ? openExternalTitle(node.href) : node.href}
+            onClick={(e) => handleExternalLinkClick(e, node.href)}
+            className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+            style={{ color: 'var(--send)' }}
+          >
+            {node.display}
+            <ExternalLink size={11} aria-hidden="true" className="ml-0.5 inline-block align-[-1.5px] opacity-70" />
+          </a>
+        )
+      case 'strong':
+        return (
+          <strong key={key} className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+            {renderInlineNodes(node.children, onPreviewFile, openExternalTitle, `${key}-b`)}
+          </strong>
+        )
+      case 'del':
+        return (
+          <del key={key} className="opacity-65">
+            {renderInlineNodes(node.children, onPreviewFile, openExternalTitle, `${key}-s`)}
+          </del>
+        )
+      case 'em':
+        return (
+          <em key={key} className="italic">
+            {renderInlineNodes(node.children, onPreviewFile, openExternalTitle, `${key}-i`)}
+          </em>
+        )
     }
-    lastIndex = match.index + token.length
-  }
+  })
+}
 
-  if (lastIndex < cleaned.length) {
-    nodes.push(<span key={`t-${idx++}`}>{cleaned.slice(lastIndex)}</span>)
-  }
-  return nodes
+function renderInlineFormatting(
+  line: string,
+  depth = 0,
+  onPreviewFile?: (target: string) => void,
+  openExternalTitle?: (href: string) => string,
+): ReactNode[] {
+  if (!line) return []
+  return renderInlineNodes(tokenizeInlineMarkdown(line, { depth }), onPreviewFile, openExternalTitle)
 }
 
 function parseMarkdownTableRow(line: string): string[] {
@@ -542,6 +588,8 @@ export function HsocialMarkdownProse({
   onPreviewFile?: (target: string) => void
   onRunCommand?: (command: string) => Promise<boolean>
 }) {
+  const { t } = useDesktopI18n()
+  const openExternalTitle = (href: string) => t(`在外部浏览器打开 ${href}`, `Open ${href} in external browser`)
   const segments = useMemo(() => {
     const normalized = (text || '').replace(/\r\n/g, '\n')
     const out: Array<{ type: 'prose' | 'code'; lang?: string; content: string; closed?: boolean }> = []
@@ -633,7 +681,7 @@ export function HsocialMarkdownProse({
                         >
                           {b.headers.map((h, hIdx) => (
                             <th key={hIdx} className="px-3 py-2 font-semibold">
-                              {renderInlineFormatting(h, 0, onPreviewFile)}
+                              {renderInlineFormatting(h, 0, onPreviewFile, openExternalTitle)}
                             </th>
                           ))}
                         </tr>
@@ -647,7 +695,7 @@ export function HsocialMarkdownProse({
                                 className="px-3 py-2 align-top"
                                 style={{ color: cIdx === 0 ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                               >
-                                {renderInlineFormatting(row[cIdx] || '—', 0, onPreviewFile)}
+                                {renderInlineFormatting(row[cIdx] || '—', 0, onPreviewFile, openExternalTitle)}
                               </td>
                             ))}
                           </tr>
@@ -682,7 +730,7 @@ export function HsocialMarkdownProse({
                     )}
                     {b.lines.map((ql, qIdx) =>
                       ql.trim() ? (
-                        <div key={qIdx}>{renderInlineFormatting(ql, 0, onPreviewFile)}</div>
+                        <div key={qIdx}>{renderInlineFormatting(ql, 0, onPreviewFile, openExternalTitle)}</div>
                       ) : (
                         <div key={qIdx} className="h-1" />
                       ),
@@ -709,7 +757,7 @@ export function HsocialMarkdownProse({
                     const headingMatch = trimmed.match(/^(#{1,6})(?:\s+|(?=[^#\s]))(.+?)\s*#*$/)
                     if (headingMatch) {
                       const level = headingMatch[1].length
-                      const titleContent = renderInlineFormatting(headingMatch[2], 0, onPreviewFile)
+                      const titleContent = renderInlineFormatting(headingMatch[2], 0, onPreviewFile, openExternalTitle)
                       if (level <= 2) {
                         return (
                           <h3
@@ -776,7 +824,7 @@ export function HsocialMarkdownProse({
                           >
                             ✓
                           </span>
-                          <div className="min-w-0 flex-1">{renderInlineFormatting(taskMatch[2], 0, onPreviewFile)}</div>
+                          <div className="min-w-0 flex-1">{renderInlineFormatting(taskMatch[2], 0, onPreviewFile, openExternalTitle)}</div>
                         </div>
                       )
                     }
@@ -796,7 +844,7 @@ export function HsocialMarkdownProse({
                                 : { border: '1px solid var(--text-tertiary)', background: 'transparent' }
                             }
                           />
-                          <div className="min-w-0 flex-1">{renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ''), 0, onPreviewFile)}</div>
+                          <div className="min-w-0 flex-1">{renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ''), 0, onPreviewFile, openExternalTitle)}</div>
                         </div>
                       )
                     }
@@ -812,11 +860,11 @@ export function HsocialMarkdownProse({
                           <span className="tabular shrink-0 font-medium" style={{ color: 'var(--text-tertiary)' }}>
                             {numMatch[1]}.
                           </span>
-                          <div className="min-w-0 flex-1">{renderInlineFormatting(numMatch[2], 0, onPreviewFile)}</div>
+                          <div className="min-w-0 flex-1">{renderInlineFormatting(numMatch[2], 0, onPreviewFile, openExternalTitle)}</div>
                         </div>
                       )
                     }
-                    return <p key={lIdx}>{renderInlineFormatting(trimmed, 0, onPreviewFile)}</p>
+                    return <p key={lIdx}>{renderInlineFormatting(trimmed, 0, onPreviewFile, openExternalTitle)}</p>
                   })}
                 </div>
               )
@@ -2236,7 +2284,7 @@ export function SessionView({
                     }}
                   >
                     <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-                    <div className="min-w-0 flex-1 whitespace-pre-wrap">{entry.text}</div>
+                    <div className="min-w-0 flex-1 whitespace-pre-wrap"><ExternalLinkText text={entry.text} linkColor="currentColor" /></div>
                   </div>
                 )
               }
@@ -2466,22 +2514,80 @@ export function SessionView({
   )
 }
 
-/** Render `**bold**` and `` `code` `` inside reasoning/notes without a full markdown pass. */
+/** Render `**bold**`, `` `code` ``, and external links inside reasoning/notes without a full block pass. */
 function InlineEmphasis({ text }: { text: string }) {
-  const parts = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
-  return (
-    <>
-      {parts.map((part, i) => {
-        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-          return <strong key={i} style={{ color: 'var(--text-secondary)' }}>{part.slice(2, -2)}</strong>
-        }
-        if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-          return <code key={i} className="font-mono-code rounded px-1 text-[11.5px]" style={{ background: 'var(--bg-subtle)' }}>{part.slice(1, -1)}</code>
-        }
-        return <span key={i}>{part}</span>
-      })}
-    </>
-  )
+  const { t } = useDesktopI18n()
+  const openExternalTitle = (href: string) => t(`在外部浏览器打开 ${href}`, `Open ${href} in external browser`)
+  const renderNodes = (nodes: InlineMarkdownNode[], prefix = 'ie'): ReactNode[] =>
+    nodes.map((node, i) => {
+      const key = `${prefix}-${i}`
+      switch (node.kind) {
+        case 'text':
+          return <span key={key}>{node.value}</span>
+        case 'strong':
+          return <strong key={key} style={{ color: 'var(--text-secondary)' }}>{renderNodes(node.children, `${key}-b`)}</strong>
+        case 'em':
+          return <em key={key} className="italic">{renderNodes(node.children, `${key}-i`)}</em>
+        case 'del':
+          return <del key={key} className="opacity-65">{renderNodes(node.children, `${key}-s`)}</del>
+        case 'code':
+          if (node.externalUrl) {
+            const href = node.externalUrl
+            return (
+              <a
+                key={key}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={openExternalTitle(href)}
+                onClick={(e) => handleExternalLinkClick(e, href)}
+                className="font-mono-code cursor-pointer rounded px-1 text-[11.5px] underline decoration-current/45 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+                style={{ background: 'var(--bg-subtle)', color: 'var(--send)' }}
+              >
+                {node.value}
+                <ExternalLink size={10} aria-hidden="true" className="ml-0.5 inline-block align-[-1px] opacity-75" />
+              </a>
+            )
+          }
+          return <code key={key} className="font-mono-code rounded px-1 text-[11.5px]" style={{ background: 'var(--bg-subtle)' }}>{node.value}</code>
+        case 'link':
+          if (node.isFile) {
+            return <code key={key} className="font-mono-code rounded px-1 text-[11.5px]" style={{ background: 'var(--bg-subtle)' }}>{node.label}</code>
+          }
+          return (
+            <a
+              key={key}
+              href={node.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={openExternalTitle(node.href)}
+              onClick={(e) => handleExternalLinkClick(e, node.href)}
+              className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+              style={{ color: 'var(--send)' }}
+            >
+              {renderNodes(node.children, `${key}-c`)}
+              <ExternalLink size={10} aria-hidden="true" className="ml-0.5 inline-block align-[-1px] opacity-70" />
+            </a>
+          )
+        case 'autolink':
+          return (
+            <a
+              key={key}
+              href={node.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={openExternalTitle(node.href)}
+              onClick={(e) => handleExternalLinkClick(e, node.href)}
+              className="cursor-pointer underline decoration-1 underline-offset-2 transition hover:opacity-80 [overflow-wrap:anywhere]"
+              style={{ color: 'var(--send)' }}
+            >
+              {node.display}
+              <ExternalLink size={10} aria-hidden="true" className="ml-0.5 inline-block align-[-1px] opacity-70" />
+            </a>
+          )
+      }
+    })
+  return <>{renderNodes(tokenizeInlineMarkdown(text, { stripHeadingPrefix: false }))}</>
 }
 
 /** Files a reply offers: each real file once, and only files that exist. */
@@ -2932,7 +3038,7 @@ function CompactionArchiveCard({
                 return (
                   <div key={e.id} className="flex flex-col items-end gap-0.5">
                     <div className="max-w-[88%] rounded-[12px] px-3 py-2 text-[13px] whitespace-pre-wrap break-words" style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                      {txt}
+                      <ExternalLinkText text={txt} />
                     </div>
                     <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
                       <span>{new Date(e.at).toLocaleTimeString()}</span>
@@ -2961,7 +3067,7 @@ function CompactionArchiveCard({
               if (e.kind === 'error') {
                 return (
                   <div key={e.id} className="rounded-[8px] px-3 py-2 text-[12px]" style={{ background: 'var(--danger-tint)', color: 'var(--danger)' }}>
-                    {e.text}
+                    <ExternalLinkText text={e.text} linkColor="currentColor" />
                   </div>
                 )
               }
@@ -2970,7 +3076,7 @@ function CompactionArchiveCard({
                 return (
                   <div key={e.id} className="space-y-1">
                     <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--text-primary)' }}>
-                      {cleanText.length > 1800 ? `${cleanText.slice(0, 1800)}…` : cleanText}
+                      <ExternalLinkText text={cleanText.length > 1800 ? `${cleanText.slice(0, 1800)}…` : cleanText} />
                     </div>
                     <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
                       <span>{new Date(e.at).toLocaleTimeString()}</span>

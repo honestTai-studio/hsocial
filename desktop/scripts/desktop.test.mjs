@@ -880,3 +880,24 @@ test('MobileLink acceptLanSocket：记录连接与握手阶段调试日志且不
   assert.equal(serialized.includes(pairing.link), false)
   assert.equal(serialized.includes('psk'), false)
 })
+
+test('macOS 灵动岛透明窗口回归防线：#root 透明化与原生无白边配置完整', () => {
+  const html = readFileSync(join(DESKTOP_ROOT, 'index.html'), 'utf8')
+  const css = readFileSync(join(DESKTOP_ROOT, 'src/index.css'), 'utf8')
+  const hud = readFileSync(join(DESKTOP_ROOT, 'src/components/DynamicIslandHud.tsx'), 'utf8')
+  const rust = readFileSync(join(DESKTOP_ROOT, 'src-tauri/src/island.rs'), 'utf8')
+
+  // 首帧脚本在样式渲染前标记 hs-island，避免 #root 的浅灰底闪白或露白边
+  assert.match(html, /window=island[\s\S]*hs-island/)
+  assert.match(css, /html\.hs-island,\s*html\.hs-island body,\s*html\.hs-island #root\s*\{[\s\S]*background:\s*transparent\s*!important/)
+  assert.match(css, /html\.hs-island[\s\S]*color-scheme:\s*dark/)
+  assert.match(hud, /getElementById\('root'\)[\s\S]*transparent/)
+
+  // Rust 原生窗口构建器与 AppKit 配置确保零阴影、纯无边框、全透明底色
+  assert.match(rust, /\.transparent\(true\)/)
+  assert.match(rust, /\.background_color\(tauri::window::Color\(0,\s*0,\s*0,\s*0\)\)/)
+  assert.match(rust, /\.minimizable\(false\)/)
+  assert.match(rust, /setOpaque:\s*false/)
+  assert.match(rust, /clearColor/)
+  assert.match(rust, /invalidateShadow/)
+})

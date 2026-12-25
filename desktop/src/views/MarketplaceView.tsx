@@ -67,6 +67,38 @@ const GOOGLE_CARDS = [
 
 const BUILTIN_CORE_PLUGIN_IDS = new Set(['chrome-devtools', 'xcode', 'office-docs', 'github'])
 
+function compareSemverClient(a: string, b: string): number {
+  const parse = (v: string) => {
+    const cleaned = v.trim().replace(/^v/i, '')
+    const [main, pre = ''] = cleaned.split('-', 2)
+    const nums = main.split('.').map((n) => {
+      const parsed = Number.parseInt(n, 10)
+      return Number.isFinite(parsed) ? parsed : 0
+    })
+    while (nums.length < 3) nums.push(0)
+    return { nums, pre }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const diff = (pa.nums[i] || 0) - (pb.nums[i] || 0)
+    if (diff !== 0) return diff > 0 ? 1 : -1
+  }
+  if (pa.pre === pb.pre) return 0
+  if (!pa.pre) return 1
+  if (!pb.pre) return -1
+  return pa.pre.localeCompare(pb.pre)
+}
+
+function isPluginUpdateAvailable(item: MarketplacePlatformItem): boolean {
+  if (!item.installed || item.builtin || !item.hasRemotePackage) return false
+  if (typeof item.updateAvailable === 'boolean') return item.updateAvailable
+  if (item.availableVersion && item.version) {
+    return compareSemverClient(item.availableVersion, item.version) > 0
+  }
+  return false
+}
+
 function PlatformBrandBadge({ platformId, vis }: { platformId: string; vis: PlatformVisual }) {
   if (platformId === 'x') {
     return (
@@ -282,7 +314,11 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
   const builtinPlatforms = useMemo(() => market.platforms.filter((p) => p.builtin), [market.platforms])
   const remotePlugins = useMemo(() => market.platforms.filter((p) => !p.builtin), [market.platforms])
   const installedExternalPlugins = useMemo(() => remotePlugins.filter((p) => p.installed), [remotePlugins])
+  const updatablePlugins = useMemo(() => installedExternalPlugins.filter(isPluginUpdateAvailable), [installedExternalPlugins])
   const hasInstalledPlatforms = installedExternalPlugins.length + builtinPlatforms.length > 0
+  const [updatingAllPlugins, setUpdatingAllPlugins] = useState(false)
+  const [savingAutoUpdate, setSavingAutoUpdate] = useState(false)
+  const autoUpdateEnabled = market.autoUpdatePlugins !== false
 
   // Merge remote Marketplace MCP items with local fallback MCP catalog (deduped by id)
   const mergedMcpCatalog = useMemo<McpCatalogItem[]>(() => {
@@ -384,14 +420,72 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
   // ==================== Actions ====================
 
   const handleInstallPlugin = async (item: MarketplacePlatformItem) => {
+    const isUpdate = Boolean(item.installed)
     setBusyId(`plat:${item.id}`)
     try {
       await rpc('marketplace.install', { id: item.id })
-      onToast('success', t(`已安装插件「${item.name}」`, `Installed "${item.enName}"`), t('已自动热加载至工作台与 CLI/MCP', 'Hot-loaded into workbench & CLI/MCP'))
+      const targetVer = item.availableVersion || item.version || ''
+      onToast(
+        'success',
+        isUpdate
+          ? t(`已更新插件「${item.name}」${targetVer ? `至 v${targetVer}` : ''}`, `Updated "${item.enName}"${targetVer ? ` to v${targetVer}` : ''}`)
+          : t(`已安装插件「${item.name}」`, `Installed "${item.enName}"`),
+        t('已自动热加载至工作台与 CLI/MCP', 'Hot-loaded into workbench & CLI/MCP'),
+      )
     } catch (err) {
-      onToast('error', t(`安装「${item.name}」失败`, `Failed to install "${item.enName}"`), err instanceof Error ? err.message : String(err))
+      onToast(
+        'error',
+        isUpdate ? t(`更新「${item.name}」失败`, `Failed to update "${item.enName}"`) : t(`安装「${item.name}」失败`, `Failed to install "${item.enName}"`),
+        err instanceof Error ? err.message : String(err),
+      )
     } finally {
       setBusyId(null)
+    }
+  }
+
+  const handleUpdateAllPlugins = async () => {
+    if (updatablePlugins.length === 0) return
+    setUpdatingAllPlugins(true)
+    let okCount = 0
+    const failed: string[] = []
+    try {
+      for (const item of updatablePlugins) {
+        try {
+          await rpc('marketplace.install', { id: item.id })
+          okCount++
+        } catch (err) {
+          failed.push(`${isEn ? item.enName : item.name}: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      if (okCount > 0 && failed.length === 0) {
+        onToast('success', t(`已更新 ${okCount} 个插件`, `Updated ${okCount} plugin(s)`), t('全部已自动热加载生效', 'All updated plugins hot-loaded'))
+      } else if (okCount > 0) {
+        onToast('info', t(`已更新 ${okCount} 个，${failed.length} 个失败`, `Updated ${okCount}, ${failed.length} failed`), failed[0])
+      } else if (failed.length > 0) {
+        onToast('error', t('插件更新失败', 'Plugin update failed'), failed[0])
+      }
+    } finally {
+      setUpdatingAllPlugins(false)
+    }
+  }
+
+  const handleToggleAutoUpdatePlugins = async () => {
+    const next = !autoUpdateEnabled
+    setSavingAutoUpdate(true)
+    try {
+      const snapRes = await rpc<MarketplaceSnapshot>('marketplace.setAutoUpdate', { enabled: next })
+      if (snapRes && Array.isArray(snapRes.platforms)) setMarket(snapRes)
+      onToast(
+        'info',
+        next ? t('已开启官方插件自动更新', 'Plugin auto-update enabled') : t('已关闭官方插件自动更新', 'Plugin auto-update disabled'),
+        next
+          ? t('启动与联网刷新时将自动更新已启用插件，失败自动回滚', 'Enabled plugins update automatically on launch with rollback protection')
+          : t('发现新版本时仅提示，由你手动点击更新', 'Updates will show a badge for manual installation'),
+      )
+    } catch (err) {
+      onToast('error', t('设置自动更新失败', 'Failed to update setting'), err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingAutoUpdate(false)
     }
   }
 
@@ -680,8 +774,9 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
 
   const renderPlatformCard = (item: MarketplacePlatformItem) => {
     const vis = getPlatformVisual(item.id, item.name, lang)
-    const isBusy = busyId === `plat:${item.id}`
+    const isBusy = busyId === `plat:${item.id}` || (updatingAllPlugins && isPluginUpdateAvailable(item))
     const isBinding = busyId === `bind:${item.id}`
+    const hasUpdate = isPluginUpdateAvailable(item)
     const acctGroup = authGroupMap.get(item.id)
     const acctCount = acctGroup?.accountCount ?? 0
     const primaryAcct = acctGroup?.accounts?.find((a) => a.current) || acctGroup?.accounts?.[0] || null
@@ -710,6 +805,11 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                 <div className="truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
                   {isEn ? item.enAuthor || item.author : item.author}
                   {item.version ? ` · v${item.version}` : ''}
+                  {hasUpdate && item.availableVersion && item.availableVersion !== item.version && (
+                    <span className="ml-1 font-medium" style={{ color: 'var(--accent)' }}>
+                      → v{item.availableVersion}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -724,6 +824,17 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                 className="hs-switch shrink-0"
               >
                 <span className="hs-switch-knob" />
+              </button>
+            ) : hasUpdate ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleInstallPlugin(item)}
+                className="hs-btn-primary flex shrink-0 items-center gap-1 !h-7 !px-2.5 text-[11.5px]"
+                title={item.availableVersion ? t(`更新到 v${item.availableVersion}`, `Update to v${item.availableVersion}`) : t('更新插件', 'Update plugin')}
+              >
+                {isBusy ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                <span>{t('更新', 'Update')}</span>
               </button>
             ) : item.installed ? (
               <span
@@ -943,6 +1054,15 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                 >
                   {installedCount}
                 </span>
+                {updatablePlugins.length > 0 && (
+                  <span
+                    className="tabular rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                    style={{ background: 'var(--accent)', color: '#ffffff' }}
+                    title={t(`有 ${updatablePlugins.length} 个插件可更新`, `${updatablePlugins.length} plugin update(s) available`)}
+                  >
+                    ↑{updatablePlugins.length}
+                  </span>
+                )}
               </button>
             </div>
           </div>
@@ -1063,7 +1183,35 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                     </span>
                   </h3>
                   {hasInstalledPlatforms && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2 py-1 text-[11.5px]"
+                        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                        title={t('启动时后台自动更新已启用的官方插件（失败自动回滚旧版）', 'Automatically update enabled plugins on startup with automatic rollback on failure')}
+                      >
+                        <span>{t('自动更新', 'Auto-update')}</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoUpdateEnabled}
+                          disabled={savingAutoUpdate}
+                          onClick={() => void handleToggleAutoUpdatePlugins()}
+                          className="hs-switch"
+                        >
+                          <span className="hs-switch-knob" />
+                        </button>
+                      </label>
+                      {updatablePlugins.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={updatingAllPlugins}
+                          onClick={() => void handleUpdateAllPlugins()}
+                          className="hs-btn-primary flex items-center gap-1.5 !h-7 !px-2.5 text-[12px]"
+                        >
+                          {updatingAllPlugins ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                          <span>{t(`全部更新 (${updatablePlugins.length})`, `Update All (${updatablePlugins.length})`)}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={autoBindingAll}
@@ -1517,14 +1665,44 @@ export function MarketplaceView({ agents = [], projects = [], onOpenAccounts, on
                   <h3 className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
                     {t('已安装插件', 'Installed Plugins')}
                   </h3>
-                  <button
-                    type="button"
-                    onClick={() => onOpenAccounts?.(null)}
-                    className="hs-btn-ghost flex items-center gap-1.5 !h-7 !px-2.5 text-[12px]"
-                  >
-                    <ShieldCheck size={13} style={{ color: 'var(--accent)' }} />
-                    <span>{t('账号连接', 'Connected Accounts')}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2 py-1 text-[11.5px]"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                      title={t('启动时后台自动更新已启用的官方插件（失败自动回滚旧版）', 'Automatically update enabled plugins on startup with automatic rollback on failure')}
+                    >
+                      <span>{t('自动更新', 'Auto-update')}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoUpdateEnabled}
+                        disabled={savingAutoUpdate}
+                        onClick={() => void handleToggleAutoUpdatePlugins()}
+                        className="hs-switch"
+                      >
+                        <span className="hs-switch-knob" />
+                      </button>
+                    </label>
+                    {updatablePlugins.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={updatingAllPlugins}
+                        onClick={() => void handleUpdateAllPlugins()}
+                        className="hs-btn-primary flex items-center gap-1.5 !h-7 !px-2.5 text-[12px]"
+                      >
+                        {updatingAllPlugins ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                        <span>{t(`全部更新 (${updatablePlugins.length})`, `Update All (${updatablePlugins.length})`)}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenAccounts?.(null)}
+                      className="hs-btn-ghost flex items-center gap-1.5 !h-7 !px-2.5 text-[12px]"
+                    >
+                      <ShieldCheck size={13} style={{ color: 'var(--accent)' }} />
+                      <span>{t('账号连接', 'Connected Accounts')}</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {installedExternalPlugins.map(renderPlatformCard)}

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to upload installers to (e.g. v0.7.3)'
+        description: 'Release tag to upload installers to (e.g. v0.7.4)'
         required: true
-        default: 'v0.7.3'
+        default: 'v0.7.4'
 
 permissions:
   contents: write

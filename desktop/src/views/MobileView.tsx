@@ -46,6 +46,7 @@ import { gigabytes, useDeviceStats } from '../lib/device-stats'
 import { AddDeviceDialog, AddServerDialog, type NearbyDevice } from '../components/AddDeviceDialogs'
 import { RelayManagerPanel } from '../components/DeviceRelayAndAccountHub'
 import { VpsDeployModal, type VpsDeployRole } from '../components/VpsDeployModal'
+import { ExternalLinkText } from './SessionView'
 import { BridgeError, rpc, subscribeEvents } from '../lib/api'
 import { routeText, summarizeLink } from '../lib/device-link'
 import { useDesktopI18n } from '../lib/i18n'
@@ -1932,7 +1933,7 @@ export function MobileView({
                                               className="max-w-[85%] rounded-[10px] px-3 py-2 text-[12px] whitespace-pre-wrap"
                                               style={{ background: 'var(--bg-selected)', color: 'var(--text-primary)' }}
                                             >
-                                              {entry.text}
+                                              <ExternalLinkText text={entry.text} />
                                             </div>
                                           </div>
                                         )
@@ -1944,7 +1945,7 @@ export function MobileView({
                                             className="rounded-[8px] border px-2.5 py-1.5 text-[11px] whitespace-pre-wrap"
                                             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', color: 'var(--text-tertiary)' }}
                                           >
-                                            {entry.text}
+                                            <ExternalLinkText text={entry.text} />
                                           </div>
                                         )
                                       }
@@ -1955,7 +1956,7 @@ export function MobileView({
                                             className="rounded-[10px] border px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap"
                                             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card)', color: 'var(--text-primary)' }}
                                           >
-                                            {entry.text}
+                                            <ExternalLinkText text={entry.text} />
                                           </div>
                                         )
                                       }

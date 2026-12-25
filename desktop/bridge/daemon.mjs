@@ -532,12 +532,16 @@ export async function createHeadlessDaemon(options = {}) {
           return marketplaceManager.refreshRegistry()
         case 'marketplace.setRegistry':
           return marketplaceManager.setRegistryUrl(String(params.registryUrl ?? params.url ?? ''))
+        case 'marketplace.setAutoUpdate':
+          return marketplaceManager.setAutoUpdatePlugins(Boolean(params.enabled))
         case 'marketplace.install':
+        case 'marketplace.update':
           return marketplaceManager.installPlugin({
             id: params.id ? String(params.id) : undefined,
             packagePath: params.packagePath ? String(params.packagePath) : undefined,
             packageUrl: params.packageUrl ? String(params.packageUrl) : undefined,
             expectedSha256: params.expectedSha256 ? String(params.expectedSha256) : undefined,
+            forceRefresh: Boolean(params.forceRefresh),
           })
         case 'marketplace.uninstall':
           return marketplaceManager.uninstallPlugin(String(params.id || ''))
@@ -901,6 +905,9 @@ export async function createHeadlessDaemon(options = {}) {
       homeDir: join(hsocialHome(), 'workbench'),
       autoSync: options.autoSyncMarketplace === true,
       onChange: (snap) => emitEvent({ channel: 'marketplace:updated', marketplace: snap }),
+      onAutoUpdate: ({ updated, failed }) => {
+        if (updated.length > 0) emitEvent({ channel: 'marketplace:autoUpdated', updated, failed })
+      },
     })
     await marketplaceManager.init()
     if (acpHost.attachGoogle) {
@@ -1192,6 +1199,7 @@ export async function createHeadlessDaemon(options = {}) {
       botManager?.dispose?.()
       google?.dispose()
       workbenchManager?.dispose?.()
+      marketplaceManager?.dispose?.()
       meshDiscovery?.dispose?.()
       await Promise.resolve(peerMesh.dispose()).catch(() => {})
       await Promise.resolve(mobileLink.dispose()).catch(() => {})

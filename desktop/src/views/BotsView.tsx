@@ -55,7 +55,7 @@ import type {
   PlatformMeta,
   PromptAttachment,
 } from '../types'
-import { HsocialMarkdownProse } from './SessionView'
+import { ExternalLinkText, HsocialMarkdownProse } from './SessionView'
 
 interface Props {
   onSelectBot: (botId: string | null) => void
@@ -771,7 +771,7 @@ export function BotsView({
                     className="max-w-[78%] whitespace-pre-wrap rounded-[18px] rounded-br-[6px] px-4 py-2.5 text-[13.5px] leading-relaxed"
                     style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
                   >
-                    {cleanUser}
+                    <ExternalLinkText text={cleanUser} />
                   </div>
                 )}
               </div>
@@ -827,7 +827,7 @@ export function BotsView({
                 style={{ background: 'var(--danger-tint)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }}
               >
                 <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                <span className="whitespace-pre-wrap">{entry.text}</span>
+                <span className="whitespace-pre-wrap"><ExternalLinkText text={entry.text} linkColor="currentColor" /></span>
               </div>
             )
           }

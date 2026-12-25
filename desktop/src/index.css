@@ -315,6 +315,15 @@ body,
   overflow: hidden;
 }
 
+html.hs-island,
+html.hs-island body,
+html.hs-island #root {
+  color-scheme: dark;
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden !important;
+}
+
 ::selection {
   background: var(--selection);
 }

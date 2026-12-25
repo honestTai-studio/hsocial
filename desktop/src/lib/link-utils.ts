@@ -17,8 +17,55 @@ export interface TextLinkSegment {
   link?: DetectedLink
 }
 
-const URL_MATCH_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+/gi
-const TRAILING_PUNCT_RE = /[.,;:!?)\]}>'"]+$/
+const URL_MATCH_RE =
+  /(?<![A-Za-z0-9_])https?:\/\/(?:(?!\*\*)[^\s<>"'`\u00AB\u00BB\u2018-\u201F\u2026\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF])+/gi
+const TEMPLATE_URL_RE = /[\s{}<>*$`"'…\\]|\.{3}|\/:[A-Za-z_]/
+
+function countChar(str: string, ch: string): number {
+  let n = 0
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === ch) n++
+  }
+  return n
+}
+
+export function trimTrailingUrlPunctuation(raw: string): string {
+  let cleaned = raw
+  while (cleaned.length > 0) {
+    const stripped = cleaned.replace(/[.,;:!?'"~*]+$/, '')
+    if (stripped !== cleaned) {
+      cleaned = stripped
+      continue
+    }
+    const last = cleaned[cleaned.length - 1]
+    if (last === ')' && countChar(cleaned, '(') < countChar(cleaned, ')')) {
+      cleaned = cleaned.slice(0, -1)
+      continue
+    }
+    if (last === ']' && countChar(cleaned, '[') < countChar(cleaned, ']')) {
+      cleaned = cleaned.slice(0, -1)
+      continue
+    }
+    if (last === '}' && countChar(cleaned, '{') < countChar(cleaned, '}')) {
+      cleaned = cleaned.slice(0, -1)
+      continue
+    }
+    if (last === '>') {
+      cleaned = cleaned.slice(0, -1)
+      continue
+    }
+    break
+  }
+  return cleaned
+}
+
+function isValidLinkHostname(hostname: string, port: string): boolean {
+  if (!hostname) return false
+  if (hostname.startsWith('.') || hostname.endsWith('.') || hostname.includes('..')) return false
+  if (hostname === 'localhost' || hostname.startsWith('[')) return true
+  if (port) return true
+  return hostname.includes('.')
+}
 
 function isLocalHostname(hostname: string): boolean {
   const h = hostname.toLowerCase()
@@ -29,11 +76,8 @@ function isLocalHostname(hostname: string): boolean {
 }
 
 export function classifyUrl(rawMatch: string): DetectedLink | null {
-  let cleaned = rawMatch.replace(TRAILING_PUNCT_RE, '')
-  // Balance trailing closing parentheses if URL itself contains balanced parens like Wikipedia
-  while (cleaned.endsWith(')') && (cleaned.match(/\(/g)?.length || 0) < (cleaned.match(/\)/g)?.length || 0)) {
-    cleaned = cleaned.slice(0, -1)
-  }
+  const cleaned = trimTrailingUrlPunctuation(rawMatch)
+  if (!cleaned) return null
   let parsed: URL
   try {
     parsed = new URL(cleaned)
@@ -41,6 +85,7 @@ export function classifyUrl(rawMatch: string): DetectedLink | null {
     return null
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (!isValidLinkHostname(parsed.hostname, parsed.port)) return null
   const isLocal = isLocalHostname(parsed.hostname)
   const kind: DetectedLinkKind = isLocal
     ? 'localhost'
@@ -62,6 +107,19 @@ export function classifyUrl(rawMatch: string): DetectedLink | null {
     pathLabel,
     displayLabel,
   }
+}
+
+/**
+ * Returns a normalized http(s) URL when a code span contains solely a clean,
+ * navigable URL (excluding whitespace, template placeholders, and ellipsis).
+ */
+export function extractStandaloneExternalUrl(raw: string): string | null {
+  if (!raw || raw !== raw.trim()) return null
+  if (!/^https?:\/\//i.test(raw)) return null
+  if (TEMPLATE_URL_RE.test(raw)) return null
+  const classified = classifyUrl(raw)
+  if (!classified || classified.raw !== raw) return null
+  return classified.url
 }
 
 export function splitTextWithLinks(text: string): TextLinkSegment[] {

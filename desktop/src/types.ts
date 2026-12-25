@@ -1608,6 +1608,8 @@ export interface MarketplacePlatformItem {
   version: string | null
   availableVersion?: string | null
   installedVersion?: string | null
+  installedSha256?: string | null
+  updateAvailable?: boolean
   description: string
   enDescription: string
   icon?: string | null
@@ -1639,7 +1641,9 @@ export interface MarketplaceSnapshot {
   registryError: string | null
   registryName: string | null
   lastSyncAt: string | null
+  autoUpdatePlugins?: boolean
   installedExternalCount: number
+  updatablePluginCount?: number
   catalog?: MarketplacePlatformItem[]
   platforms: MarketplacePlatformItem[]
   loadErrors: Array<{ id: string; error: string }>

@@ -1752,6 +1752,26 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           void rpc<CatalogResponse>('meta.catalog')
             .then((cat) => { if (Array.isArray(cat?.platforms)) setCatalog(cat) })
             .catch(() => {})
+        } else if ((ev as { channel?: string }).channel === 'marketplace:autoUpdated') {
+          const payload = ev as unknown as { updated?: Array<{ id: string; name?: string; enName?: string; version?: string }> }
+          const updated = Array.isArray(payload.updated) ? payload.updated : []
+          if (updated.length === 1) {
+            const u = updated[0]
+            pushToast(
+              'success',
+              t(
+                `插件「${u.name || u.id}」已在后台自动更新${u.version ? `至 v${u.version}` : ''}`,
+                `Plugin "${u.enName || u.name || u.id}" auto-updated${u.version ? ` to v${u.version}` : ''}`,
+              ),
+            )
+          } else if (updated.length > 1) {
+            const names = updated.map((u) => (isEn ? u.enName || u.name || u.id : u.name || u.id)).join(isEn ? ', ' : '、')
+            pushToast(
+              'success',
+              t(`已在后台自动更新 ${updated.length} 个插件`, `Auto-updated ${updated.length} plugins`),
+              names,
+            )
+          }
         } else if (ev.channel === 'agent:lifecycle') {
           if (ev.settings) setAgentSettings(ev.settings)
           if (ev.agentId && ev.job !== undefined) {

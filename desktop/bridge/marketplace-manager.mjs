@@ -70,18 +70,64 @@ function normalizeRemoteKind(rawKind) {
   return 'plugin'
 }
 
+export function compareSemver(a, b) {
+  const parse = (v) => {
+    const cleaned = String(v || '').trim().replace(/^v/i, '')
+    const [main, pre = ''] = cleaned.split('-', 2)
+    const nums = main.split('.').map((n) => {
+      const parsed = Number.parseInt(n, 10)
+      return Number.isFinite(parsed) ? parsed : 0
+    })
+    while (nums.length < 3) nums.push(0)
+    return { nums, pre }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const diff = (pa.nums[i] || 0) - (pb.nums[i] || 0)
+    if (diff !== 0) return diff > 0 ? 1 : -1
+  }
+  if (pa.pre === pb.pre) return 0
+  if (!pa.pre) return 1
+  if (!pb.pre) return -1
+  return pa.pre.localeCompare(pb.pre)
+}
+
+function hasRemotePluginUpdate(installed, remote) {
+  if (!installed || !remote?.downloadUrl) return false
+  const remoteVer = cleanStr(remote.version || '', 32)
+  const instVer = cleanStr(installed.version || '', 32)
+  if (remoteVer && instVer) {
+    const cmp = compareSemver(remoteVer, instVer)
+    if (cmp > 0) return true
+    if (cmp < 0) return false
+  }
+  const remoteSha = cleanStr(remote.sha256 || '', 128).toLowerCase()
+  const instSha = cleanStr(installed.sha256 || '', 128).toLowerCase()
+  return Boolean(remoteSha && instSha && remoteSha !== instSha)
+}
+
+const DEFAULT_AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000 // 6h
+
 export class MarketplaceManager {
   constructor(opts = {}) {
     this.homeDir = opts.homeDir || join(hsocialHome(), 'workbench')
     this.pluginsRoot = opts.pluginsDir || pluginsDir()
     this.officialUrl = cleanStr(opts.officialUrl || OFFICIAL_MARKETPLACE_URL, 600)
     this.autoSync = opts.autoSync !== false
+    this.autoUpdate = opts.autoUpdate !== false
+    this.autoUpdateIntervalMs =
+      typeof opts.autoUpdateIntervalMs === 'number' && Number.isFinite(opts.autoUpdateIntervalMs) && opts.autoUpdateIntervalMs >= 0
+        ? opts.autoUpdateIntervalMs
+        : DEFAULT_AUTO_UPDATE_INTERVAL_MS
     this.stateFile = join(this.homeDir, 'marketplace.json')
     this.lockFile = join(this.homeDir, 'marketplace.lock')
     this.onChange = typeof opts.onChange === 'function' ? opts.onChange : null
+    this.onAutoUpdate = typeof opts.onAutoUpdate === 'function' ? opts.onAutoUpdate : null
     this.state = {
       customRegistryUrl: '',
       disabledBuiltins: [],
+      autoUpdatePlugins: true,
       updatedAt: new Date().toISOString(),
     }
     this.remoteItems = []
@@ -91,6 +137,10 @@ export class MarketplaceManager {
     this.lastSyncAt = null
     this.installedMap = new Map() // id -> manifest
     this.loadErrors = []
+    this._installingIds = new Set()
+    this._autoUpdatePromise = null
+    this._autoUpdateTimer = null
+    this._disposed = false
   }
 
   get effectiveRegistryUrl() {
@@ -98,9 +148,9 @@ export class MarketplaceManager {
   }
 
   async init() {
-    ensureSecurePrivateDir(this.homeDir)
-    ensureSecurePrivateDir(this.pluginsRoot)
-    const saved = readPrivateJsonStrict(this.stateFile, null)
+    await ensureSecurePrivateDir(this.homeDir)
+    await ensureSecurePrivateDir(this.pluginsRoot)
+    const saved = await readPrivateJsonStrict(this.stateFile).catch(() => null)
     if (saved && typeof saved === 'object') {
       const legacyCustom = cleanStr(saved.customRegistryUrl ?? saved.registryUrl ?? '', 600)
       this.state = {
@@ -108,6 +158,7 @@ export class MarketplaceManager {
         disabledBuiltins: Array.isArray(saved.disabledBuiltins)
           ? saved.disabledBuiltins.map((s) => cleanStr(s, 40).toLowerCase()).filter(Boolean)
           : [],
+        autoUpdatePlugins: saved.autoUpdatePlugins !== false,
         updatedAt: saved.updatedAt || new Date().toISOString(),
       }
     }
@@ -116,11 +167,102 @@ export class MarketplaceManager {
     this.loadErrors = loadRes.errors || []
     if (this.autoSync && this.effectiveRegistryUrl) {
       await this.refreshRegistry().catch(() => {})
+      if (this.autoUpdate && this.state.autoUpdatePlugins && !this._disposed) {
+        void this.autoUpdateInstalledPlugins().catch(() => {})
+      }
+      this._ensureAutoUpdateTimer()
     }
   }
 
+  _ensureAutoUpdateTimer() {
+    if (this._disposed || !this.autoUpdate || !this.state.autoUpdatePlugins || this.autoUpdateIntervalMs <= 0) {
+      this._clearAutoUpdateTimer()
+      return
+    }
+    if (this._autoUpdateTimer) return
+    this._autoUpdateTimer = setInterval(() => {
+      if (this._disposed || !this.state.autoUpdatePlugins) return
+      void this.autoUpdateInstalledPlugins({ refresh: true }).catch(() => {})
+    }, this.autoUpdateIntervalMs)
+    this._autoUpdateTimer.unref?.()
+  }
+
+  _clearAutoUpdateTimer() {
+    if (this._autoUpdateTimer) {
+      clearInterval(this._autoUpdateTimer)
+      this._autoUpdateTimer = null
+    }
+  }
+
+  dispose() {
+    this._disposed = true
+    this._clearAutoUpdateTimer()
+  }
+
+  async setAutoUpdatePlugins(enabled) {
+    this.state.autoUpdatePlugins = Boolean(enabled)
+    await this._persist()
+    this._ensureAutoUpdateTimer()
+    this._emit()
+    if (this.state.autoUpdatePlugins && this.autoUpdate && !this._disposed) {
+      void this.autoUpdateInstalledPlugins({ refresh: this.remoteItems.length === 0 }).catch(() => {})
+    }
+    return this.getSnapshot()
+  }
+
+  async autoUpdateInstalledPlugins({ refresh = false } = {}) {
+    if (this._disposed || !this.state.autoUpdatePlugins) {
+      return { updated: [], failed: [], skipped: true }
+    }
+    if (this._autoUpdatePromise) return this._autoUpdatePromise
+
+    const run = async () => {
+      if (refresh && this.effectiveRegistryUrl) {
+        await this.refreshRegistry().catch(() => {})
+      }
+      if (this._disposed || !this.state.autoUpdatePlugins) {
+        return { updated: [], failed: [], skipped: true }
+      }
+      const candidates = this.getSnapshot().platforms.filter(
+        (p) => !p.builtin && p.installed && p.enabled && p.hasRemotePackage && p.updateAvailable && !this._installingIds.has(p.id),
+      )
+      const updated = []
+      const failed = []
+      for (const item of candidates) {
+        if (this._disposed || !this.state.autoUpdatePlugins) break
+        try {
+          const res = await this.installPlugin({ id: item.id })
+          updated.push({
+            id: item.id,
+            name: item.name,
+            enName: item.enName || item.name,
+            previousVersion: res.previousVersion,
+            version: res.manifest?.version || item.availableVersion || item.version,
+          })
+        } catch (err) {
+          failed.push({
+            id: item.id,
+            name: item.name,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
+      if (updated.length > 0 && this.onAutoUpdate && !this._disposed) {
+        try {
+          this.onAutoUpdate({ updated, failed, snapshot: this.getSnapshot() })
+        } catch {}
+      }
+      return { updated, failed, skipped: false }
+    }
+
+    this._autoUpdatePromise = run().finally(() => {
+      this._autoUpdatePromise = null
+    })
+    return this._autoUpdatePromise
+  }
+
   async _persist() {
-    ensureSecurePrivateDir(this.homeDir)
+    await ensureSecurePrivateDir(this.homeDir)
     this.state.updatedAt = new Date().toISOString()
     await withFileTransaction(this.lockFile, async () => {
       await writeFileAtomic(this.stateFile, JSON.stringify(this.state, null, 2))
@@ -252,14 +394,14 @@ export class MarketplaceManager {
     } catch {}
   }
 
-  async installPlugin({ id, packagePath, packageUrl, expectedSha256 } = {}) {
+  async installPlugin({ id, packagePath, packageUrl, expectedSha256, forceRefresh } = {}) {
     let sourcePathOrUrl = cleanStr(packagePath || packageUrl || '', 1000)
     let shaExpected = cleanStr(expectedSha256 || '', 128).toLowerCase()
     const targetId = cleanStr(id || '', 40).toLowerCase()
     let fromRemoteCatalog = false
 
     if (!sourcePathOrUrl && targetId) {
-      if (this.remoteItems.length === 0) {
+      if (forceRefresh || this.remoteItems.length === 0) {
         await this.refreshRegistry()
       }
       const remote = this.remoteItems.find((r) => r.id === targetId)
@@ -274,6 +416,12 @@ export class MarketplaceManager {
     if (!sourcePathOrUrl) {
       throw new Error('请提供市场插件 ID、下载 URL 或本地 .tgz 插件包路径')
     }
+
+    const installKey = targetId || sourcePathOrUrl
+    if (this._installingIds.has(installKey)) {
+      throw new Error(`插件「${targetId || '目标包'}」正在安装或更新中，请稍候`)
+    }
+    this._installingIds.add(installKey)
 
     const workDir = await mkdtemp(join(tmpdir(), 'hsocial-mkt-install-'))
     const archiveFile = join(workDir, 'plugin.tgz')
@@ -346,9 +494,13 @@ export class MarketplaceManager {
       }
       await writeFile(manifestPath, JSON.stringify(installedManifest, null, 2), 'utf8')
 
-      ensureSecurePrivateDir(this.pluginsRoot)
+      await ensureSecurePrivateDir(this.pluginsRoot)
       const destDir = join(this.pluginsRoot, pluginId)
-      if (existsSync(destDir)) {
+      const prevInstalled = this.installedMap.get(pluginId) || null
+      const wasInstalled = existsSync(destDir)
+      const backupDir = join(workDir, 'backup')
+      if (wasInstalled) {
+        await cp(destDir, backupDir, { recursive: true })
         await rm(destDir, { recursive: true, force: true })
       }
       await cp(payloadRoot, destDir, { recursive: true })
@@ -359,12 +511,20 @@ export class MarketplaceManager {
       const loadErr = this.loadErrors.find((e) => e.id === pluginId)
       if (loadErr) {
         await rm(destDir, { recursive: true, force: true }).catch(() => {})
+        if (wasInstalled && existsSync(backupDir)) {
+          await cp(backupDir, destDir, { recursive: true }).catch(() => {})
+        }
         this.scanInstalledOnDisk()
-        await refreshActivePlatforms(this.pluginsRoot)
-        throw new Error(`插件安装后加载失败，已回滚：${loadErr.error}`)
+        const rollbackRes = await refreshActivePlatforms(this.pluginsRoot)
+        this.loadErrors = rollbackRes.errors || []
+        throw new Error(
+          wasInstalled
+            ? `插件更新后加载失败，已回滚至旧版本：${loadErr.error}`
+            : `插件安装后加载失败，已回滚：${loadErr.error}`,
+        )
       }
 
-      if (fromRemoteCatalog) {
+      if (fromRemoteCatalog && !wasInstalled) {
         this._pingRemoteInstall(pluginId)
       }
 
@@ -372,10 +532,13 @@ export class MarketplaceManager {
       return {
         ok: true,
         pluginId,
+        updated: wasInstalled,
+        previousVersion: prevInstalled?.version || null,
         manifest: installedManifest,
         snapshot: this.getSnapshot(),
       }
     } finally {
+      this._installingIds.delete(installKey)
       rmSync(workDir, { recursive: true, force: true })
     }
   }
@@ -444,11 +607,15 @@ export class MarketplaceManager {
       if (remote.kind !== 'plugin' || seen.has(remote.id)) continue
       seen.add(remote.id)
       const installed = this.installedMap.get(remote.id)
+      const updateAvailable = hasRemotePluginUpdate(installed, remote)
       platforms.push({
         ...remote,
         builtin: false,
         version: installed?.version || remote.version || null,
+        installedVersion: installed?.version || null,
         availableVersion: remote.version || null,
+        installedSha256: installed?.sha256 || null,
+        updateAvailable,
         installed: Boolean(installed),
         enabled: installed ? installed.enabled !== false : false,
         installedAt: installed?.installedAt || null,
@@ -469,7 +636,10 @@ export class MarketplaceManager {
         author: installed.author || '本地插件',
         enAuthor: installed.enAuthor || installed.author || 'Local Plugin',
         version: installed.version || '1.0.0',
+        installedVersion: installed.version || '1.0.0',
         availableVersion: null,
+        installedSha256: installed.sha256 || null,
+        updateAvailable: false,
         description: installed.description || '',
         enDescription: installed.enDescription || installed.description || '',
         icon: installed.icon || null,
@@ -496,10 +666,14 @@ export class MarketplaceManager {
             ? installed.enabled !== false
             : false,
         installedVersion: installed?.version || null,
+        installedSha256: installed?.sha256 || null,
+        updateAvailable: remote.kind === 'plugin' ? hasRemotePluginUpdate(installed, remote) : false,
         installedAt: installed?.installedAt || null,
         hasRemotePackage: Boolean(remote.downloadUrl),
       }
     })
+
+    const updatablePluginCount = platforms.filter((p) => p.updateAvailable).length
 
     return {
       officialRegistryUrl: this.officialUrl,
@@ -509,7 +683,9 @@ export class MarketplaceManager {
       registryError: this.registryError,
       registryName: this.registryName,
       lastSyncAt: this.lastSyncAt,
+      autoUpdatePlugins: Boolean(this.state.autoUpdatePlugins),
       installedExternalCount: this.installedMap.size,
+      updatablePluginCount,
       catalog,
       platforms,
       loadErrors: this.loadErrors,

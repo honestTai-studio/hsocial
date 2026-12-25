@@ -679,6 +679,11 @@ const marketplaceManager = new MarketplaceManager({
       emitEvent({ channel: 'catalog:updated', catalog: serializeCatalog() })
     } catch {}
   },
+  onAutoUpdate: ({ updated, failed }) => {
+    if (updated.length > 0) {
+      emitEvent({ channel: 'marketplace:autoUpdated', updated, failed })
+    }
+  },
 })
 // An assistant on a paired server is used from here as if it were local.
 const BOT_METHODS = [
@@ -2275,12 +2280,16 @@ async function dispatchBusiness(method, params) {
       return marketplaceManager.refreshRegistry()
     case 'marketplace.setRegistry':
       return marketplaceManager.setRegistryUrl(String(params.registryUrl ?? params.url ?? ''))
+    case 'marketplace.setAutoUpdate':
+      return marketplaceManager.setAutoUpdatePlugins(Boolean(params.enabled))
     case 'marketplace.install':
+    case 'marketplace.update':
       return marketplaceManager.installPlugin({
         id: params.id ? String(params.id) : undefined,
         packagePath: params.packagePath ? String(params.packagePath) : undefined,
         packageUrl: params.packageUrl ? String(params.packageUrl) : undefined,
         expectedSha256: params.expectedSha256 ? String(params.expectedSha256) : undefined,
+        forceRefresh: Boolean(params.forceRefresh),
       })
     case 'marketplace.uninstall':
       return marketplaceManager.uninstallPlugin(String(params.id || ''))
@@ -2561,6 +2570,7 @@ async function disposeResources(resume) {
   botManager.dispose()
   google.dispose()
   workbenchManager.dispose()
+  marketplaceManager.dispose()
   meshDiscovery.dispose()
   peerMesh.dispose()
   if (resume) acpHost.suspendForUpdate()
