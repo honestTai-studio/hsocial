@@ -27,7 +27,7 @@ const tools = (s) => ({
     ...pick(d, ['id', 'name', 'transport', 'imported', 'isBuiltinHsocial']),
     agents: [...new Set((d.sources || []).map((x) => x.agentName))],
   })),
-  mcpCatalog: (s.mcpCatalog || []).map((c) => pick(c, ['id', 'name', 'category', 'author', 'featured', 'description', 'requiredEnvKeys', 'installed'])),
+  mcpCatalog: (s.mcpCatalog || []).map((c) => pick(c, ['id', 'name', 'category', 'origin', 'author', 'featured', 'description', 'requiredEnvKeys', 'installed'])),
   skills: (s.skills || []).map((k) => pick(k, ['id', 'name', 'description', 'source', 'sourceLabel', 'enabled', 'agents'])),
 })
 const marketItem = ({ downloadUrl: _url, mcpSpec: _spec, sha256: _sha, ...item }) => item

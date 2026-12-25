@@ -6,7 +6,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { compareSemver, MarketplaceManager } from '../bridge/marketplace-manager.mjs'
+import { compareSemver, inferMarketplaceOrigin, MarketplaceManager } from '../bridge/marketplace-manager.mjs'
 
 function buildDemoArchive(dir, { version, name = 'Demo Market Plugin', broken = false, extraCmd = false }) {
   const stageDir = mkdtempSync(join(tmpdir(), 'hsocial-mkt-stage-'))
@@ -57,6 +57,19 @@ module.exports = {
     rmSync(stageDir, { recursive: true, force: true })
   }
 }
+
+test('inferMarketplaceOrigin: separates hsocial official, third-party vendor, and local packages', () => {
+  assert.equal(inferMarketplaceOrigin({ author: 'hsocial 官方', fromRemote: true }), 'hsocial')
+  assert.equal(inferMarketplaceOrigin({ author: 'hsocial Official', fromRemote: false }), 'hsocial')
+  assert.equal(inferMarketplaceOrigin({ author: 'GitHub', fromRemote: true }), 'vendor')
+  assert.equal(inferMarketplaceOrigin({ author: 'Upstash', fromRemote: true }), 'vendor')
+  assert.equal(inferMarketplaceOrigin({ author: '本地插件', fromRemote: false }), 'local')
+  assert.equal(inferMarketplaceOrigin({ author: 'My Team', fromRemote: false }), 'local')
+  assert.equal(
+    inferMarketplaceOrigin({ author: 'Unknown', fromRemote: false, sourceUrl: 'https://dl.hsocial.app/marketplace/plugins/x-0.6.1.tgz' }),
+    'hsocial',
+  )
+})
 
 test('compareSemver: handles major/minor/patch and prerelease versions', () => {
   assert.equal(compareSemver('0.6.1', '0.6.0'), 1)
@@ -163,6 +176,8 @@ test('MarketplaceManager: zero hardcoded private platforms, HTTP official catalo
     assert.equal(snap1.registryStatus, 'connected')
     assert.equal(snap1.catalog.length, 2)
     assert.equal(snap1.platforms.find((p) => p.id === 'demo_plugin')?.hasRemotePackage, true)
+    assert.equal(snap1.platforms.find((p) => p.id === 'demo_plugin')?.origin, 'hsocial')
+    assert.equal(snap1.catalog.find((p) => p.id === 'github-mcp')?.origin, 'vendor')
     assert.equal(snap1.updatablePluginCount, 0)
 
     // 3. Install standalone plugin -> verifies SHA-256 + extracts + hot-loads into PLATFORMS & ACTIVE_PLATFORMS

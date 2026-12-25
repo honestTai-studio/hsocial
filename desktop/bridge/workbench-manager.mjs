@@ -17,6 +17,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { withFileTransaction, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { redact } from '../../dist/core/log.js'
 import { hsocialHome } from '../../dist/core/paths.js'
@@ -158,10 +160,32 @@ function isEnvReference(val) {
   return typeof val === 'string' && /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(val)
 }
 
-function resolveEnvValue(val) {
+function extractEnvPlaceholders(...values) {
+  const keys = []
+  const scan = (val) => {
+    if (typeof val === 'string') {
+      for (const m of val.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+        if (m[1]) keys.push(m[1])
+      }
+    } else if (Array.isArray(val)) {
+      for (const item of val) scan(item)
+    } else if (val && typeof val === 'object') {
+      for (const v of Object.values(val)) scan(v)
+    }
+  }
+  for (const v of values) scan(v)
+  return [...new Set(keys)]
+}
+
+function resolveEnvValue(val, extraEnv = null) {
   const str = String(val ?? '')
   if (!str) return ''
-  return str.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key) => String(process.env[key] ?? ''))
+  return str.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key) => {
+    if (extraEnv && Object.prototype.hasOwnProperty.call(extraEnv, key) && extraEnv[key]) {
+      return String(extraEnv[key])
+    }
+    return String(process.env[key] ?? '')
+  })
 }
 
 function resolveServerRuntimeEnv(envMap) {
@@ -173,9 +197,16 @@ function resolveServerRuntimeEnv(envMap) {
       missing.push(k)
     } else if (val) {
       resolved[k] = val
+    } else if (isEnvReference(rawVal)) {
+      missing.push(k)
     }
   }
   return { resolved, missing }
+}
+
+function resolveRuntimeArgs(args, extraEnv = null) {
+  if (!Array.isArray(args)) return []
+  return args.map((a) => resolveEnvValue(String(a ?? ''), extraEnv))
 }
 
 function deriveNameFromUrl(urlStr) {
@@ -368,10 +399,46 @@ export function parseMcpConfigInput(rawInput, fallbackName = '') {
 
 export const MCP_CATALOG = [
   {
+    id: 'com.cloudflare/mcp',
+    name: 'Cloudflare',
+    enName: 'Cloudflare',
+    category: 'cloud',
+    author: 'Cloudflare',
+    origin: 'vendor',
+    featured: true,
+    description: 'Cloudflare 官方 API MCP：管理 Workers、R2、D1、KV、Pages 与 DNS（需填写 API Token）。',
+    enDescription: 'Official Cloudflare API MCP server for Workers, R2, D1, KV, Pages, and DNS (API token required).',
+    transport: 'http',
+    url: 'https://mcp.cloudflare.com/mcp',
+    command: NPX_CMD,
+    args: ['-y', 'mcp-remote', 'https://mcp.cloudflare.com/mcp', '--header', 'Authorization: Bearer ${CLOUDFLARE_API_TOKEN}'],
+    headers: { Authorization: 'Bearer ${CLOUDFLARE_API_TOKEN}' },
+    env: { CLOUDFLARE_API_TOKEN: '' },
+  },
+  {
+    id: 'com.cloudflare/docs-mcp',
+    name: 'Cloudflare Docs',
+    enName: 'Cloudflare Docs',
+    category: 'docs',
+    author: 'Cloudflare',
+    origin: 'vendor',
+    featured: true,
+    description: 'Cloudflare 官方文档 MCP：免密钥检索 Workers / R2 / D1 / Pages / Agents SDK 最新文档。',
+    enDescription: 'Cloudflare official remote docs MCP server for Workers, R2, D1, and Pages.',
+    transport: 'http',
+    url: 'https://docs.mcp.cloudflare.com/mcp',
+    command: NPX_CMD,
+    args: ['-y', 'mcp-remote', 'https://docs.mcp.cloudflare.com/mcp'],
+    env: {},
+  },
+  {
     id: 'io.github.upstash/context7',
-    name: 'Context7 Docs',
+    name: 'Context7 文档库',
     enName: 'Context7 Docs',
     category: 'coding',
+    author: 'Upstash',
+    origin: 'vendor',
+    featured: true,
     description: '实时拉取最新开源库与框架官方文档（React / Next.js / Rust / Tauri 等），编码零幻觉。',
     enDescription: 'Fetch up-to-date official library docs on demand for coding agents.',
     transport: 'stdio',
@@ -384,7 +451,10 @@ export const MCP_CATALOG = [
     name: 'GitHub MCP',
     enName: 'GitHub MCP',
     category: 'developer',
-    description: '官方 GitHub MCP：检索仓库、读取/评审 PR、管理 Issue 与提交记录。',
+    author: 'GitHub',
+    origin: 'vendor',
+    featured: true,
+    description: '官方 GitHub MCP：检索仓库、读取/评审 PR、管理 Issue 与提交记录（需填写 PAT）。',
     enDescription: 'Official GitHub MCP server for repos, PR reviews, issues, and commits.',
     transport: 'stdio',
     command: NPX_CMD,
@@ -392,10 +462,42 @@ export const MCP_CATALOG = [
     env: { GITHUB_PERSONAL_ACCESS_TOKEN: '' },
   },
   {
+    id: 'io.github.chromedevtools/mcp',
+    name: 'Chrome DevTools MCP',
+    enName: 'Chrome DevTools MCP',
+    category: 'browser',
+    author: 'ChromeDevTools',
+    origin: 'vendor',
+    featured: true,
+    description: '连接本机 Chrome DevTools 检查 DOM、网络请求、控制台报错与性能剖析。',
+    enDescription: 'Inspect DOM, network requests, console logs, and performance traces in Chrome.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', 'chrome-devtools-mcp@latest'],
+    env: {},
+  },
+  {
+    id: 'io.github.playwright/mcp',
+    name: 'Playwright MCP',
+    enName: 'Playwright MCP',
+    category: 'browser',
+    author: 'Microsoft',
+    origin: 'vendor',
+    featured: true,
+    description: '微软官方 Playwright 浏览器自动化与端到端页面验证服务。',
+    enDescription: 'Official Playwright browser automation and E2E testing MCP server.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@playwright/mcp@latest'],
+    env: {},
+  },
+  {
     id: 'io.github.modelcontextprotocol/memory',
     name: 'Memory Graph',
     enName: 'Memory Graph',
     category: 'productivity',
+    author: 'Model Context Protocol',
+    origin: 'vendor',
     description: '本地持久化知识图谱记忆服务，跨会话保留实体关系与项目上下文。',
     enDescription: 'Persistent local knowledge-graph memory across agent sessions.',
     transport: 'stdio',
@@ -408,6 +510,8 @@ export const MCP_CATALOG = [
     name: 'Sequential Thinking',
     enName: 'Sequential Thinking',
     category: 'coding',
+    author: 'Model Context Protocol',
+    origin: 'vendor',
     description: '结构化分步推理工具，帮助模型拆解复杂架构设计与疑难排查。',
     enDescription: 'Structured step-by-step reasoning server for complex design and debugging.',
     transport: 'stdio',
@@ -416,38 +520,12 @@ export const MCP_CATALOG = [
     env: {},
   },
   {
-    id: 'io.github.playwright/mcp',
-    name: 'Playwright MCP',
-    enName: 'Playwright MCP',
-    category: 'browser',
-    description: '微软官方 Playwright 浏览器自动化与端到端页面验证服务。',
-    enDescription: 'Official Playwright browser automation and E2E testing MCP server.',
-    transport: 'stdio',
-    command: NPX_CMD,
-    args: ['-y', '@playwright/mcp@latest'],
-    env: {},
-  },
-  {
-    id: 'com.cloudflare/docs-mcp',
-    name: 'Cloudflare Docs',
-    enName: 'Cloudflare Docs',
-    category: 'docs',
-    author: 'cloudflare.com',
-    featured: true,
-    description: 'Cloudflare 官方远程 MCP（Workers / R2 / D1 / Pages / DNS 文档与接口）。',
-    enDescription: 'Cloudflare official remote MCP server for Workers, R2, D1, and Pages.',
-    transport: 'http',
-    url: 'https://docs.mcp.cloudflare.com/mcp',
-    command: NPX_CMD,
-    args: ['-y', 'mcp-remote', 'https://docs.mcp.cloudflare.com/mcp'],
-    env: {},
-  },
-  {
     id: 'com.notion/mcp',
     name: 'Notion',
     enName: 'Notion',
     category: 'docs',
-    author: 'notion.com',
+    author: 'Notion',
+    origin: 'vendor',
     featured: true,
     description: 'Notion 官方 MCP：检索、读取与更新你的 Notion 文档与知识库。',
     enDescription: "Notion's official MCP server: search, read, and update your Notion workspace.",
@@ -462,7 +540,8 @@ export const MCP_CATALOG = [
     name: 'Linear',
     enName: 'Linear',
     category: 'dev',
-    author: 'linear.app',
+    author: 'Linear',
+    origin: 'vendor',
     featured: true,
     description: '查找并管理 Linear Issue、项目与工作流状态。',
     enDescription: 'Find and manage issues, projects, and workflows in your Linear workspace.',
@@ -473,11 +552,27 @@ export const MCP_CATALOG = [
     env: {},
   },
   {
+    id: 'com.atlassian/mcp',
+    name: 'Atlassian (Jira / Confluence)',
+    enName: 'Atlassian (Jira / Confluence)',
+    category: 'dev',
+    author: 'Atlassian',
+    origin: 'vendor',
+    description: 'Atlassian 官方远程 MCP：检索与管理 Jira 任务单与 Confluence 知识库文档。',
+    enDescription: 'Official Atlassian MCP server for Jira issues and Confluence documentation.',
+    transport: 'http',
+    url: 'https://mcp.atlassian.com/v2/mcp',
+    command: NPX_CMD,
+    args: ['-y', 'mcp-remote', 'https://mcp.atlassian.com/v2/mcp'],
+    env: {},
+  },
+  {
     id: 'io.sentry/mcp',
     name: 'Sentry',
     enName: 'Sentry',
     category: 'dev',
-    author: 'getsentry',
+    author: 'Sentry',
+    origin: 'vendor',
     description: '错误监控与告警分析 MCP：直接检索线上异常堆栈与性能追踪。',
     enDescription: 'MCP server for Sentry error monitoring, issue tracking, and debugging.',
     transport: 'http',
@@ -491,7 +586,8 @@ export const MCP_CATALOG = [
     name: 'Stripe',
     enName: 'Stripe',
     category: 'dev',
-    author: 'stripe',
+    author: 'Stripe',
+    origin: 'vendor',
     description: 'Stripe 官方 MCP：查询支付、客户、订阅与账单接口。',
     enDescription: 'Official Stripe MCP server for customers, payments, and subscriptions.',
     transport: 'http',
@@ -505,7 +601,8 @@ export const MCP_CATALOG = [
     name: 'Vercel',
     enName: 'Vercel',
     category: 'dev',
-    author: 'vercel',
+    author: 'Vercel',
+    origin: 'vendor',
     description: 'Vercel 官方 MCP：查看部署日志、项目配置与域名状态。',
     enDescription: 'Official Vercel MCP server for deployments, logs, and project management.',
     transport: 'http',
@@ -519,28 +616,171 @@ export const MCP_CATALOG = [
     name: 'Figma MCP Server',
     enName: 'Figma MCP Server',
     category: 'design',
-    author: 'figma',
-    description: '连接本机 Figma 桌面端，直接读取设计稿节点、样式与标注。',
-    enDescription: 'Connect to Figma Desktop to read frames, tokens, and design specs.',
+    author: 'Figma',
+    origin: 'vendor',
+    description: 'Figma 官方远程 MCP：直接读取设计稿节点、组件样式与切图标注。',
+    enDescription: 'Official Figma MCP server to inspect frames, design tokens, and specs.',
     transport: 'http',
-    url: 'http://127.0.0.1:3845/mcp',
+    url: 'https://mcp.figma.com/mcp',
     command: NPX_CMD,
-    args: ['-y', 'mcp-remote', 'http://127.0.0.1:3845/mcp'],
+    args: ['-y', 'mcp-remote', 'https://mcp.figma.com/mcp'],
     env: {},
   },
   {
     id: 'com.supabase/mcp',
     name: 'Supabase',
     enName: 'Supabase',
-    category: 'docs',
-    author: 'supabase',
-    description: 'Supabase 官方 MCP：管理数据库表结构、Edge Functions 与文档。',
+    category: 'database',
+    author: 'Supabase',
+    origin: 'vendor',
+    description: 'Supabase 官方 MCP：管理数据库表结构、SQL 查询、Edge Functions 与文档。',
     enDescription: 'Official Supabase MCP server for database schemas, SQL, and docs.',
     transport: 'http',
     url: 'https://mcp.supabase.com/mcp',
     command: NPX_CMD,
     args: ['-y', 'mcp-remote', 'https://mcp.supabase.com/mcp'],
     env: {},
+  },
+  {
+    id: 'tech.neon/mcp',
+    name: 'Neon Postgres',
+    enName: 'Neon Postgres',
+    category: 'database',
+    author: 'Neon',
+    origin: 'vendor',
+    description: 'Neon 官方 Serverless Postgres MCP：管理数据库分支、表结构与 SQL 迁移（需 API Key）。',
+    enDescription: 'Official Neon Serverless Postgres MCP server for branches, schemas, and migrations.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@neondatabase/mcp-server-neon'],
+    env: { NEON_API_KEY: '' },
+  },
+  {
+    id: 'io.github.modelcontextprotocol/postgres',
+    name: 'PostgreSQL',
+    enName: 'PostgreSQL',
+    category: 'database',
+    author: 'Model Context Protocol',
+    origin: 'vendor',
+    description: '官方 PostgreSQL MCP：连接指定数据库执行只读 SQL 查询与表结构检视（需连接串）。',
+    enDescription: 'Official PostgreSQL MCP server for schema inspection and SQL queries.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@modelcontextprotocol/server-postgres', '${POSTGRES_URL}'],
+    env: { POSTGRES_URL: '' },
+  },
+  {
+    id: 'com.gitlab/mcp',
+    name: 'GitLab MCP',
+    enName: 'GitLab MCP',
+    category: 'developer',
+    author: 'GitLab',
+    origin: 'vendor',
+    description: 'GitLab 官方 MCP：检索代码仓库、管理 Merge Request、Issue 与流水线（需 PAT）。',
+    enDescription: 'Official GitLab MCP server for repositories, merge requests, and issues.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@modelcontextprotocol/server-gitlab'],
+    env: { GITLAB_PERSONAL_ACCESS_TOKEN: '' },
+  },
+  {
+    id: 'com.tavily/mcp',
+    name: 'Tavily AI 搜索',
+    enName: 'Tavily Search',
+    category: 'search',
+    author: 'Tavily',
+    origin: 'vendor',
+    featured: true,
+    description: '专为 AI Agent 打造的实时联网搜索与网页正文提取 MCP（需 API Key）。',
+    enDescription: 'Real-time AI web search and clean content extraction MCP server.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', 'tavily-mcp@latest'],
+    env: { TAVILY_API_KEY: '' },
+  },
+  {
+    id: 'dev.firecrawl/mcp',
+    name: 'Firecrawl 网页抓取',
+    enName: 'Firecrawl',
+    category: 'search',
+    author: 'Firecrawl',
+    origin: 'vendor',
+    description: 'Firecrawl 官方 MCP：整站抓取、动态页面渲染与结构化 Markdown 提取（需 API Key）。',
+    enDescription: 'Official Firecrawl MCP server for web scraping, crawling, and structured extraction.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', 'firecrawl-mcp'],
+    env: { FIRECRAWL_API_KEY: '' },
+  },
+  {
+    id: 'ai.exa/mcp',
+    name: 'Exa 语义搜索',
+    enName: 'Exa Search',
+    category: 'search',
+    author: 'Exa',
+    origin: 'vendor',
+    description: 'Exa 官方神经网络语义搜索引擎 MCP：深度检索论文、技术文章与实时网页（需 API Key）。',
+    enDescription: 'Official Exa neural web search MCP server for deep research and technical lookup.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', 'exa-mcp-server'],
+    env: { EXA_API_KEY: '' },
+  },
+  {
+    id: 'com.brave/search-mcp',
+    name: 'Brave Search',
+    enName: 'Brave Search',
+    category: 'search',
+    author: 'Brave',
+    origin: 'vendor',
+    description: 'Brave 官方网页与本地搜索 MCP：隐私友好的实时联网检索（需 API Key）。',
+    enDescription: 'Official Brave web and local search MCP server.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@modelcontextprotocol/server-brave-search'],
+    env: { BRAVE_API_KEY: '' },
+  },
+  {
+    id: 'com.slack/mcp',
+    name: 'Slack',
+    enName: 'Slack',
+    category: 'workspace',
+    author: 'Slack',
+    origin: 'vendor',
+    description: 'Slack 官方 MCP：读取频道消息、检索团队对话与发送通知（需 Bot Token & Team ID）。',
+    enDescription: 'Official Slack MCP server to read channels, search threads, and post updates.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@modelcontextprotocol/server-slack'],
+    env: { SLACK_BOT_TOKEN: '', SLACK_TEAM_ID: '' },
+  },
+  {
+    id: 'com.larksuite/mcp',
+    name: '飞书 / Lark',
+    enName: 'Lark / Feishu',
+    category: 'workspace',
+    author: '飞书 / Lark',
+    origin: 'vendor',
+    description: '飞书开放平台官方 MCP：读写云文档、多维表格、群消息与日程（需 App ID & Secret）。',
+    enDescription: 'Official Lark / Feishu MCP server for docs, bitables, messages, and calendar.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@larksuiteoapi/lark-mcp', 'mcp', '-a', '${LARK_APP_ID}', '-s', '${LARK_APP_SECRET}'],
+    env: { LARK_APP_ID: '', LARK_APP_SECRET: '' },
+  },
+  {
+    id: 'com.amap/mcp',
+    name: '高德地图',
+    enName: 'Amap Maps',
+    category: 'maps',
+    author: '高德地图',
+    origin: 'vendor',
+    description: '高德地图官方 MCP：地理编码、路线规划、周边 POI 检索与天气查询（需 API Key）。',
+    enDescription: 'Official Amap Maps MCP server for geocoding, routing, POI search, and weather.',
+    transport: 'stdio',
+    command: NPX_CMD,
+    args: ['-y', '@amap/amap-maps-mcp-server'],
+    env: { AMAP_MAPS_API_KEY: '' },
   },
 ]
 
@@ -798,10 +1038,10 @@ export function findMissingLocalMcpTarget(entry) {
   return null
 }
 
-function resolveRuntimeHeaders(headersMap) {
+function resolveRuntimeHeaders(headersMap, extraEnv = null) {
   const out = {}
   for (const [k, rawVal] of Object.entries(headersMap || {})) {
-    const val = resolveEnvValue(rawVal).trim()
+    const val = resolveEnvValue(rawVal, extraEnv).trim()
     if (val) out[k] = val
   }
   return out
@@ -919,12 +1159,57 @@ export function parseCodexTomlMcpServers(tomlText) {
   return servers
 }
 
+function parseCodexTomlEnabledPlugins(tomlText) {
+  const plugins = new Map() // "plugin@marketplace" -> boolean
+  let current = null
+  for (const rawLine of String(tomlText || '').split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const secMatch = /^\[([^\]]+)\]$/.exec(line)
+    if (secMatch) {
+      const sec = secMatch[1].trim()
+      const m = /^plugins\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_@.-]+))$/.exec(sec)
+      current = m ? (m[1] || m[2] || m[3]) : null
+      if (current && !plugins.has(current)) plugins.set(current, true)
+      continue
+    }
+    if (!current) continue
+    const kv = /^enabled\s*=\s*(true|false)\b/.exec(line)
+    if (kv) plugins.set(current, kv[1] === 'true')
+  }
+  return plugins
+}
+
+function expandPluginRootInEntry(raw, pluginDir) {
+  if (!raw || typeof raw !== 'object' || !pluginDir) return raw
+  const replaceStr = (s) =>
+    typeof s === 'string'
+      ? s
+          .replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, pluginDir)
+          .replace(/\$\{PLUGIN_ROOT\}/g, pluginDir)
+          .replace(/\$\{extensionPath\}/g, pluginDir)
+      : s
+  const out = { ...raw }
+  if (typeof out.command === 'string') out.command = replaceStr(out.command)
+  else if (Array.isArray(out.command)) out.command = out.command.map(replaceStr)
+  if (Array.isArray(out.args)) out.args = out.args.map(replaceStr)
+  if (out.env && typeof out.env === 'object' && !Array.isArray(out.env)) {
+    out.env = Object.fromEntries(Object.entries(out.env).map(([k, v]) => [k, replaceStr(v)]))
+  }
+  return out
+}
+
 function normalizeExternalMcpEntry(name, raw) {
   if (!raw || typeof raw !== 'object') return null
   const cleanName = cleanStr(name, 64)
   if (!cleanName || SKIP_DISCOVERED_MCP_NAMES.has(cleanName.toLowerCase())) return null
-  const env = sanitizeEnvMap(raw.env)
+  const env = sanitizeEnvMap(raw.env || raw.environment)
   const headers = sanitizeHeadersMap(raw.headers || raw.http_headers)
+  const bearerVar = typeof raw.bearer_token_env_var === 'string' ? cleanStr(raw.bearer_token_env_var, 80) : ''
+  if (bearerVar && /^[A-Za-z_][A-Za-z0-9_]*$/.test(bearerVar) && !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+    headers.Authorization = `Bearer \${${bearerVar}}`
+  }
+  const disabled = Boolean(raw.disabled) || raw.enabled === false
   const url = typeof raw.url === 'string' && /^https?:\/\//i.test(raw.url.trim())
     ? raw.url.trim()
     : typeof raw.serverUrl === 'string' && /^https?:\/\//i.test(raw.serverUrl.trim())
@@ -943,12 +1228,19 @@ function normalizeExternalMcpEntry(name, raw) {
       args,
       env,
       headers,
-      disabled: Boolean(raw.disabled),
+      disabled,
     }
   }
-  const command = cleanStr(raw.command, 240)
+  let command = ''
+  let args = []
+  if (Array.isArray(raw.command) && raw.command.length > 0) {
+    command = cleanStr(raw.command[0], 240)
+    args = raw.command.slice(1).map((a) => cleanStr(a, 300)).filter(Boolean).slice(0, 32)
+  } else {
+    command = cleanStr(raw.command, 240)
+    args = Array.isArray(raw.args) ? raw.args.map((a) => cleanStr(a, 300)).filter(Boolean).slice(0, 32) : []
+  }
   if (!command) return null
-  const args = Array.isArray(raw.args) ? raw.args.map((a) => cleanStr(a, 300)).filter(Boolean).slice(0, 32) : []
   return {
     name: cleanName,
     transport: 'stdio',
@@ -957,7 +1249,7 @@ function normalizeExternalMcpEntry(name, raw) {
     args,
     env,
     headers,
-    disabled: Boolean(raw.disabled),
+    disabled,
   }
 }
 
@@ -1148,15 +1440,53 @@ export function mcpSignature({ url = '', command = '', args = [] } = {}) {
   return `run:${program} ${rest.join(' ')}`.trim()
 }
 
+/** Core identity ignoring version and extra CLI flags, matching desktop/src/lib/mcp-identity.ts. */
+export function mcpCoreIdentity({ url = '', command = '', args = [] } = {}) {
+  const rest = Array.isArray(args) ? args.map(String) : []
+  const target = url || (rest.includes('mcp-remote') ? rest.find((a) => /^https?:\/\//i.test(a)) : '')
+  if (target) return `url:${target.toLowerCase().replace(/\/+$/, '')}`
+  const program = basename(String(command)).replace(/\.(?:cmd|exe)$/i, '').toLowerCase()
+  if (['npx', 'bunx', 'pnpx', 'uvx', 'pipx'].includes(program)) {
+    const pkg = rest.find((a) => !a.startsWith('-') && !['run', 'dlx', 'exec'].includes(a)) ?? ''
+    return `pkg:${String(pkg).replace(/(.)@[^/@]*$/, '$1').toLowerCase()}`
+  }
+  return `run:${program} ${rest.join(' ')}`.trim()
+}
+
 /** An MCP published in the marketplace, in the shape of the built-in catalogue. */
 function marketEntry(item) {
   const spec = item?.kind === 'mcp' ? item.mcpSpec : null
   if (!spec?.url && !spec?.command) return null
+  const transport = spec.transport || (spec.url ? 'http' : 'stdio')
+  const url = typeof spec.url === 'string' ? spec.url.trim() : ''
+  const headers = sanitizeHeadersMap(spec.headers)
+  let command = cleanStr(spec.command || '', 200)
+  let args = Array.isArray(spec.args) ? spec.args.map((a) => cleanStr(a, 300)).filter(Boolean) : []
+  if (transport === 'http' && url && !command) {
+    command = NPX_CMD
+    args = ['-y', 'mcp-remote', url]
+    for (const [hk, hv] of Object.entries(headers)) {
+      args.push('--header', `${hk}: ${hv}`)
+    }
+  }
+  const placeholderKeys = extractEnvPlaceholders(headers, args)
+  const requiredKeys = [
+    ...(Array.isArray(spec.requiredEnvKeys) ? spec.requiredEnvKeys : []),
+    ...placeholderKeys,
+  ]
   return {
-    id: item.id, name: item.name, description: item.description || '',
-    transport: spec.transport || (spec.url ? 'http' : 'stdio'),
-    url: spec.url || '', command: spec.command || '', args: Array.isArray(spec.args) ? spec.args : [],
-    env: { ...Object.fromEntries((Array.isArray(spec.requiredEnvKeys) ? spec.requiredEnvKeys : []).map((key) => [key, ''])), ...sanitizeEnvMap(spec.env) },
+    id: item.id,
+    name: item.name,
+    description: item.description || '',
+    transport,
+    url,
+    command,
+    args,
+    headers,
+    env: {
+      ...Object.fromEntries(requiredKeys.map((key) => [cleanStr(key, 80), '']).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))),
+      ...sanitizeEnvMap(spec.env),
+    },
   }
 }
 
@@ -1164,6 +1494,59 @@ function marketEntry(item) {
 export function isSameMcp(a, b) {
   const agree = (x = {}, y = {}) => Object.entries(x).every(([k, v]) => !v || !y[k] || y[k] === v)
   return mcpSignature(a) === mcpSignature(b) && agree(a.env, b.env) && agree(a.headers, b.headers)
+}
+
+function isSameCoreWithCompatibleEnv(a, b) {
+  const agree = (x = {}, y = {}) => Object.entries(x).every(([k, v]) => !v || !y[k] || y[k] === v)
+  return mcpCoreIdentity(a) === mcpCoreIdentity(b) && agree(a.env, b.env) && agree(a.headers, b.headers)
+}
+
+async function probeMcpHttpServer({ url, headers = {}, env = {}, timeoutMs = 15000 }) {
+  const { resolved, missing } = resolveServerRuntimeEnv(env)
+  if (missing.length > 0) {
+    return {
+      status: 'needs_config',
+      checkedAt: new Date().toISOString(),
+      tools: [],
+      error: `缺少必填环境变量：${missing.join(', ')}`,
+      stderrTail: '',
+    }
+  }
+  const secretValues = Object.values(resolved).filter((v) => v && v.length >= 6)
+  const runtimeHeaders = resolveRuntimeHeaders(headers, resolved)
+  const client = new Client({ name: 'hsocial-workbench', version: '1.0.0' }, { capabilities: {} })
+  try {
+    const transport = new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: runtimeHeaders },
+    })
+    await client.connect(transport, { timeout: timeoutMs })
+    const listed = await client.listTools({}, { timeout: timeoutMs })
+    const rawTools = Array.isArray(listed?.tools) ? listed.tools : []
+    const tools = rawTools.slice(0, 200).map((t) => ({
+      name: cleanStr(t?.name, 120),
+      description: cleanStr(t?.description, 220),
+    })).filter((t) => t.name)
+    return {
+      status: 'connected',
+      checkedAt: new Date().toISOString(),
+      tools,
+      error: null,
+      stderrTail: '',
+    }
+  } catch (err) {
+    const msg = redactSecretStrings(err instanceof Error ? err.message : String(err), secretValues)
+    const code = Number(err?.code || 0)
+    const needsAuth = code === 401 || code === 403 || /401|403|unauthorized|oauth|authorize|sign.?in/i.test(msg)
+    return {
+      status: needsAuth ? 'needs_auth' : 'error',
+      checkedAt: new Date().toISOString(),
+      tools: [],
+      error: needsAuth ? '需要完成 OAuth 登录授权或检查 API Token 权限' : cleanStr(msg || '连接远程 MCP 失败', 240),
+      stderrTail: msg,
+    }
+  } finally {
+    await client.close().catch(() => {})
+  }
 }
 
 export class WorkbenchManager {
@@ -1348,7 +1731,8 @@ export class WorkbenchManager {
       name: item.name,
       enName: item.enName,
       category: item.category,
-      author: item.author || 'official',
+      origin: item.origin || 'vendor',
+      author: item.author || 'Model Context Protocol',
       featured: Boolean(item.featured),
       description: item.description,
       enDescription: item.enDescription,
@@ -1356,7 +1740,7 @@ export class WorkbenchManager {
       url: item.url || '',
       command: item.command,
       args: [...item.args],
-      requiredEnvKeys: Object.keys(item.env || {}),
+      requiredEnvKeys: [...new Set([...Object.keys(item.env || {}), ...extractEnvPlaceholders(item.headers, item.args)])],
       installed: installedCatalogIds.has(item.id),
     }))
   }
@@ -1430,7 +1814,7 @@ export class WorkbenchManager {
     return roots
   }
 
-  /** 统一发现本机全部 Agent（Claude Code / Codex / Kimi Code / Antigravity / Gemini / Cursor）已安装的 MCP 服务。 */
+  /** 统一发现本机全部 Agent（Claude Code / Codex / Kimi Code / Antigravity / Gemini / Qwen / OpenCode / Cursor）已安装的 MCP 服务与插件。 */
   async scanAgentMcps(homeOverride = null) {
     const home = homeOverride || homedir()
     const jsonSources = [
@@ -1442,6 +1826,9 @@ export class WorkbenchManager {
       { agentId: 'antigravity', agentName: 'Antigravity', label: '~/.gemini/config/mcp_config.json', file: join(home, '.gemini', 'config', 'mcp_config.json') },
       { agentId: 'antigravity', agentName: 'Antigravity', label: '~/.gemini/antigravity/mcp_config.json', file: join(home, '.gemini', 'antigravity', 'mcp_config.json') },
       { agentId: 'gemini', agentName: 'Gemini CLI', label: '~/.gemini/settings.json', file: join(home, '.gemini', 'settings.json') },
+      { agentId: 'qwen', agentName: 'Qwen Code', label: '~/.qwen/settings.json', file: join(home, '.qwen', 'settings.json') },
+      { agentId: 'opencode', agentName: 'OpenCode', label: '~/.config/opencode/opencode.json', file: join(home, '.config', 'opencode', 'opencode.json'), keyField: 'mcp' },
+      { agentId: 'opencode', agentName: 'OpenCode', label: '~/.config/opencode/config.json', file: join(home, '.config', 'opencode', 'config.json'), keyField: 'mcp' },
       { agentId: 'cursor', agentName: 'Cursor', label: '~/.cursor/mcp.json', file: join(home, '.cursor', 'mcp.json') },
     ]
 
@@ -1455,9 +1842,18 @@ export class WorkbenchManager {
         item = { spec: norm, sources: [], native: [] }
         aggregated.set(key, item)
       } else {
-        // Merge non-empty env keys if another agent had richer definition
-        if (Object.keys(norm.env).length > Object.keys(item.spec.env).length) {
-          item.spec = { ...item.spec, env: { ...norm.env, ...item.spec.env } }
+        // Merge non-empty env keys and prefer a healthy local target if the first agent's path was broken
+        const mergedEnv = { ...(item.spec.env || {}) }
+        for (const [ek, ev] of Object.entries(norm.env || {})) {
+          if (ev && !String(mergedEnv[ek] || '').trim()) mergedEnv[ek] = ev
+          else if (!(ek in mergedEnv)) mergedEnv[ek] = ev
+        }
+        const mergedHeaders = { ...(norm.headers || {}), ...(item.spec.headers || {}) }
+        const preferNorm = Boolean(findMissingLocalMcpTarget(item.spec)) && !findMissingLocalMcpTarget(norm)
+        item.spec = {
+          ...(preferNorm ? norm : item.spec),
+          env: mergedEnv,
+          headers: mergedHeaders,
         }
       }
       if (!norm.disabled) item.native.push([sourceMeta.agentId, norm])
@@ -1476,31 +1872,101 @@ export class WorkbenchManager {
         try {
           const txt = await readFile(src.file, 'utf8')
           const parsed = JSON.parse(txt)
-          const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null
-          if (!map) return
-          for (const [name, entry] of Object.entries(map)) {
-            addEntry(name, entry, src)
+          const maps = [
+            src.keyField && parsed?.[src.keyField] && typeof parsed[src.keyField] === 'object' ? parsed[src.keyField] : null,
+            parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null,
+          ].filter(Boolean)
+          for (const map of maps) {
+            for (const [name, entry] of Object.entries(map)) {
+              addEntry(name, entry, src)
+            }
           }
         } catch {}
       }),
     )
 
-    // Servers that come with Claude Code plugins
+    // Servers that come with Claude Code plugins (`.mcp.json` or `.claude-plugin/plugin.json`)
     try {
       const claude = join(home, '.claude')
       const [installed, settings] = await Promise.all(['plugins/installed_plugins.json', 'settings.json'].map(async (f) => JSON.parse(await readFile(join(claude, f), 'utf8'))))
       for (const [id, records] of Object.entries(installed.plugins ?? {})) {
         const dir = [records].flat()[0]?.installPath
         if (!settings.enabledPlugins?.[id] || typeof dir !== 'string' || !isAbsolute(dir)) continue
-        const map = await readFile(join(dir, '.mcp.json'), 'utf8').then(JSON.parse).catch(() => null)
-        for (const [name, entry] of Object.entries(map?.mcpServers ?? map ?? {})) {
-          // A plugin may point into its own folder with a variable only Claude Code knows.
-          if (!JSON.stringify(entry).includes('${CLAUDE_PLUGIN_')) addEntry(name, entry, { agentId: 'claude-code', agentName: 'Claude Code', label: '~/.claude/plugins' })
+        const map =
+          (await readFile(join(dir, '.mcp.json'), 'utf8').then(JSON.parse).catch(() => null)) ??
+          (await readFile(join(dir, '.claude-plugin', 'plugin.json'), 'utf8').then(JSON.parse).catch(() => null))
+        const servers = map?.mcpServers && typeof map.mcpServers === 'object' ? map.mcpServers : map && !map.name && !map.version ? map : null
+        if (!servers || typeof servers !== 'object') continue
+        for (const [name, rawEntry] of Object.entries(servers)) {
+          const entry = expandPluginRootInEntry(rawEntry, dir)
+          if (!JSON.stringify(entry).includes('${CLAUDE_PLUGIN_')) {
+            addEntry(name, entry, { agentId: 'claude-code', agentName: 'Claude Code', label: '~/.claude/plugins' })
+          }
         }
       }
     } catch {}
 
-    // Codex `~/.codex/config.toml`
+    // Servers that come with Antigravity plugins (`~/.gemini/config/plugins/<name>/mcp.json` or `mcp_config.json`)
+    for (const [agyLabel, agyRoot] of [
+      ['~/.gemini/config/plugins', join(home, '.gemini', 'config')],
+      ['~/.gemini/antigravity/plugins', join(home, '.gemini', 'antigravity')],
+    ]) {
+      try {
+        const cfg = await readFile(join(agyRoot, 'config.json'), 'utf8').then(JSON.parse).catch(() => null)
+        const pluginStates = cfg?.plugins && typeof cfg.plugins === 'object' ? cfg.plugins : {}
+        const pluginsDir = join(agyRoot, 'plugins')
+        const entries = await readdir(pluginsDir, { withFileTypes: true }).catch(() => [])
+        for (const ent of entries) {
+          if (!ent.name || ent.name.startsWith('.') || !ent.isDirectory() || ent.isSymbolicLink()) continue
+          if (pluginStates[ent.name]?.enabled === false) continue
+          const dir = join(pluginsDir, ent.name)
+          const parsed =
+            (await readFile(join(dir, 'mcp.json'), 'utf8').then(JSON.parse).catch(() => null)) ??
+            (await readFile(join(dir, 'mcp_config.json'), 'utf8').then(JSON.parse).catch(() => null))
+          const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null
+          if (!map) continue
+          for (const [name, rawEntry] of Object.entries(map)) {
+            const entry = expandPluginRootInEntry(rawEntry, dir)
+            const serialized = JSON.stringify(entry)
+            if (serialized.includes('${PLUGIN_ROOT}') || serialized.includes('${CLAUDE_PLUGIN_')) continue
+            addEntry(name, entry, {
+              agentId: 'antigravity',
+              agentName: 'Antigravity',
+              label: `${agyLabel}/${ent.name}`,
+            })
+          }
+        }
+      } catch {}
+    }
+
+    // Servers that come with Gemini CLI & Qwen Code extensions (`~/.gemini/extensions/<name>/gemini-extension.json`, `~/.qwen/extensions/<name>/qwen-extension.json`)
+    for (const extSpec of [
+      { agentId: 'gemini', agentName: 'Gemini CLI', root: join(home, '.gemini', 'extensions'), manifest: 'gemini-extension.json', label: '~/.gemini/extensions' },
+      { agentId: 'qwen', agentName: 'Qwen Code', root: join(home, '.qwen', 'extensions'), manifest: 'qwen-extension.json', label: '~/.qwen/extensions' },
+    ]) {
+      try {
+        const enablement = await readFile(join(extSpec.root, 'extension-enablement.json'), 'utf8').then(JSON.parse).catch(() => null)
+        const entries = await readdir(extSpec.root, { withFileTypes: true }).catch(() => [])
+        for (const ent of entries) {
+          if (!ent.name || ent.name.startsWith('.') || !ent.isDirectory() || ent.isSymbolicLink()) continue
+          if (enablement?.[ent.name]?.enabled === false) continue
+          const dir = join(extSpec.root, ent.name)
+          const parsed = await readFile(join(dir, extSpec.manifest), 'utf8').then(JSON.parse).catch(() => null)
+          const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null
+          if (!map) continue
+          for (const [name, rawEntry] of Object.entries(map)) {
+            const entry = expandPluginRootInEntry(rawEntry, dir)
+            addEntry(name, entry, {
+              agentId: extSpec.agentId,
+              agentName: extSpec.agentName,
+              label: `${extSpec.label}/${ent.name}`,
+            })
+          }
+        }
+      } catch {}
+    }
+
+    // Codex `~/.codex/config.toml` + enabled user/curated Codex plugins under `~/.codex/plugins/cache/`
     try {
       const codexToml = await readFile(join(home, '.codex', 'config.toml'), 'utf8')
       const codexMap = parseCodexTomlMcpServers(codexToml)
@@ -1511,6 +1977,37 @@ export class WorkbenchManager {
           label: '~/.codex/config.toml',
         })
       }
+      const codexPlugins = parseCodexTomlEnabledPlugins(codexToml)
+      const CODEX_INTERNAL_MARKETPLACES = new Set(['openai-bundled', 'openai-primary-runtime'])
+      const cacheRoot = join(home, '.codex', 'plugins', 'cache')
+      for (const [pluginKey, enabled] of codexPlugins.entries()) {
+        if (!enabled) continue
+        const atIdx = pluginKey.lastIndexOf('@')
+        if (atIdx <= 0) continue
+        const pluginName = pluginKey.slice(0, atIdx)
+        const marketplace = pluginKey.slice(atIdx + 1)
+        if (!pluginName || !marketplace || CODEX_INTERNAL_MARKETPLACES.has(marketplace)) continue
+        const pluginVersionsDir = join(cacheRoot, marketplace, pluginName)
+        const versions = (await readdir(pluginVersionsDir, { withFileTypes: true }).catch(() => []))
+          .filter((e) => !e.name.startsWith('.') && e.isDirectory() && !e.isSymbolicLink())
+          .map((e) => e.name)
+          .sort()
+        const latestVer = versions[versions.length - 1]
+        if (!latestVer) continue
+        const verDir = join(pluginVersionsDir, latestVer)
+        const parsed = await readFile(join(verDir, '.mcp.json'), 'utf8').then(JSON.parse).catch(() => null)
+        const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null
+        if (!map) continue
+        for (const [name, rawEntry] of Object.entries(map)) {
+          const entry = expandPluginRootInEntry(rawEntry, verDir)
+          if (entry?.enabled === false) continue
+          addEntry(name, entry, {
+            agentId: 'codex',
+            agentName: 'Codex',
+            label: `~/.codex/plugins/${pluginName}`,
+          })
+        }
+      }
     } catch {}
 
     this._nativeMcps = new Map()
@@ -1520,9 +2017,7 @@ export class WorkbenchManager {
     const specs = new Map()
     const publicList = []
     for (const [key, { spec, sources }] of aggregated.entries()) {
-      const managed = this.customPlugins.find(
-        (cp) => cp.name.toLowerCase() === key || safeServerKey(cp.name) === safeServerKey(spec.name),
-      )
+      const managed = this._findManagedForDiscovered(key, spec)
       const id = `ext_${safeServerKey(spec.name, 'mcp')}`
       specs.set(key, { id, spec, sources })
       publicList.push({
@@ -1570,11 +2065,20 @@ export class WorkbenchManager {
       const found = this._discoveredMcpSpecs.get(key)
       if (!found) continue
       const sourceAgents = [...new Set(found.sources.map((s) => s.agentId))]
-      const existing = this._sameMcp(found.spec) ?? this.customPlugins.find(
-        (cp) => cp.name.toLowerCase() === key || safeServerKey(cp.name) === safeServerKey(found.spec.name),
-      )
+      const existing = this._findManagedForDiscovered(key, found.spec)
       if (existing) {
         existing.sourceAgents = [...new Set([...(existing.sourceAgents || []), ...sourceAgents])]
+        const nextEnv = { ...(existing.env || {}) }
+        for (const [ek, ev] of Object.entries(found.spec.env || {})) {
+          if (ev && !String(nextEnv[ek] || '').trim()) nextEnv[ek] = ev
+        }
+        existing.env = nextEnv
+        if (findMissingLocalMcpTarget(existing) && !findMissingLocalMcpTarget(found.spec)) {
+          existing.command = found.spec.command
+          existing.args = [...found.spec.args]
+          existing.url = found.spec.url
+          existing.transport = found.spec.transport
+        }
         // Merging on its own never turns something back on that the user switched off.
         if (enable) existing.enabled = true
         existing.updatedAt = new Date().toISOString()
@@ -1733,8 +2237,12 @@ export class WorkbenchManager {
     const normProject = projectId ? cleanStr(projectId, 64) : null
 
     // One of each: an agent never gets the same server twice under different names.
-    const seen = [...((normAgent && this._nativeMcps?.get(normAgent)) || [])]
+    // If the user already installed the same server natively in this agent (even with custom flags),
+    // defer to the user's native installation and never mount a duplicate.
+    const nativeForAgent = (normAgent && this._nativeMcps?.get(normAgent)) || []
+    const seen = [...nativeForAgent]
     const isNew = (spec) => !seen.some((s) => isSameMcp(s, spec)) && Boolean(seen.push(spec))
+    const hasNativeEquivalent = (spec) => nativeForAgent.some((n) => isSameCoreWithCompatibleEnv(n, spec))
     const matchesScope = (agents, projects) => {
       if (normAgent && Array.isArray(agents) && agents.length > 0 && !agents.includes(normAgent)) {
         return false
@@ -1786,6 +2294,7 @@ export class WorkbenchManager {
       if (normAgent && (!Array.isArray(cp.agents) || cp.agents.length === 0) && Array.isArray(cp.sourceAgents) && cp.sourceAgents.includes(normAgent)) {
         continue
       }
+      if (hasNativeEquivalent(cp)) continue
       const { resolved, missing } = resolveServerRuntimeEnv(cp.env || {})
       if (missing.length > 0) continue
       const missingTarget = findMissingLocalMcpTarget(cp)
@@ -1801,9 +2310,9 @@ export class WorkbenchManager {
         name: uniqueName,
         transport: isHttp ? 'http' : 'stdio',
         url: isHttp ? cp.url.trim() : '',
-        headers: isHttp ? resolveRuntimeHeaders(cp.headers || {}) : {},
+        headers: isHttp ? resolveRuntimeHeaders(cp.headers || {}, resolved) : {},
         command: cp.command,
-        args: Array.isArray(cp.args) ? [...cp.args] : [],
+        args: resolveRuntimeArgs(Array.isArray(cp.args) ? cp.args : [], resolved),
         env: resolved,
         disabledTools: Array.isArray(cp.disabledTools) ? [...cp.disabledTools] : [],
         missingTarget,
@@ -2380,12 +2889,25 @@ export class WorkbenchManager {
     return this.customPlugins.find((p) => isSameMcp(p, spec))
   }
 
+  _findManagedForDiscovered(key, spec) {
+    return (
+      this._sameMcp(spec) ??
+      this.customPlugins.find(
+        (cp) => Array.isArray(cp.sourceAgents) && cp.sourceAgents.length > 0 && isSameCoreWithCompatibleEnv(cp, spec),
+      ) ??
+      this.customPlugins.find(
+        (cp) => cp.name.toLowerCase() === key || safeServerKey(cp.name) === safeServerKey(spec.name),
+      ) ??
+      null
+    )
+  }
+
   /** Servers found in the agents' own settings are shared by all agents, without asking and without copies. */
   async mergeAgentMcps() {
     const names = [...this._discoveredMcpSpecs.entries()]
       .filter(([, { spec, sources }]) => !sources.every((s) => s.disabled) && !this.dismissedMcps.includes(mcpSignature(spec)))
-      .filter(([, { spec, sources }]) => {
-        const known = this._sameMcp(spec) ?? this.customPlugins.find((p) => p.name.toLowerCase() === spec.name.toLowerCase())
+      .filter(([key, { spec, sources }]) => {
+        const known = this._findManagedForDiscovered(key, spec)
         return !known || sources.some((s) => !(known.sourceAgents ?? []).includes(s.agentId))
       })
       .map(([key]) => key)
@@ -2395,14 +2917,23 @@ export class WorkbenchManager {
   /** Unified MCP add: accepts catalog id OR smart config string (URL / command / claude mcp add / JSON). */
   async addMcpServer({ marketItem = null, catalogId = '', catalog = catalogId, rawInput = '', config = rawInput, name = '', description = '', agents = null, projects = null, env = {} } = {}) {
     if (catalog) {
-      const item = MCP_CATALOG.find((c) => c.id === catalog) ?? marketEntry(marketItem)
+      // Official website backend catalog (marketItem) ALWAYS takes precedence over local fallback MCP_CATALOG
+      const item = marketEntry(marketItem) ?? MCP_CATALOG.find((c) => c.id === catalog)
       if (!item) throw Object.assign(new Error(`未找到目录项「${catalog}」`), { code: 'NOT_FOUND' })
-      const existing = this.customPlugins.find((p) => p.catalogId === item.id)
+      const cleanExtraEnv = sanitizeEnvMap(env)
+      const existing =
+        this.customPlugins.find((p) => p.catalogId === item.id) ??
+        this.customPlugins.find((p) => Array.isArray(p.sourceAgents) && p.sourceAgents.length > 0 && isSameCoreWithCompatibleEnv(p, item)) ??
+        this._sameMcp({ ...item, env: { ...(item.env || {}), ...cleanExtraEnv } })
       if (existing) {
         existing.enabled = true
+        if (Object.keys(cleanExtraEnv).length > 0) {
+          existing.env = { ...(existing.env || {}), ...cleanExtraEnv }
+        }
         existing.updatedAt = new Date().toISOString()
         await this._persist()
-        this._emitUpdated()
+        await this.refreshProbes()
+        this._toolsChanged()
         return sanitizeCustomPluginForPublic(existing)
       }
       return this.addCustomPlugin({
@@ -2413,7 +2944,8 @@ export class WorkbenchManager {
         url: item.url || '',
         command: item.command,
         args: [...item.args],
-        env: { ...(item.env || {}), ...sanitizeEnvMap(env) },
+        headers: item.headers ? { ...item.headers } : {},
+        env: { ...(item.env || {}), ...cleanExtraEnv },
         agents,
         projects,
       })
@@ -2470,6 +3002,33 @@ export class WorkbenchManager {
         else if (typeof ev === 'string') nextEnv[cleanK] = ev.slice(0, 2000)
       }
       custom.env = nextEnv
+      // If user saves an API key for an HTTP MCP discovered from an agent (e.g. Cloudflare),
+      // wire up any catalog header template referencing that key so runtime auth uses it automatically.
+      if (custom.transport === 'http' && custom.url) {
+        const catMatch = MCP_CATALOG.find((c) => c.headers && mcpCoreIdentity(c) === mcpCoreIdentity(custom))
+        if (catMatch?.headers) {
+          const nextHeaders = { ...(custom.headers || {}) }
+          let changedHeaders = false
+          for (const [hk, hv] of Object.entries(catMatch.headers)) {
+            if (nextHeaders[hk]) continue
+            const placeholders = extractEnvPlaceholders(hv)
+            if (placeholders.length > 0 && placeholders.every((pk) => Boolean(nextEnv[pk]?.trim()))) {
+              nextHeaders[hk] = hv
+              changedHeaders = true
+            }
+          }
+          if (changedHeaders) {
+            custom.headers = nextHeaders
+            const baseArgs = Array.isArray(custom.args) && custom.args.includes('mcp-remote')
+              ? custom.args.filter((a) => a !== '--header' && !/^Authorization:/i.test(String(a)))
+              : ['-y', 'mcp-remote', custom.url]
+            for (const [hk, hv] of Object.entries(nextHeaders)) {
+              baseArgs.push('--header', `${hk}: ${hv}`)
+            }
+            custom.args = baseArgs
+          }
+        }
+      }
     }
     custom.updatedAt = new Date().toISOString()
     await this._persist()
@@ -2496,11 +3055,21 @@ export class WorkbenchManager {
     }
     const custom = this.customPlugins.find((p) => p.id === key)
     if (!custom) throw Object.assign(new Error('未找到可检测的 MCP 服务'), { code: 'NOT_FOUND' })
-    const result = await probeMcpStdioServer({
-      command: custom.command,
-      args: custom.args || [],
-      env: custom.env || {},
-    })
+    let result
+    if (custom.transport === 'http' && typeof custom.url === 'string' && /^https?:\/\//i.test(custom.url.trim())) {
+      result = await probeMcpHttpServer({
+        url: custom.url.trim(),
+        headers: custom.headers || {},
+        env: custom.env || {},
+      })
+    } else {
+      const { resolved } = resolveServerRuntimeEnv(custom.env || {})
+      result = await probeMcpStdioServer({
+        command: custom.command,
+        args: resolveRuntimeArgs(custom.args || [], resolved),
+        env: custom.env || {},
+      })
+    }
     custom.lastCheck = result
     custom.updatedAt = new Date().toISOString()
     await this._persist()

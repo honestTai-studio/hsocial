@@ -893,11 +893,21 @@ test('macOS 灵动岛透明窗口回归防线：#root 透明化与原生无白�
   assert.match(css, /html\.hs-island[\s\S]*color-scheme:\s*dark/)
   assert.match(hud, /getElementById\('root'\)[\s\S]*transparent/)
 
-  // Rust 原生窗口构建器与 AppKit 配置确保零阴影、纯无边框、全透明底色
+  // Rust 原生窗口构建器与 AppKit 配置确保零阴影、纯无边框、全透明底色与固定画布防闪屏
   assert.match(rust, /\.transparent\(true\)/)
   assert.match(rust, /\.background_color\(tauri::window::Color\(0,\s*0,\s*0,\s*0\)\)/)
+  assert.match(rust, /\.background_throttling\(tauri::utils::config::BackgroundThrottlingPolicy::Disabled\)/)
   assert.match(rust, /\.minimizable\(false\)/)
   assert.match(rust, /setOpaque:\s*false/)
   assert.match(rust, /clearColor/)
   assert.match(rust, /invalidateShadow/)
+
+  // 行业标准固定画布 + 动态点击穿透架构：展开/收起只更新 hit_rect 与 setIgnoresMouseEvents，不再 resize NSWindow
+  assert.match(rust, /setIgnoresMouseEvents:\s*true/)
+  assert.match(rust, /fn sync_mouse_passthrough/)
+  assert.match(rust, /fn compute_hit_rect/)
+  assert.match(hud, /HOVER_OPEN_MS/)
+  assert.match(hud, /HOVER_CLOSE_MS/)
+  assert.match(hud, /mountedBody/)
+  assert.match(hud, /NotchEar/)
 })

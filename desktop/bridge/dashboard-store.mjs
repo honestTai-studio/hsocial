@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { sanitizeArtifacts } from './artifacts.mjs'
 import { sanitizePlan, sanitizeSessionUsage, sanitizeTurnUsage } from './agent-telemetry.mjs'
-import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { redact } from '../../dist/core/log.js'
 import { hsocialHome } from '../../dist/core/paths.js'
@@ -20,9 +20,10 @@ import {
 const MAX_DATASETS = 90
 const MAX_ITEMS_PER_DATASET = 120
 const MAX_OPERATIONS = 160
-const MAX_SESSIONS = 30
-const MAX_SESSION_ENTRIES = 120
+const MAX_SESSIONS = 2000
+const MAX_SESSION_ENTRIES = 1000
 const DEDUPE_WINDOW_MS = 8_000
+const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 
 export function ensureSecureDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -57,9 +58,41 @@ export function writeJsonAtomic(filePath, data) {
   }
 }
 
+function backupCorruptFile(filePath) {
+  try {
+    const st = lstatSync(filePath, { throwIfNoEntry: false })
+    if (!st || !st.isFile() || st.isSymbolicLink()) return null
+    const backupPath = `${filePath}.corrupt.${Date.now()}.${randomUUID().slice(0, 6)}`
+    renameSync(filePath, backupPath)
+    return backupPath
+  } catch {
+    return null
+  }
+}
+
+function readJsonSafe(filePath) {
+  if (!existsSync(filePath)) return { exists: false, ok: true, data: null, backupPath: null }
+  try {
+    const data = JSON.parse(readPrivateText(filePath))
+    if (!data || typeof data !== 'object') throw new Error('invalid json root')
+    return { exists: true, ok: true, data, backupPath: null }
+  } catch {
+    const backupPath = backupCorruptFile(filePath)
+    return { exists: true, ok: false, data: null, backupPath }
+  }
+}
+
+function digestJson(str) {
+  return createHash('sha256').update(str).digest('hex').slice(0, 24)
+}
+
+function sessionSortTime(s) {
+  return String(s?.updatedAt || s?.createdAt || '')
+}
+
 function defaultState() {
   return {
-    version: 2,
+    version: 4,
     hotSnapshots: {},
     datasets: [],
     operations: [],
@@ -495,6 +528,17 @@ function sanitizePersistedSession(s) {
     lastRemoteAgentId: s.lastRemoteAgentId || null,
     ...(sanitizeWatch(s.watch) ? { watch: sanitizeWatch(s.watch) } : {}),
     ...(sanitizeResume(s.resume) ? { resume: sanitizeResume(s.resume) } : {}),
+    ...(s.pinned === true ? { pinned: true } : {}),
+    ...(s.archived === true
+      ? {
+          archived: true,
+          archivedAt:
+            typeof s.archivedAt === 'string' && s.archivedAt.trim()
+              ? s.archivedAt.trim().slice(0, 64)
+              : String(s.updatedAt || s.createdAt || new Date().toISOString()),
+        }
+      : {}),
+    ...(s.recovered === true ? { recovered: true } : {}),
     sentPreamble: Boolean(s.sentPreamble),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -585,51 +629,318 @@ export function summarizeDashboardForPeer(snap) {
   }
 }
 
+function summarizeSessionForIndex(s) {
+  return {
+    id: s.id,
+    title: scrubInternalToolDetails(s.title || ''),
+    agentId: s.agentId,
+    modelId: s.modelId,
+    effort: s.effort || null,
+    permissionMode: s.permissionMode || 'readonly',
+    ...(s.agentPermissionMode ? { agentPermissionMode: s.agentPermissionMode } : {}),
+    parentSessionId: s.parentSessionId || null,
+    delegateRole: s.delegateRole || null,
+    ...(s.projectId ? { projectId: s.projectId, projectName: s.projectName || '', projectPath: s.projectPath || '' } : {}),
+    ...(s.pinned === true ? { pinned: true } : {}),
+    ...(s.archived === true ? { archived: true, archivedAt: s.archivedAt || s.updatedAt || s.createdAt } : {}),
+    ...(s.recovered === true ? { recovered: true } : {}),
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+    pendingCount: (s.entries || []).filter((e) => (e.kind === 'permission' || e.kind === 'question') && e.status === 'pending').length,
+    questionCount: (s.entries || []).filter((e) => e.kind === 'question' && e.status === 'pending').length,
+    failed: s.entries?.at?.(-1)?.kind === 'error',
+    entryCount: Array.isArray(s.entries) ? s.entries.length : 0,
+    ...(sanitizePlan(s.plan) ? { plan: sanitizePlan(s.plan) } : {}),
+  }
+}
+
+export function reconstructSessionFromEventLog(sessionId, filePath) {
+  if (!SAFE_SESSION_ID_RE.test(String(sessionId || ''))) return null
+  let raw = ''
+  try {
+    raw = readPrivateText(filePath)
+  } catch {
+    return null
+  }
+  const lines = raw.split(/\r?\n/).filter(Boolean)
+  if (!lines.length) return null
+
+  let createdAt = ''
+  let updatedAt = ''
+  let agentId = 'codex'
+  let modelId = ''
+  let effort = null
+  let permissionMode = 'readonly'
+  const entries = []
+  const toolById = new Map()
+  let hasConversationContent = false
+
+  for (let i = 0; i < lines.length; i++) {
+    let ev
+    try {
+      ev = JSON.parse(lines[i])
+    } catch {
+      continue
+    }
+    if (!ev || typeof ev !== 'object') continue
+    const at = typeof ev.at === 'string' && ev.at ? ev.at : ''
+    if (at) {
+      if (!createdAt) createdAt = at
+      updatedAt = at
+    }
+    const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : {}
+    if (ev.type === 'turn.start') {
+      if (typeof payload.agentId === 'string' && payload.agentId.trim()) agentId = payload.agentId.trim()
+      if (typeof payload.modelId === 'string' && payload.modelId.trim()) modelId = payload.modelId.trim()
+      if (payload.effort !== undefined) effort = payload.effort ? String(payload.effort) : null
+      if (typeof payload.permissionMode === 'string' && payload.permissionMode.trim()) permissionMode = payload.permissionMode.trim()
+    } else if (ev.type === 'entry.user') {
+      const text = typeof payload.text === 'string' ? payload.text : ''
+      if (text.trim()) hasConversationContent = true
+      entries.push({
+        id: String(payload.entryId || ev.id || `u_${i + 1}`),
+        kind: 'user',
+        text,
+        at: at || updatedAt || new Date().toISOString(),
+      })
+    } else if (ev.type === 'step.status') {
+      const key = String(payload.stepId || ev.id || `step_${i + 1}`)
+      const status = payload.status === 'running' ? 'done' : String(payload.status || 'done')
+      const existing = toolById.get(key)
+      if (existing) {
+        if (payload.label) existing.title = String(payload.label)
+        if (payload.category) existing.category = String(payload.category)
+        existing.status = status
+        if (at) existing.at = at
+      } else {
+        const toolEntry = {
+          id: key,
+          kind: 'tool',
+          toolCallId: key,
+          title: String(payload.label || '执行工具'),
+          category: String(payload.category || 'task'),
+          command: '',
+          output: '',
+          status,
+          datasetIds: [],
+          at: at || updatedAt || new Date().toISOString(),
+        }
+        toolById.set(key, toolEntry)
+        entries.push(toolEntry)
+      }
+    } else if (ev.type === 'assistant.final') {
+      const text = typeof payload.text === 'string' ? payload.text : ''
+      if (text.trim()) hasConversationContent = true
+      entries.push({
+        id: String(payload.entryId || ev.id || `a_${i + 1}`),
+        kind: 'assistant',
+        text: text.trim() ? text : '（该轮历史回复正文未保存在旧事件日志中，已保留你的提问与执行步骤）',
+        streaming: false,
+        at: at || updatedAt || new Date().toISOString(),
+      })
+    } else if (ev.type === 'turn.end' && typeof payload.error === 'string' && payload.error.trim()) {
+      entries.push({
+        id: String(ev.id || `err_${i + 1}`),
+        kind: 'error',
+        text: payload.error,
+        at: at || updatedAt || new Date().toISOString(),
+      })
+    }
+  }
+
+  if (!hasConversationContent || entries.length === 0) return null
+  const trimmedEntries = entries.length > MAX_SESSION_ENTRIES ? entries.slice(-MAX_SESSION_ENTRIES) : entries
+  const firstUser = trimmedEntries.find((e) => e.kind === 'user' && typeof e.text === 'string' && e.text.trim())
+  const firstLine = firstUser
+    ? firstUser.text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) || ''
+    : ''
+  const title = scrubInternalToolDetails(firstLine.replace(/\s+/g, ' ')).trim().slice(0, 48) || '恢复的历史会话'
+  const fallbackNow = new Date().toISOString()
+  const finalCreated = createdAt || updatedAt || fallbackNow
+  const finalUpdated = updatedAt || finalCreated
+
+  return sanitizePersistedSession({
+    id: sessionId,
+    title,
+    agentId,
+    modelId,
+    effort,
+    permissionMode,
+    parentSessionId: null,
+    delegateRole: null,
+    remoteSessionId: null,
+    lastRemoteAgentId: null,
+    pinned: false,
+    archived: true,
+    archivedAt: finalUpdated,
+    recovered: true,
+    sentPreamble: false,
+    createdAt: finalCreated,
+    updatedAt: finalUpdated,
+    entries: trimmedEntries,
+    queuedPrompts: [],
+  })
+}
+
 export class DashboardStore {
   constructor(onEvent) {
     this.onEvent = onEvent
     this.dir = join(hsocialHome(), 'dashboard')
     this.filePath = join(this.dir, 'store.json')
+    this.sessionsDir = join(this.dir, 'sessions')
+    this.sessionsIndexPath = join(this.sessionsDir, 'index.json')
     this.seenExecutionIds = new Set()
     /** signature -> timestampMs */
     this.recentIngestFingerprints = new Map()
+    this._dirtySessionIds = new Set()
+    this._deletedSessionIds = new Set()
+    this._savedSessionDigests = new Map()
+    this._storeDirty = false
+    this._indexDirty = false
+    this.recoveredSessionCount = 0
     this.state = this._load()
     this._saveTimer = null
+    if (this._dirtySessionIds.size > 0 || this._indexDirty || this._storeDirty) {
+      this._persistDirty({ scanAllSessions: false })
+    }
+  }
+
+  _sessionFilePath(id) {
+    const clean = String(id || '').trim()
+    if (!SAFE_SESSION_ID_RE.test(clean)) return null
+    return join(this.sessionsDir, `${clean}.json`)
   }
 
   _load() {
     try {
       ensureSecureDir(this.dir)
-      if (!existsSync(this.filePath)) return defaultState()
-      const parsed = JSON.parse(readPrivateText(this.filePath))
-      const datasets = Array.isArray(parsed.datasets)
-        ? parsed.datasets
-            .filter((d) => d && d.platformId !== 'cli' && d.resource !== 'doctor' && d.resource !== 'auth')
-            .map(hydrateDatasetStructure)
-            .filter(Boolean)
-        : []
-      const rawHot = parsed.hotSnapshots && typeof parsed.hotSnapshots === 'object' ? parsed.hotSnapshots : {}
-      const hotSnapshots = {}
-      for (const [k, v] of Object.entries(rawHot)) {
-        const clean = projectHotSnapshot(v)
-        if (clean) hotSnapshots[k] = clean
-      }
-      const operations = Array.isArray(parsed.operations)
-        ? parsed.operations.map(projectOperation).filter(Boolean)
-        : []
-      const acpSessions = Array.isArray(parsed.acpSessions)
-        ? parsed.acpSessions.map(sanitizePersistedSession).filter(Boolean)
-        : []
-      // No subprocess or pending approval callback survives a bridge restart.
-      for (const session of acpSessions) {
-        for (const entry of session.entries) {
-          if (((entry.kind === 'permission' || entry.kind === 'question') && entry.status === 'pending') ||
-              (entry.kind === 'tool' && entry.status === 'running')) entry.status = 'cancelled'
-          if (entry.streaming) entry.streaming = false
+      ensureSecureDir(this.sessionsDir)
+
+      let datasets = []
+      let hotSnapshots = {}
+      let operations = []
+      let legacyInlineSessions = []
+      let hadLegacyInline = false
+
+      const storeRes = readJsonSafe(this.filePath)
+      if (!storeRes.ok) {
+        this._storeDirty = true
+        this.emit({
+          reason: 'persist_warning',
+          persistWarning: '检测到本地看板索引损坏，已自动备份原文件并保留会话数据',
+        })
+      } else if (storeRes.exists && storeRes.data) {
+        const parsed = storeRes.data
+        datasets = Array.isArray(parsed.datasets)
+          ? parsed.datasets
+              .filter((d) => d && d.platformId !== 'cli' && d.resource !== 'doctor' && d.resource !== 'auth')
+              .map(hydrateDatasetStructure)
+              .filter(Boolean)
+          : []
+        const rawHot = parsed.hotSnapshots && typeof parsed.hotSnapshots === 'object' ? parsed.hotSnapshots : {}
+        for (const [k, v] of Object.entries(rawHot)) {
+          const clean = projectHotSnapshot(v)
+          if (clean) hotSnapshots[k] = clean
+        }
+        operations = Array.isArray(parsed.operations)
+          ? parsed.operations.map(projectOperation).filter(Boolean)
+          : []
+        if (Array.isArray(parsed.acpSessions) && parsed.acpSessions.length > 0) {
+          hadLegacyInline = true
+          legacyInlineSessions = parsed.acpSessions.map(sanitizePersistedSession).filter(Boolean)
         }
       }
+
+      // Validate sessions/index.json if present; corrupt index is backed up and rebuilt from per-session files
+      const idxRes = readJsonSafe(this.sessionsIndexPath)
+      if (idxRes.exists && !idxRes.ok) {
+        this._indexDirty = true
+      }
+
+      const sessionMap = new Map()
+      const diskFiles = readdirSync(this.sessionsDir)
+      const ndjsonFiles = []
+
+      for (const name of diskFiles) {
+        if (name === 'index.json' || name.includes('.tmp') || name.includes('.corrupt.') || name.includes('.deleting.')) {
+          continue
+        }
+        if (name.endsWith('.json')) {
+          const id = name.slice(0, -5)
+          if (!SAFE_SESSION_ID_RE.test(id)) continue
+          const fp = join(this.sessionsDir, name)
+          const res = readJsonSafe(fp)
+          if (!res.ok) {
+            this._indexDirty = true
+            continue
+          }
+          const clean = sanitizePersistedSession(res.data)
+          if (clean && clean.id === id) {
+            sessionMap.set(id, clean)
+            this._savedSessionDigests.set(id, digestJson(JSON.stringify(redact(clean))))
+          }
+        } else if (name.endsWith('.ndjson')) {
+          const id = name.slice(0, -7)
+          if (SAFE_SESSION_ID_RE.test(id)) ndjsonFiles.push({ id, path: join(this.sessionsDir, name) })
+        }
+      }
+
+      // Migrate legacy inline sessions from store.json v2/v3 into per-session files
+      for (const legacy of legacyInlineSessions) {
+        if (!SAFE_SESSION_ID_RE.test(legacy.id)) continue
+        const existing = sessionMap.get(legacy.id)
+        if (!existing || sessionSortTime(legacy) > sessionSortTime(existing)) {
+          sessionMap.set(legacy.id, legacy)
+          this._dirtySessionIds.add(legacy.id)
+          this._indexDirty = true
+        }
+      }
+      if (hadLegacyInline) {
+        this._storeDirty = true
+        this._indexDirty = true
+      }
+
+      // Recover orphaned .ndjson event logs (previously evicted by legacy 30-session cap) into archived history
+      for (const { id, path } of ndjsonFiles) {
+        if (sessionMap.has(id)) continue
+        const recovered = reconstructSessionFromEventLog(id, path)
+        if (recovered) {
+          sessionMap.set(id, recovered)
+          this._dirtySessionIds.add(id)
+          this._indexDirty = true
+          this.recoveredSessionCount += 1
+        }
+      }
+
+      const acpSessions = [...sessionMap.values()]
+      // No subprocess or pending approval callback survives a bridge restart.
+      for (const session of acpSessions) {
+        let mutatedTransient = false
+        for (const entry of session.entries) {
+          if (((entry.kind === 'permission' || entry.kind === 'question') && entry.status === 'pending') ||
+              (entry.kind === 'tool' && entry.status === 'running')) {
+            entry.status = 'cancelled'
+            mutatedTransient = true
+          }
+          if (entry.streaming) {
+            entry.streaming = false
+            mutatedTransient = true
+          }
+        }
+        if (mutatedTransient) {
+          this._dirtySessionIds.add(session.id)
+          this._indexDirty = true
+        }
+      }
+      acpSessions.sort((a, b) => sessionSortTime(b).localeCompare(sessionSortTime(a)))
+      if (acpSessions.length > 0 && !existsSync(this.sessionsIndexPath)) {
+        this._indexDirty = true
+      }
       return {
-        version: 3,
+        version: 4,
         hotSnapshots,
         datasets,
         operations,
@@ -640,21 +951,81 @@ export class DashboardStore {
     }
   }
 
-  saveNow() {
-    if (this._saveTimer) {
-      clearTimeout(this._saveTimer)
-      this._saveTimer = null
-    }
+  _persistDirty({ scanAllSessions = false, ensureStoreFile = false } = {}) {
     try {
       ensureSecureDir(this.dir)
-      const persisted = {
-        version: 3,
-        hotSnapshots: this.getPublicHotSnapshots(),
-        datasets: this.state.datasets.map((d) => projectDataset(d)).filter(Boolean),
-        operations: this.state.operations.map(projectOperation).filter(Boolean),
-        acpSessions: this.state.acpSessions.map(sanitizePersistedSession).filter(Boolean),
+      ensureSecureDir(this.sessionsDir)
+
+      const sessionsToWrite = new Set(this._dirtySessionIds)
+      const byId = new Map()
+      for (const s of this.state.acpSessions) {
+        if (s?.id && SAFE_SESSION_ID_RE.test(s.id)) byId.set(s.id, s)
       }
-      writeJsonAtomic(this.filePath, redact(persisted))
+
+      const preparedPayloads = new Map()
+      if (scanAllSessions) {
+        for (const [id, session] of byId) {
+          if (sessionsToWrite.has(id)) continue
+          const clean = sanitizePersistedSession(session)
+          if (!clean) continue
+          const redacted = redact(clean)
+          const digest = digestJson(JSON.stringify(redacted))
+          if (this._savedSessionDigests.get(id) !== digest) {
+            sessionsToWrite.add(id)
+            preparedPayloads.set(id, { redacted, digest })
+          }
+        }
+      }
+
+      for (const id of sessionsToWrite) {
+        const session = byId.get(id)
+        if (!session) continue
+        const fp = this._sessionFilePath(id)
+        if (!fp) continue
+        let prepared = preparedPayloads.get(id)
+        if (!prepared) {
+          const clean = sanitizePersistedSession(session)
+          if (!clean) continue
+          const redacted = redact(clean)
+          prepared = { redacted, digest: digestJson(JSON.stringify(redacted)) }
+        }
+        writeJsonAtomic(fp, prepared.redacted)
+        this._savedSessionDigests.set(id, prepared.digest)
+      }
+
+      if (this._indexDirty || sessionsToWrite.size > 0 || this._deletedSessionIds.size > 0) {
+        const indexPayload = {
+          version: 1,
+          sessions: this.listSessions(),
+        }
+        writeJsonAtomic(this.sessionsIndexPath, redact(indexPayload))
+      }
+
+      // Unlink deleted session files strictly AFTER index write succeeds so rollback stays intact on failure
+      for (const id of this._deletedSessionIds) {
+        const fp = this._sessionFilePath(id)
+        this._savedSessionDigests.delete(id)
+        if (fp && existsSync(fp)) {
+          try {
+            if (!lstatSync(fp).isSymbolicLink()) unlinkSync(fp)
+          } catch {}
+        }
+      }
+
+      if (this._storeDirty || (ensureStoreFile && !existsSync(this.filePath))) {
+        const persisted = {
+          version: 4,
+          hotSnapshots: this.getPublicHotSnapshots(),
+          datasets: this.state.datasets.map((d) => projectDataset(d)).filter(Boolean),
+          operations: this.state.operations.map(projectOperation).filter(Boolean),
+        }
+        writeJsonAtomic(this.filePath, redact(persisted))
+      }
+
+      this._dirtySessionIds.clear()
+      this._deletedSessionIds.clear()
+      this._indexDirty = false
+      this._storeDirty = false
       this.lastSaveError = null
       return true
     } catch (err) {
@@ -664,11 +1035,19 @@ export class DashboardStore {
     }
   }
 
+  saveNow() {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer)
+      this._saveTimer = null
+    }
+    return this._persistDirty({ scanAllSessions: true, ensureStoreFile: true })
+  }
+
   scheduleSave() {
     if (this._saveTimer) return
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null
-      this.saveNow()
+      this._persistDirty({ scanAllSessions: false, ensureStoreFile: false })
     }, 250)
   }
 
@@ -719,6 +1098,7 @@ export class DashboardStore {
     const before = this.state.datasets.length
     this.state.datasets = this.state.datasets.filter((d) => d.id !== id)
     if (this.state.datasets.length !== before) {
+      this._storeDirty = true
       this.saveNow()
       this.emit({ reason: 'dataset_deleted', datasetId: id })
       return true
@@ -728,6 +1108,7 @@ export class DashboardStore {
 
   clearOperations() {
     this.state.operations = []
+    this._storeDirty = true
     this.saveNow()
     this.emit({ reason: 'operations_cleared' })
   }
@@ -791,6 +1172,7 @@ export class DashboardStore {
           datasetId: null,
           summary: meta.exitCode === 0 ? '采集任务执行完成' : `执行返回状态码 ${meta.exitCode ?? 1}`,
         })
+        this._storeDirty = true
         this.scheduleSave()
         this.emit({ reason: 'operation_recorded' })
       }
@@ -923,6 +1305,7 @@ export class DashboardStore {
       })
     }
 
+    this._storeDirty = true
     this.scheduleSave()
     this.emit({
       reason: createdDatasetIds.length > 0 ? 'dataset_ingested' : meta.source === 'hot_bg' ? 'hot_refresh' : 'cli_executed',
@@ -989,6 +1372,7 @@ export class DashboardStore {
     if (this.state.datasets.length > MAX_DATASETS) {
       this.state.datasets.length = MAX_DATASETS
     }
+    this._storeDirty = true
     this.saveNow()
     this.emit({ reason: 'dataset_ingested', datasetIds: [ds.id] })
     return ds
@@ -1053,37 +1437,47 @@ export class DashboardStore {
   // ==================== ACP Sessions Persistence ====================
 
   listSessions() {
-    return this.state.acpSessions.map((s) => ({
-      id: s.id,
-      title: scrubInternalToolDetails(s.title || ''),
-      agentId: s.agentId,
-      modelId: s.modelId,
-      effort: s.effort || null,
-      permissionMode: s.permissionMode || 'readonly',
-      ...(s.agentPermissionMode ? { agentPermissionMode: s.agentPermissionMode } : {}),
-      parentSessionId: s.parentSessionId || null,
-      delegateRole: s.delegateRole || null,
-      ...(s.projectId ? { projectId: s.projectId, projectName: s.projectName || '', projectPath: s.projectPath || '' } : {}),
-      createdAt: s.createdAt,
-      updatedAt: s.updatedAt,
-      pendingCount: (s.entries || []).filter((e) => (e.kind === 'permission' || e.kind === 'question') && e.status === 'pending').length,
-      questionCount: (s.entries || []).filter((e) => e.kind === 'question' && e.status === 'pending').length,
-      failed: s.entries?.at?.(-1)?.kind === 'error',
-      entryCount: Array.isArray(s.entries) ? s.entries.length : 0,
-      ...(sanitizePlan(s.plan) ? { plan: sanitizePlan(s.plan) } : {}),
-    }))
+    return this.state.acpSessions.map((s) => summarizeSessionForIndex(s))
   }
 
   getSession(id) {
     return this.state.acpSessions.find((s) => s.id === id) || null
   }
 
-  upsertSession(session) {
-    const now = session.updatedAt || new Date().toISOString()
+  _enforceSessionLimit() {
+    if (this.state.acpSessions.length <= MAX_SESSIONS) return
+    while (this.state.acpSessions.length > MAX_SESSIONS) {
+      let dropIdx = -1
+      for (let i = this.state.acpSessions.length - 1; i >= 0; i--) {
+        const s = this.state.acpSessions[i]
+        if (!s.pinned && s.archived) {
+          dropIdx = i
+          break
+        }
+      }
+      if (dropIdx < 0) {
+        for (let i = this.state.acpSessions.length - 1; i >= 0; i--) {
+          if (!this.state.acpSessions[i].pinned) {
+            dropIdx = i
+            break
+          }
+        }
+      }
+      if (dropIdx < 0) break
+      const [dropped] = this.state.acpSessions.splice(dropIdx, 1)
+      if (dropped?.id) {
+        this._dirtySessionIds.delete(dropped.id)
+        this._deletedSessionIds.add(dropped.id)
+      }
+    }
+  }
+
+  upsertSession(session, { touchUpdatedAt = true } = {}) {
     const idx = this.state.acpSessions.findIndex((s) => s.id === session.id)
     let target
     if (idx >= 0) {
       target = this.state.acpSessions[idx]
+      const prevUpdatedAt = target.updatedAt
       if (target !== session) {
         Object.assign(target, session)
       }
@@ -1092,10 +1486,11 @@ export class DashboardStore {
       } else if (target.entries.length > MAX_SESSION_ENTRIES) {
         target.entries.splice(0, target.entries.length - MAX_SESSION_ENTRIES)
       }
-      target.updatedAt = now
-      if (idx > 0) {
-        this.state.acpSessions.splice(idx, 1)
-        this.state.acpSessions.unshift(target)
+      if (touchUpdatedAt) {
+        target.updatedAt = session.updatedAt || new Date().toISOString()
+        this.state.acpSessions.sort((a, b) => sessionSortTime(b).localeCompare(sessionSortTime(a)))
+      } else if (!target.updatedAt) {
+        target.updatedAt = prevUpdatedAt || target.createdAt || new Date().toISOString()
       }
     } else {
       if (!Array.isArray(session.entries)) {
@@ -1103,13 +1498,15 @@ export class DashboardStore {
       } else if (session.entries.length > MAX_SESSION_ENTRIES) {
         session.entries.splice(0, session.entries.length - MAX_SESSION_ENTRIES)
       }
-      session.updatedAt = now
+      session.updatedAt = session.updatedAt || session.createdAt || new Date().toISOString()
       target = session
       this.state.acpSessions.unshift(target)
+      this.state.acpSessions.sort((a, b) => sessionSortTime(b).localeCompare(sessionSortTime(a)))
     }
-    if (this.state.acpSessions.length > MAX_SESSIONS) {
-      this.state.acpSessions.length = MAX_SESSIONS
-    }
+    this._dirtySessionIds.add(target.id)
+    this._deletedSessionIds.delete(target.id)
+    this._indexDirty = true
+    this._enforceSessionLimit()
     this.scheduleSave()
     return target
   }
@@ -1118,8 +1515,12 @@ export class DashboardStore {
     const previous = this.state.acpSessions
     this.state.acpSessions = previous.filter((s) => s.id !== id)
     if (this.state.acpSessions.length !== previous.length) {
+      this._dirtySessionIds.delete(id)
+      this._deletedSessionIds.add(id)
+      this._indexDirty = true
       if (!this.saveNow()) {
         this.state.acpSessions = previous
+        this._deletedSessionIds.delete(id)
         throw Object.assign(new Error('会话删除未能保存，请检查磁盘空间或权限后重试'), { code: 'SESSION_DELETE_FAILED' })
       }
       return true

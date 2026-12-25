@@ -879,6 +879,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           projectName: typeof s.projectName === 'string' ? s.projectName : null,
           parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
           delegateRole: typeof s.delegateRole === 'string' ? s.delegateRole : null,
+          ...(s.pinned === true ? { pinned: true } : {}),
+          ...(s.archived === true ? { archived: true, archivedAt: typeof s.archivedAt === 'string' ? s.archivedAt : null } : {}),
+          ...(s.recovered === true ? { recovered: true } : {}),
           createdAt: typeof s.createdAt === 'string' ? s.createdAt : new Date().toISOString(),
           updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : new Date().toISOString(),
           ...attentionFromDigest(s),
@@ -1189,14 +1192,20 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     () =>
       collectNeeds(
         [
-          { hostId: 'local', name: t('本机', 'This device'), online: true, sessions: visibleAcpSessions, running: runningSessionIds },
+          {
+            hostId: 'local',
+            name: t('本机', 'This device'),
+            online: true,
+            sessions: visibleAcpSessions.filter((s) => !s.archived || (s.pendingCount ?? 0) > 0),
+            running: runningSessionIds,
+          },
           ...remotePeers
             .filter((p) => !p.revoked)
             .map((p) => ({
               hostId: p.hostId,
               name: p.name,
               online: p.online,
-              sessions: peerSessionsByHost[p.hostId] ?? [],
+              sessions: (peerSessionsByHost[p.hostId] ?? []).filter((s) => !s.archived || (s.pendingCount ?? 0) > 0),
               running: new Set(peerRunningIdsByHost[p.hostId] ?? []),
             })),
         ],
@@ -1570,6 +1579,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               projectName: s.projectName,
               parentSessionId: s.parentSessionId ?? null,
               delegateRole: s.delegateRole ?? null,
+              ...(s.pinned === true ? { pinned: true } : {}),
+              ...(s.archived === true ? { archived: true, archivedAt: s.archivedAt ?? null } : {}),
+              ...(s.recovered === true ? { recovered: true } : {}),
               createdAt: s.createdAt,
               updatedAt: s.updatedAt,
               ...attentionFromEntries(s.entries),
@@ -1658,6 +1670,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                 projectName: s.projectName,
                 parentSessionId: s.parentSessionId ?? null,
                 delegateRole: s.delegateRole ?? null,
+                ...(s.pinned === true ? { pinned: true } : {}),
+                ...(s.archived === true ? { archived: true, archivedAt: s.archivedAt ?? null } : {}),
+                ...(s.recovered === true ? { recovered: true } : {}),
                 createdAt: s.createdAt,
                 updatedAt: s.updatedAt,
                 ...attentionFromEntries(s.entries, true),
@@ -1694,6 +1709,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                 projectName: typeof d.projectName === 'string' ? d.projectName : null,
                 parentSessionId: typeof d.parentSessionId === 'string' ? d.parentSessionId : null,
                 delegateRole: typeof d.delegateRole === 'string' ? d.delegateRole : null,
+                ...(d.pinned === true ? { pinned: true } : {}),
+                ...(d.archived === true ? { archived: true, archivedAt: typeof d.archivedAt === 'string' ? d.archivedAt : null } : {}),
+                ...(d.recovered === true ? { recovered: true } : {}),
                 createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
                 updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
                 ...attentionFromDigest(d),
@@ -2125,7 +2143,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         setAcpSessions(nextList)
         setRunningSessionIds(new Set(listRes.activeSessionIds ?? []))
         if (activeSession?.id === sessionId) {
-          if (nextList.length > 0) await handleSelectAcpSession(nextList[0].id)
+          const fallback = nextList.find((s) => !s.archived && !botSessionIds.has(s.id))
+          if (fallback) await handleSelectAcpSession(fallback.id)
           else openNewSessionStage()
         }
       } catch (err) {
@@ -2133,8 +2152,37 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         await refreshAcpSessionsList()
       }
     },
-    [activeSession?.id, handleSelectAcpSession, openNewSessionStage, pushToast, refreshAcpSessionsList, t],
+    [activeSession?.id, botSessionIds, handleSelectAcpSession, openNewSessionStage, pushToast, refreshAcpSessionsList, t],
   )
+
+  // One-time migration of legacy localStorage pins into backend session storage.
+  const migratedPinsRef = useRef(false)
+  useEffect(() => {
+    if (migratedPinsRef.current || acpSessions.length === 0) return
+    if (localStorage.getItem('hsocial-pins-migrated-v1') === '1') {
+      migratedPinsRef.current = true
+      return
+    }
+    migratedPinsRef.current = true
+    try {
+      const saved = JSON.parse(localStorage.getItem('hsocial-pins') || '[]')
+      const localPinIds = Array.isArray(saved)
+        ? saved
+            .filter((k): k is string => typeof k === 'string' && k.startsWith('local:'))
+            .map((k) => k.slice('local:'.length))
+        : []
+      const toMigrate = localPinIds.filter((id) => {
+        const match = acpSessions.find((s) => s.id === id)
+        return Boolean(match && !match.pinned && !match.archived)
+      })
+      localStorage.setItem('hsocial-pins-migrated-v1', '1')
+      if (toMigrate.length > 0) {
+        void Promise.allSettled(toMigrate.map((sessionId) => rpc('acp.updateSession', { sessionId, pinned: true }))).then(() => {
+          void refreshAcpSessionsList()
+        })
+      }
+    } catch {}
+  }, [acpSessions, refreshAcpSessionsList])
 
   const handleRenameSession = useCallback(
     (sessionId: string, title: string, hostOverride?: string) => {
@@ -2158,6 +2206,138 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         .catch(() => {})
     },
     [activeSession?.id, refreshAcpSessionsList, refreshPeerSessions],
+  )
+
+  const handleTogglePinSession = useCallback(
+    (hostId: string, sessionId: string, pinned: boolean) => {
+      const patchSummary = (list: AcpSessionSummary[]) =>
+        list.map((item) =>
+          item.id === sessionId
+            ? { ...item, pinned, ...(pinned ? { archived: false, archivedAt: null } : {}) }
+            : item,
+        )
+      if (hostId !== 'local') {
+        setPeerSessionsByHost((prev) => ({ ...prev, [hostId]: patchSummary(prev[hostId] ?? []) }))
+        void rpc<{ session: AcpSessionDetail }>('peers.updateSession', { hostId, sessionId, pinned })
+          .then((r) => {
+            if (activeSessionHostIdRef.current === hostId && activeSessionIdRef.current === sessionId && r?.session) {
+              setActiveSession(r.session)
+            }
+            void refreshPeerSessions(hostId)
+          })
+          .catch((err) => {
+            pushToast('error', t('更新置顶状态失败', 'Failed to update pin'), err instanceof Error ? err.message : String(err))
+            void refreshPeerSessions(hostId)
+          })
+        return
+      }
+      setAcpSessions(patchSummary)
+      void rpc<{ session: AcpSessionDetail }>('acp.updateSession', { sessionId, pinned })
+        .then((r) => {
+          if (activeSessionHostIdRef.current === 'local' && activeSessionIdRef.current === sessionId && r?.session) {
+            setActiveSession(r.session)
+          }
+          void refreshAcpSessionsList()
+        })
+        .catch((err) => {
+          pushToast('error', t('更新置顶状态失败', 'Failed to update pin'), err instanceof Error ? err.message : String(err))
+          void refreshAcpSessionsList()
+        })
+    },
+    [pushToast, refreshAcpSessionsList, refreshPeerSessions, t],
+  )
+
+  const handleToggleArchiveSession = useCallback(
+    (hostId: string, sessionId: string, archived: boolean) => {
+      const nowIso = new Date().toISOString()
+      const patchSummary = (list: AcpSessionSummary[]) =>
+        list.map((item) =>
+          item.id === sessionId
+            ? {
+                ...item,
+                archived,
+                archivedAt: archived ? nowIso : null,
+                ...(archived ? { pinned: false } : {}),
+              }
+            : item,
+        )
+      if (hostId !== 'local') {
+        setPeerSessionsByHost((prev) => ({ ...prev, [hostId]: patchSummary(prev[hostId] ?? []) }))
+        void rpc<{ session: AcpSessionDetail }>('peers.updateSession', { hostId, sessionId, archived })
+          .then((r) => {
+            if (activeSessionHostIdRef.current === hostId && activeSessionIdRef.current === sessionId && r?.session) {
+              setActiveSession(r.session)
+            }
+            void refreshPeerSessions(hostId)
+            pushToast(
+              'success',
+              archived ? t('已归档会话', 'Session archived') : t('已移回活跃列表', 'Session restored'),
+              archived ? t('随时可切到「归档」标签找回', 'Find it anytime under Archived') : undefined,
+            )
+          })
+          .catch((err) => {
+            pushToast('error', t('更新归档状态失败', 'Failed to update archive'), err instanceof Error ? err.message : String(err))
+            void refreshPeerSessions(hostId)
+          })
+        return
+      }
+      setAcpSessions(patchSummary)
+      void rpc<{ session: AcpSessionDetail }>('acp.updateSession', { sessionId, archived })
+        .then((r) => {
+          if (activeSessionHostIdRef.current === 'local' && activeSessionIdRef.current === sessionId && r?.session) {
+            setActiveSession(r.session)
+          }
+          void refreshAcpSessionsList()
+          pushToast(
+            'success',
+            archived ? t('已归档会话', 'Session archived') : t('已移回活跃列表', 'Session restored'),
+            archived ? t('随时可切到「归档」标签找回', 'Find it anytime under Archived') : undefined,
+          )
+        })
+        .catch((err) => {
+          pushToast('error', t('更新归档状态失败', 'Failed to update archive'), err instanceof Error ? err.message : String(err))
+          void refreshAcpSessionsList()
+        })
+    },
+    [pushToast, refreshAcpSessionsList, refreshPeerSessions, t],
+  )
+
+  const handleArchiveSessions = useCallback(
+    (
+      hostId: string,
+      opts: { olderThanDays?: number; projectId?: string | null; keepRecent?: number; keepRecentPerProject?: number },
+    ) => {
+      const call: Promise<{ count: number; sessions?: AcpSessionSummary[] }> =
+        hostId === 'local'
+          ? rpc<{ count: number; sessions?: AcpSessionSummary[] }>('acp.archiveSessions', opts)
+          : rpc<{ count: number }>('peers.archiveSessions', { hostId, ...opts })
+      void call
+        .then((res) => {
+          const count = Number(res?.count || 0)
+          if (hostId === 'local') {
+            if (Array.isArray(res?.sessions)) {
+              setAcpSessions(res.sessions)
+            } else {
+              void refreshAcpSessionsList()
+            }
+          } else {
+            void refreshPeerSessions(hostId)
+          }
+          if (count > 0) {
+            pushToast(
+              'success',
+              t(`已收纳 ${count} 个旧会话到归档`, `Archived ${count} older session(s)`),
+              t('已自动保留置顶、运行中与待确认会话，随时可在「归档」查阅', 'Pinned, running & pending sessions were kept; view archived anytime'),
+            )
+          } else {
+            pushToast('info', t('没有可收纳的空闲旧会话', 'No older idle sessions to archive'))
+          }
+        })
+        .catch((err) => {
+          pushToast('error', t('批量归档失败', 'Batch archive failed'), err instanceof Error ? err.message : String(err))
+        })
+    },
+    [pushToast, refreshAcpSessionsList, refreshPeerSessions, t],
   )
 
   // "为这个会话选择文件夹" in the right panel: link a local project to an existing general session.
@@ -2723,6 +2903,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           onDeletePeerSession={(hid, sid) => void handleDeletePeerSession(hid, sid)}
           onRequestConfirm={setConfirmReq}
           onRenameSession={(hid, sid, title) => handleRenameSession(sid, title, hid)}
+          onTogglePinSession={handleTogglePinSession}
+          onToggleArchiveSession={handleToggleArchiveSession}
+          onArchiveSessions={handleArchiveSessions}
           onExpandPeerHost={(hid) => {
             void refreshPeerSessions(hid)
             void refreshPeerAgents(hid, false)
@@ -2865,7 +3048,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                 const isRemote = selectedHostId !== 'local'
                 const effectiveAgents = isRemote ? peerAgentsByHost[selectedHostId] ?? [] : acpAgents
                 const peerPref = isRemote ? peerAgentPrefByHost[selectedHostId] : undefined
-                const recentList = isRemote ? peerSessionsByHost[selectedHostId] ?? [] : visibleAcpSessions
+                const recentList = (isRemote ? peerSessionsByHost[selectedHostId] ?? [] : visibleAcpSessions).filter((s) => !s.archived)
                 const recentRunning = isRemote ? new Set(peerRunningIdsByHost[selectedHostId] ?? []) : runningSessionIds
                 return (
                   <NewSessionView

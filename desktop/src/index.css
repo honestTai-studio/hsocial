@@ -322,6 +322,7 @@ html.hs-island #root {
   background: transparent !important;
   background-color: transparent !important;
   overflow: hidden !important;
+  overscroll-behavior: none !important;
 }
 
 ::selection {

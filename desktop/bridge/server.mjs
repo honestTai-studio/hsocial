@@ -1810,6 +1810,23 @@ async function dispatchBusiness(method, params) {
     }
     case 'acp.deleteSession':
       return { ok: acpHost.deleteSession(String(params.sessionId || '')) }
+    case 'acp.archiveSessions': {
+      const botSessionIds = (botManager.bots || [])
+        .map((b) => b.mainSessionId)
+        .filter((sid) => typeof sid === 'string' && sid.length > 0)
+      const res = acpHost.archiveSessions({
+        sessionIds: Array.isArray(params.sessionIds) ? params.sessionIds : null,
+        olderThanDays: params.olderThanDays !== undefined ? Number(params.olderThanDays) : null,
+        projectId: params.projectId,
+        keepRecent: params.keepRecent !== undefined ? Number(params.keepRecent) : 0,
+        keepRecentPerProject: params.keepRecentPerProject !== undefined ? Number(params.keepRecentPerProject) : 0,
+        excludeIds: botSessionIds,
+      })
+      return {
+        ...res,
+        sessions: dashboardStore.listSessions(),
+      }
+    }
     case 'acp.prompt':
       return acpHost.sendPrompt(params)
     case 'acp.saveAttachment': {
@@ -2097,10 +2114,21 @@ async function dispatchBusiness(method, params) {
       if (params.effort !== undefined) payload.effort = params.effort === null ? null : String(params.effort)
       if (typeof params.fastMode === 'boolean') payload.fastMode = params.fastMode
       if (params.permissionMode !== undefined) payload.permissionMode = String(params.permissionMode)
+      if (typeof params.pinned === 'boolean') payload.pinned = params.pinned
+      if (typeof params.archived === 'boolean') payload.archived = params.archived
       return peerMesh.callPeer(String(params.hostId || ''), 'acp.updateSession', payload, 20_000)
     }
     case 'peers.deleteSession':
       return peerMesh.callPeer(String(params.hostId || ''), 'acp.deleteSession', { sessionId: String(params.sessionId || '') }, 20_000)
+    case 'peers.archiveSessions': {
+      const payload = {}
+      if (Array.isArray(params.sessionIds)) payload.sessionIds = params.sessionIds
+      if (params.olderThanDays !== undefined) payload.olderThanDays = Number(params.olderThanDays)
+      if (params.projectId !== undefined) payload.projectId = params.projectId
+      if (params.keepRecent !== undefined) payload.keepRecent = Number(params.keepRecent)
+      if (params.keepRecentPerProject !== undefined) payload.keepRecentPerProject = Number(params.keepRecentPerProject)
+      return peerMesh.callPeer(String(params.hostId || ''), 'acp.archiveSessions', payload, 20_000)
+    }
     case 'peers.dequeue':
       return peerMesh.callPeer(
         String(params.hostId || ''),

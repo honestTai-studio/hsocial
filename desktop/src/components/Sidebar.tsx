@@ -1,11 +1,15 @@
 import { formatShortcut } from '../lib/shortcut'
 import { gigabytes, liveStatsShort, useDeviceStats } from '../lib/device-stats'
 import {
+  Archive,
+  ArchiveRestore,
   BarChart3,
   Bug,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  CornerDownRight,
   FolderPlus,
   LayoutGrid,
   Sparkles,
@@ -16,11 +20,13 @@ import {
   Pin,
   PinOff,
   Plus,
+  Search,
   Settings,
   Smartphone,
   SquarePen,
   Store,
   Trash2,
+  X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConfirmRequest } from './ConfirmModal'
@@ -39,9 +45,20 @@ import type {
 import { AgentMark } from './AgentMark'
 import { DeviceScopePicker } from './DeviceScopePicker'
 import { DeviceTools } from './DeviceTools'
-import { HostProjects } from './HostProjects'
+import { HostProjects, type RenderSessionsOptions } from './HostProjects'
 import { NeedsYou } from './NeedsYou'
 import { resolveScopeHost, type NeedsYouItem } from '../lib/session-attention'
+import {
+  buildSessionTree,
+  DEFAULT_VISIBLE_PER_PROJECT,
+  groupByTimeBucket,
+  matchesSessionQuery,
+  sliceVisibleRoots,
+  timeBucketLabel,
+  treeHasMatchingDescendant,
+  type SessionTreeNode,
+  type SessionViewFilter,
+} from '../lib/session-organize'
 import { OsGlyph, peerTransportLabel } from './OsGlyph'
 
 export type SidebarPanel = 'sessions' | 'devices'
@@ -85,6 +102,12 @@ interface SidebarProps {
   onExpandPeerHost?: (hostId: string) => void
   onRequestConfirm?: (req: ConfirmRequest) => void
   onRenameSession?: (hostId: string, sessionId: string, title: string) => void
+  onTogglePinSession?: (hostId: string, sessionId: string, pinned: boolean) => void
+  onToggleArchiveSession?: (hostId: string, sessionId: string, archived: boolean) => void
+  onArchiveSessions?: (
+    hostId: string,
+    opts: { olderThanDays?: number; projectId?: string | null; keepRecent?: number; keepRecentPerProject?: number },
+  ) => void
   doctorChecks: DoctorCheck[]
   version: string
   themeMode: ThemeMode
@@ -193,6 +216,9 @@ export function Sidebar({
   onExpandPeerHost,
   onRequestConfirm,
   onRenameSession,
+  onTogglePinSession,
+  onToggleArchiveSession,
+  onArchiveSessions,
   doctorChecks,
   version,
   updaterStatus,
@@ -231,6 +257,13 @@ export function Sidebar({
       return []
     }
   })
+  const [searchQuery, setSearchQuery] = useState('')
+  const [viewFilter, setViewFilter] = useState<SessionViewFilter>('active')
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set())
+  const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set())
+  const [archivedLimit, setArchivedLimit] = useState(30)
+  const [tidyMenuOpen, setTidyMenuOpen] = useState(false)
+  const tidyRef = useRef<HTMLDivElement>(null)
 
   const visiblePeers = remotePeers.filter((p) => !p.revoked)
   // Live CPU and memory beside each device group in the all-devices tree.
@@ -267,7 +300,11 @@ export function Sidebar({
     hostId: string
     sessionId: string
     title: string
+    pinned: boolean
+    archived: boolean
+    running: boolean
     canDelete: boolean
+    canEdit: boolean
     x: number
     y: number
   } | null>(null)
@@ -290,32 +327,95 @@ export function Sidebar({
     }
   }, [rowMenu])
   useEffect(() => {
+    if (!tidyMenuOpen) return
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return
+      if (e instanceof MouseEvent && tidyRef.current?.contains(e.target as Node)) return
+      setTidyMenuOpen(false)
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', close)
+    }
+  }, [tidyMenuOpen])
+  useEffect(() => {
     localStorage.setItem('hsocial-left-width', String(width))
   }, [width])
   useEffect(() => {
     localStorage.setItem('hsocial-pins', JSON.stringify(pins))
   }, [pins])
 
-  const rows = [{ hostId: 'local', name: t('本机', 'This device'), online: true }, ...visiblePeers]
+  const allDevices = useMemo(
+    () => [
+      { hostId: 'local', name: t('本机', 'This device'), online: true, grant: 'full' as const },
+      ...visiblePeers.map((p) => ({ hostId: p.hostId, name: p.name, online: p.online, grant: p.grant })),
+    ],
+    [t, visiblePeers],
+  )
+
+  const rows = allDevices
     .flatMap((device) => {
       const local = device.hostId === 'local'
       const sessions = local ? acpSessions : peerSessionsByHost[device.hostId] || []
       const running = local ? runningSessionIds : new Set(peerRunningIdsByHost[device.hostId] || [])
-      return sessions.map((s) => ({
-        s,
-        device,
-        key: `${device.hostId}:${s.id}`,
-        running: device.online && running.has(s.id),
-      }))
+      return sessions.map((s) => {
+        const key = `${device.hostId}:${s.id}`
+        // Backend `s.pinned` is authoritative once persisted; fall back to localStorage for un-upgraded peers.
+        const isPinned = s.archived ? false : (s.pinned === true || (s.pinned !== false && pins.includes(key)))
+        return {
+          s,
+          device,
+          key,
+          isPinned,
+          running: device.online && running.has(s.id),
+        }
+      })
     })
     .sort((a, b) => b.s.updatedAt.localeCompare(a.s.updatedAt))
 
-  const pinnedSessions = rows.filter(({ key, device }) => pins.includes(key) && (showAll || device.hostId === scopeHost))
+  const scopedRows = rows.filter(({ device }) => showAll || device.hostId === scopeHost)
+  const isSearching = searchQuery.trim().length > 0
+  const activeScopedRows = scopedRows.filter(({ s }) => !s.archived)
+  const archivedScopedRows = scopedRows.filter(({ s }) => Boolean(s.archived))
+  const runningScopedRows = scopedRows.filter(({ running }) => running)
+
+  const pinnedSessions = activeScopedRows.filter(
+    ({ isPinned, s, device }) => isPinned && (!isSearching || matchesSessionQuery(s, searchQuery, device.name)),
+  )
+  const pinnedKeySet = new Set(pinnedSessions.map((r) => r.key))
+
   const runningByHost: Record<string, number> = { local: runningSessionIds.size }
   for (const p of visiblePeers) runningByHost[p.hostId] = peerRunningIdsByHost[p.hostId]?.length ?? 0
 
-  function togglePinSession(key: string) {
-    setPins((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
+  function togglePinSession(hostId: string, sessionId: string, currentlyPinned: boolean) {
+    const key = `${hostId}:${sessionId}`
+    const nextPinned = !currentlyPinned
+    if (onTogglePinSession) {
+      onTogglePinSession(hostId, sessionId, nextPinned)
+      setPins((prev) => (nextPinned ? prev : prev.filter((k) => k !== key)))
+    } else {
+      setPins((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
+    }
+  }
+
+  function toggleGroupExpanded(groupKey: string) {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(groupKey)) next.delete(groupKey)
+      else next.add(groupKey)
+      return next
+    })
+  }
+
+  function toggleParentExpanded(parentKey: string) {
+    setExpandedParents((prev) => {
+      const next = new Set(prev)
+      if (next.has(parentKey)) next.delete(parentKey)
+      else next.add(parentKey)
+      return next
+    })
   }
 
   function autoHideIfOverlay() {
@@ -324,39 +424,77 @@ export function Sidebar({
     }
   }
 
+  function openSessionByHost(hostId: string, sessionId: string) {
+    if (hostId === 'local') onSelectAcpSession(sessionId)
+    else onSelectPeerSession?.(hostId, sessionId)
+    autoHideIfOverlay()
+  }
+
   function group(id: string, label: string, items: typeof rows) {
     return (
       <ExplorerSection id={id} title={label} count={items.length}>
-        <div className="px-2">
-          {items.map(({ key, s, device }) => (
-            <div key={key} className="group flex items-center rounded-lg px-2 hover:bg-[var(--bg-hover)]">
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left text-[12.5px] text-[var(--text-primary)]"
-                onClick={() => {
-                  if (device.hostId === 'local') onSelectAcpSession(s.id)
-                  else onSelectPeerSession?.(device.hostId, s.id)
-                  autoHideIfOverlay()
+        <div className="space-y-0.5 px-2">
+          {items.map(({ key, s, device, running, isPinned }) => {
+            const selected =
+              activeTab === 'session' && activeSessionHostId === device.hostId && s.id === activeSessionId
+            const canEdit = device.hostId === 'local' || (device.online && device.grant !== 'readonly')
+            const canDelete = device.hostId === 'local' || (canEdit && Boolean(onDeletePeerSession))
+            const sub = [showAll && device.hostId !== 'local' ? device.name : '', s.projectName || ''].filter(Boolean).join(' · ')
+            return (
+              <div
+                key={key}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  setRowMenu({
+                    hostId: device.hostId,
+                    sessionId: s.id,
+                    title: s.title,
+                    pinned: isPinned,
+                    archived: Boolean(s.archived),
+                    running,
+                    canDelete,
+                    canEdit,
+                    x: e.clientX,
+                    y: e.clientY,
+                  })
                 }}
+                className="group flex items-center rounded-[8px] px-2 transition hover:bg-[var(--bg-hover)]"
+                style={{ background: selected || rowMenu?.sessionId === s.id ? 'var(--bg-selected)' : undefined }}
               >
-                <AgentMark agentId={s.agentId} size={14} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{s.title}</span>
-                  {showAll && device.hostId !== 'local' && (
-                    <span className="block truncate text-[11px] text-[var(--text-tertiary)]">{device.name}</span>
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left text-[12.5px]"
+                  style={{
+                    color: selected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontWeight: selected ? 550 : 450,
+                  }}
+                  onClick={() => openSessionByHost(device.hostId, s.id)}
+                >
+                  <AgentMark agentId={s.agentId} size={14} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{s.title}</span>
+                    {sub && <span className="block truncate text-[10.5px] text-[var(--text-tertiary)]">{sub}</span>}
+                  </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {running && (
+                    <span
+                      className="ks-turn-dot mr-1 h-[6.5px] w-[6.5px] rounded-full group-hover:hidden"
+                      style={{ background: 'var(--attention-dot)' }}
+                    />
                   )}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="hs-icon-btn !h-5 !w-5"
-                title={t('取消置顶', 'Unpin')}
-                onClick={() => togglePinSession(key)}
-              >
-                <PinOff size={12} />
-              </button>
-            </div>
-          ))}
+                  <button
+                    type="button"
+                    className="hs-icon-btn hidden !h-5 !w-5 group-hover:inline-flex focus:inline-flex"
+                    title={t('取消置顶', 'Unpin')}
+                    onClick={() => togglePinSession(device.hostId, s.id, true)}
+                  >
+                    <PinOff size={12} />
+                  </button>
+                </div>
+              </div>
+            )
+          })}
         </div>
       </ExplorerSection>
     )
@@ -560,10 +698,379 @@ export function Sidebar({
             autoHideIfOverlay()
           }}
         />
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-0.5">
-          {needsYou}
-          {!!pinnedSessions.length && group('pinned', t('置顶', 'Pinned'), pinnedSessions)}
 
+        {/* Compact Search & View Filter Strip */}
+        <div className="shrink-0 space-y-1.5 px-2.5 pb-1.5">
+          <div
+            className="flex h-[28px] items-center gap-1.5 rounded-[8px] border px-2 transition focus-within:border-[var(--border-strong)]"
+            style={{ background: 'var(--bg-hover)', borderColor: 'var(--border-subtle)' }}
+          >
+            <Search size={12.5} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation()
+                  setSearchQuery('')
+                }
+              }}
+              placeholder={
+                viewFilter === 'archived'
+                  ? t('搜索归档会话…', 'Search archived…')
+                  : t('搜索会话、项目或模型…', 'Filter sessions…')
+              }
+              aria-label={t('搜索会话', 'Search sessions')}
+              className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-placeholder)]"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label={t('清空搜索', 'Clear search')}
+                onClick={() => setSearchQuery('')}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-selected)]"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex min-w-0 items-center gap-0.5">
+              {(
+                [
+                  { id: 'active' as const, label: t('活跃', 'Active'), count: activeScopedRows.length, show: true },
+                  {
+                    id: 'running' as const,
+                    label: t('进行中', 'Running'),
+                    count: runningScopedRows.length,
+                    show: runningScopedRows.length > 0 || viewFilter === 'running',
+                  },
+                  { id: 'archived' as const, label: t('归档', 'Archived'), count: archivedScopedRows.length, show: true },
+                ] as const
+              )
+                .filter((tab) => tab.show)
+                .map((tab) => {
+                  const active = viewFilter === tab.id
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setViewFilter(tab.id)
+                        if (tab.id === 'archived') setArchivedLimit(30)
+                      }}
+                      className="flex h-[22px] items-center gap-1 rounded-[6px] px-1.5 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                      style={{
+                        background: active ? 'var(--bg-selected)' : undefined,
+                        color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                      }}
+                    >
+                      {tab.id === 'running' && runningScopedRows.length > 0 && (
+                        <span className="ks-turn-dot h-[5.5px] w-[5.5px] rounded-full" style={{ background: 'var(--attention-dot)' }} />
+                      )}
+                      <span>{tab.label}</span>
+                      {tab.count > 0 && (
+                        <span
+                          className="tabular-nums text-[10px]"
+                          style={{ color: active ? 'var(--text-secondary)' : 'var(--text-disabled)' }}
+                        >
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+            </div>
+
+            {viewFilter === 'active' && onArchiveSessions && activeScopedRows.length > DEFAULT_VISIBLE_PER_PROJECT && (
+              <div ref={tidyRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTidyMenuOpen((v) => !v)}
+                  title={t('收纳旧会话到归档', 'Tidy older sessions into archive')}
+                  aria-label={t('收纳旧会话', 'Tidy old sessions')}
+                  aria-expanded={tidyMenuOpen}
+                  className="flex h-[22px] items-center gap-1 rounded-[6px] px-1.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  <Archive size={11.5} />
+                  <span>{t('收纳', 'Tidy')}</span>
+                </button>
+                {tidyMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-40 mt-1 w-[198px] rounded-[10px] border p-1 text-[12px]"
+                    style={{
+                      background: 'var(--bg-card)',
+                      borderColor: 'var(--border-default)',
+                      boxShadow: 'var(--picker-shadow)',
+                    }}
+                  >
+                    <div className="px-2 py-1 text-[10.5px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                      {t('一键归档空闲旧会话（保留置顶与运行中）', 'Archive idle sessions (keeps pinned & running)')}
+                    </div>
+                    {[
+                      {
+                        label: t('每个项目只留最近 5 条', 'Keep 5 latest per project'),
+                        opts: { keepRecentPerProject: DEFAULT_VISIBLE_PER_PROJECT },
+                      },
+                      {
+                        label: t('归档 3 天前空闲会话', 'Archive idle > 3 days'),
+                        opts: { olderThanDays: 3, keepRecent: 3 },
+                      },
+                      {
+                        label: t('归档 7 天前空闲会话', 'Archive idle > 7 days'),
+                        opts: { olderThanDays: 7, keepRecent: 3 },
+                      },
+                    ].map((action) => (
+                      <button
+                        key={action.label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setTidyMenuOpen(false)
+                          onArchiveSessions(contextHost, action.opts)
+                        }}
+                        className="flex h-7 w-full items-center gap-2 rounded-[7px] px-2 text-left transition hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <Archive size={12} style={{ color: 'var(--text-tertiary)' }} />
+                        <span className="truncate">{action.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-0.5">
+          {viewFilter === 'active' && needsYou}
+          {viewFilter === 'active' && !!pinnedSessions.length && group('pinned', t('置顶', 'Pinned'), pinnedSessions)}
+
+          {viewFilter === 'running' ? (
+            <section aria-label={t('运行中会话', 'Running sessions')} className="px-2 pb-2">
+              {(() => {
+                const list = runningScopedRows.filter(
+                  ({ s, device }) => !isSearching || matchesSessionQuery(s, searchQuery, device.name),
+                )
+                if (list.length === 0) {
+                  return (
+                    <div className="px-3 py-8 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                      <div>{isSearching ? t('没有匹配的运行中会话', 'No matching running sessions') : t('当前没有运行中的会话', 'No sessions running right now')}</div>
+                      <button
+                        type="button"
+                        onClick={() => setViewFilter('active')}
+                        className="mt-2 text-[11.5px] font-medium hover:underline"
+                        style={{ color: 'var(--fox)' }}
+                      >
+                        {t('返回活跃会话', 'Back to active sessions')}
+                      </button>
+                    </div>
+                  )
+                }
+                return (
+                  <div className="space-y-0.5">
+                    {list.map(({ key, s, device }) => {
+                      const selected = activeTab === 'session' && activeSessionHostId === device.hostId && s.id === activeSessionId
+                      const sub = [showAll && device.hostId !== 'local' ? device.name : '', s.projectName || ''].filter(Boolean).join(' · ')
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => openSessionByHost(device.hostId, s.id)}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition hover:bg-[var(--bg-hover)]"
+                          style={{
+                            background: selected ? 'var(--bg-selected)' : undefined,
+                            color: selected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <AgentMark agentId={s.agentId} size={14} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">{s.title}</span>
+                            {sub && <span className="block truncate text-[10.5px] text-[var(--text-tertiary)]">{sub}</span>}
+                          </span>
+                          <span className="ks-turn-dot h-[7px] w-[7px] shrink-0 rounded-full" style={{ background: 'var(--attention-dot)' }} />
+                        </button>
+                      )
+                    })}
+                  </div>
+                )
+              })()}
+            </section>
+          ) : viewFilter === 'archived' ? (
+            <section aria-label={t('归档会话', 'Archived sessions')} className="px-2 pb-3">
+              {(() => {
+                const matched = archivedScopedRows.filter(
+                  ({ s, device }) => !isSearching || matchesSessionQuery(s, searchQuery, device.name),
+                )
+                if (matched.length === 0) {
+                  return (
+                    <div className="px-3 py-8 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                      <div>
+                        {isSearching
+                          ? t('归档中没有匹配的会话', 'No archived sessions match')
+                          : t('还没有归档会话', 'No archived sessions yet')}
+                      </div>
+                      {!isSearching && (
+                        <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--text-disabled)' }}>
+                          {t('在会话菜单里点击「归档」即可收纳历史对话，随时找回。', 'Archive older chats from the row menu to keep your sidebar clean.')}
+                        </p>
+                      )}
+                    </div>
+                  )
+                }
+                const visibleSlice = isSearching ? matched : matched.slice(0, archivedLimit)
+                const remaining = matched.length - visibleSlice.length
+                const buckets = groupByTimeBucket(visibleSlice, (r) => r.s.updatedAt)
+                return (
+                  <div className="space-y-2">
+                    {buckets.map((bucket) => (
+                      <div key={bucket.key} className="space-y-0.5">
+                        <div className="flex items-center justify-between px-2 pt-1 pb-0.5 text-[10.5px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                          <span>{timeBucketLabel(bucket.key, isEn)}</span>
+                          <span className="tabular-nums" style={{ color: 'var(--text-disabled)' }}>{bucket.items.length}</span>
+                        </div>
+                        {bucket.items.map(({ key, s, device, running }) => {
+                          const selected =
+                            activeTab === 'session' && activeSessionHostId === device.hostId && s.id === activeSessionId
+                          const canEdit = device.hostId === 'local' || (device.online && device.grant !== 'readonly')
+                          const canDelete = device.hostId === 'local' || (canEdit && Boolean(onDeletePeerSession))
+                          const sub = [
+                            showAll && device.hostId !== 'local' ? device.name : '',
+                            s.projectName || '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                          const rowTip = s.recovered
+                            ? t(`${s.title}（已从历史日志自动找回）`, `${s.title} (recovered from history log)`)
+                            : s.title
+                          return (
+                            <div
+                              key={key}
+                              onContextMenu={(e) => {
+                                e.preventDefault()
+                                setRowMenu({
+                                  hostId: device.hostId,
+                                  sessionId: s.id,
+                                  title: s.title,
+                                  pinned: false,
+                                  archived: true,
+                                  running,
+                                  canDelete,
+                                  canEdit,
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                })
+                              }}
+                              className="group relative flex min-h-[30px] w-full items-center rounded-[8px] transition hover:bg-[var(--bg-hover)]"
+                              style={{ background: selected || rowMenu?.sessionId === s.id ? 'var(--bg-selected)' : undefined }}
+                            >
+                              {renaming?.key === key ? (
+                                <input
+                                  autoFocus
+                                  value={renaming.value}
+                                  aria-label={t('重命名会话', 'Rename session')}
+                                  onChange={(e) => setRenaming({ key: renaming.key, value: e.target.value })}
+                                  onBlur={() => setRenaming(null)}
+                                  onKeyDown={(e) => {
+                                    if (e.nativeEvent.isComposing) return
+                                    if (e.key === 'Escape') setRenaming(null)
+                                    if (e.key === 'Enter') {
+                                      const next = renaming.value.trim()
+                                      if (next && next !== s.title) onRenameSession?.(device.hostId, s.id, next)
+                                      setRenaming(null)
+                                    }
+                                  }}
+                                  className="hs-input mx-1 h-[24px] min-w-0 flex-1 px-2 text-[12.5px]"
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  title={rowTip}
+                                  onClick={() => openSessionByHost(device.hostId, s.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12.3px]"
+                                  style={{
+                                    color: selected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                    fontWeight: selected ? 550 : 440,
+                                  }}
+                                >
+                                  <AgentMark agentId={s.agentId} size={13.5} />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate">{s.title}</span>
+                                    {sub && <span className="block truncate text-[10.5px] text-[var(--text-tertiary)]">{sub}</span>}
+                                  </span>
+                                </button>
+                              )}
+                              <div className="flex shrink-0 items-center justify-end gap-0.5 pr-1.5">
+                                <span className="tabular pr-0.5 text-[10.5px] group-hover:hidden" style={{ color: 'var(--text-disabled)' }}>
+                                  {formatRelativeShort(s.updatedAt, isEn)}
+                                </span>
+                                {canEdit && onToggleArchiveSession && (
+                                  <button
+                                    type="button"
+                                    aria-label={t('移回活跃列表', 'Restore to active')}
+                                    title={t('移回活跃列表', 'Restore to active')}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onToggleArchiveSession(device.hostId, s.id, false)
+                                    }}
+                                    className="hidden h-5 w-5 items-center justify-center rounded-[5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-selected)] hover:text-[var(--text-primary)] focus:inline-flex group-hover:inline-flex"
+                                  >
+                                    <ArchiveRestore size={12.5} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={t('会话操作', 'Session actions')}
+                                  aria-haspopup="menu"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    const r = e.currentTarget.getBoundingClientRect()
+                                    setRowMenu({
+                                      hostId: device.hostId,
+                                      sessionId: s.id,
+                                      title: s.title,
+                                      pinned: false,
+                                      archived: true,
+                                      running,
+                                      canDelete,
+                                      canEdit,
+                                      x: r.left,
+                                      y: r.bottom + 4,
+                                    })
+                                  }}
+                                  className="hidden h-5 w-5 items-center justify-center rounded-[5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-selected)] hover:text-[var(--text-primary)] focus:inline-flex group-hover:inline-flex"
+                                >
+                                  <MoreHorizontal size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ))}
+                    {remaining > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setArchivedLimit((n) => n + 40)}
+                        className="flex h-7 w-full items-center justify-center gap-1 rounded-[7px] text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        <ChevronDown size={12} />
+                        <span>{t(`显示更多归档（还有 ${remaining} 条）`, `Show more (${remaining} left)`)}</span>
+                      </button>
+                    )}
+                  </div>
+                )
+              })()}
+            </section>
+          ) : (
           <section aria-label={t('项目与会话', 'Projects & sessions')} className="mb-1.5 min-w-0">
             <div className="px-2">
               {(() => {
@@ -573,14 +1080,55 @@ export function Sidebar({
                   (activeTab === 'new-session' && selectedHostId === 'local' && visiblePeers.length > 0)
                 const localRunningCount = runningSessionIds.size
 
+                const filterActiveHostSessions = (list: AcpSessionSummary[], hostId: string, hostName: string) =>
+                  list.filter((s) => {
+                    if (s.archived) return false
+                    if (!isSearching && pinnedKeySet.has(`${hostId}:${s.id}`)) return false
+                    if (isSearching && !matchesSessionQuery(s, searchQuery, hostName)) return false
+                    return true
+                  })
+
+                const localFilteredSessions = filterActiveHostSessions(acpSessions, 'local', t('本机', 'This device'))
+                const totalMatchedActive =
+                  pinnedSessions.length +
+                  (showAll || scopeHost === 'local' ? localFilteredSessions.length : 0) +
+                  visiblePeers
+                    .filter((p) => showAll || p.hostId === scopeHost)
+                    .reduce((sum, peer) => sum + filterActiveHostSessions(peerSessionsByHost[peer.hostId] ?? [], peer.hostId, peer.name).length, 0)
+
+                if (isSearching && totalMatchedActive === 0) {
+                  const archivedMatches = archivedScopedRows.filter(({ s, device }) =>
+                    matchesSessionQuery(s, searchQuery, device.name),
+                  ).length
+                  return (
+                    <div className="px-3 py-8 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                      <div>{t('活跃列表中没有匹配的会话', 'No active sessions match')}</div>
+                      {archivedMatches > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setViewFilter('archived')}
+                          className="mt-2 inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
+                          style={{ color: 'var(--fox)' }}
+                        >
+                          <Archive size={12} />
+                          <span>{t(`在归档中找到 ${archivedMatches} 条，点击查看`, `View ${archivedMatches} match(es) in Archived`)}</span>
+                        </button>
+                      )}
+                    </div>
+                  )
+                }
+
                 const renderSessionRows = (
                   list: AcpSessionSummary[],
                   hostId: string,
                   runningSet: Set<string>,
                   onOpen: (sid: string) => void,
-                  onDel?: (sid: string) => void,
+                  onDel: ((sid: string) => void) | undefined,
+                  opts: RenderSessionsOptions,
+                  canEdit: boolean,
                 ) => {
                   if (list.length === 0) {
+                    if (isSearching) return null
                     return (
                       <button
                         type="button"
@@ -600,77 +1148,84 @@ export function Sidebar({
                       </button>
                     )
                   }
-                  const byId = new Map(list.map((s) => [s.id, s]))
-                  const childrenMap = new Map<string, AcpSessionSummary[]>()
-                  const roots: AcpSessionSummary[] = []
-                  for (const s of list) {
-                    const pid = s.parentSessionId
-                    if (pid && pid !== s.id && byId.has(pid)) {
-                      const arr = childrenMap.get(pid) ?? []
-                      arr.push(s)
-                      childrenMap.set(pid, arr)
-                    } else {
-                      roots.push(s)
-                    }
-                  }
-                  const visited = new Set<string>()
-                  const treeRows: Array<{ session: AcpSessionSummary; depth: number }> = []
-                  const walk = (s: AcpSessionSummary, depth: number) => {
-                    if (visited.has(s.id) || depth > 5) return
-                    visited.add(s.id)
-                    treeRows.push({ session: s, depth })
-                    for (const child of childrenMap.get(s.id) ?? []) {
-                      walk(child, depth + 1)
-                    }
-                  }
-                  for (const r of roots) walk(r, 0)
-                  for (const s of list) {
-                    if (!visited.has(s.id)) walk(s, 0)
-                  }
 
-                  return (
-                    <div className="space-y-0.5 pb-1">
-                      {treeRows.map(({ session: s, depth }) => {
-                        const selected =
-                          activeTab === 'session' && activeSessionHostId === hostId && s.id === activeSessionId
-                        const isRunning = runningSet.has(s.id)
-                        return (
+                  const roots = buildSessionTree(list)
+                  const groupExpanded = Boolean(opts.forceExpanded || isSearching || expandedGroups.has(opts.groupKey))
+                  const { visible, hiddenCount } = sliceVisibleRoots(roots, {
+                    limit: DEFAULT_VISIBLE_PER_PROJECT,
+                    expanded: groupExpanded,
+                    runningIds: runningSet,
+                    selectedId: activeTab === 'session' && activeSessionHostId === hostId ? activeSessionId : null,
+                  })
+
+                  const renderNode = (node: SessionTreeNode, depth: number): ReactNode => {
+                    const s = node.session
+                    const key = `${hostId}:${s.id}`
+                    const selected =
+                      activeTab === 'session' && activeSessionHostId === hostId && s.id === activeSessionId
+                    const isRunning = runningSet.has(s.id)
+                    const isPinned = s.pinned === true || (s.pinned !== false && pins.includes(key))
+                    const hasChildren = node.children.length > 0
+                    const anyChildImportant =
+                      hasChildren &&
+                      treeHasMatchingDescendant(
+                        node,
+                        (c) =>
+                          runningSet.has(c.id) ||
+                          (activeTab === 'session' && activeSessionHostId === hostId && c.id === activeSessionId) ||
+                          (c.pendingCount ?? 0) > 0,
+                      )
+                    const anyChildRunning = hasChildren && treeHasMatchingDescendant(node, (c) => runningSet.has(c.id))
+                    const childrenOpen = hasChildren && (expandedParents.has(key) || isSearching || anyChildImportant)
+
+                    return (
+                      <div key={key}>
+                        <div
+                          style={{
+                            paddingLeft: depth > 0 ? `${Math.min(depth, 4) * 14}px` : undefined,
+                          }}
+                        >
                           <div
-                            key={`${hostId}:${s.id}`}
+                            className="group relative flex h-[30px] w-full items-center rounded-[8px] transition hover:bg-[var(--bg-hover)]"
+                            onContextMenu={(e) => {
+                              e.preventDefault()
+                              setRowMenu({
+                                hostId,
+                                sessionId: s.id,
+                                title: s.title,
+                                pinned: isPinned,
+                                archived: Boolean(s.archived),
+                                running: isRunning,
+                                canDelete: !!onDel,
+                                canEdit,
+                                x: e.clientX,
+                                y: e.clientY,
+                              })
+                            }}
                             style={{
-                              paddingLeft: depth > 0 ? `${Math.min(depth, 4) * 14}px` : undefined,
+                              background: selected || rowMenu?.sessionId === s.id ? 'var(--bg-selected)' : undefined,
+                              borderLeft: depth > 0 ? '1px solid var(--border-subtle)' : undefined,
                             }}
                           >
-                            <div
-                              className="group relative flex h-[30px] w-full items-center rounded-[8px] transition hover:bg-[var(--bg-hover)]"
-                              onContextMenu={(e) => {
-                                e.preventDefault()
-                                setRowMenu({ hostId, sessionId: s.id, title: s.title, canDelete: !!onDel, x: e.clientX, y: e.clientY })
-                              }}
-                              style={{
-                                background: selected || rowMenu?.sessionId === s.id ? 'var(--bg-selected)' : undefined,
-                                borderLeft: depth > 0 ? '1px solid var(--border-subtle)' : undefined,
-                              }}
-                            >
-                              {renaming?.key === `${hostId}:${s.id}` ? (
-                                <input
-                                  autoFocus
-                                  value={renaming.value}
-                                  aria-label={t('重命名会话', 'Rename session')}
-                                  onChange={(e) => setRenaming({ key: renaming.key, value: e.target.value })}
-                                  onBlur={() => setRenaming(null)}
-                                  onKeyDown={(e) => {
-                                    if (e.nativeEvent.isComposing) return
-                                    if (e.key === 'Escape') setRenaming(null)
-                                    if (e.key === 'Enter') {
-                                      const next = renaming.value.trim()
-                                      if (next && next !== s.title) onRenameSession?.(hostId, s.id, next)
-                                      setRenaming(null)
-                                    }
-                                  }}
-                                  className="hs-input mx-1 h-[24px] min-w-0 flex-1 px-2 text-[12.5px]"
-                                />
-                              ) : (
+                            {renaming?.key === key ? (
+                              <input
+                                autoFocus
+                                value={renaming.value}
+                                aria-label={t('重命名会话', 'Rename session')}
+                                onChange={(e) => setRenaming({ key: renaming.key, value: e.target.value })}
+                                onBlur={() => setRenaming(null)}
+                                onKeyDown={(e) => {
+                                  if (e.nativeEvent.isComposing) return
+                                  if (e.key === 'Escape') setRenaming(null)
+                                  if (e.key === 'Enter') {
+                                    const next = renaming.value.trim()
+                                    if (next && next !== s.title) onRenameSession?.(hostId, s.id, next)
+                                    setRenaming(null)
+                                  }
+                                }}
+                                className="hs-input mx-1 h-[24px] min-w-0 flex-1 px-2 text-[12.5px]"
+                              />
+                            ) : (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -694,39 +1249,131 @@ export function Sidebar({
                                   </span>
                                 )}
                               </button>
-                              )}
+                            )}
 
-                              {/* Status sits in a fixed slot; ⋯ only swaps in on hover so nothing shifts */}
-                              <div className="flex w-[30px] shrink-0 items-center justify-end pr-2">
-                                {isRunning ? (
-                                  <span
-                                    className="ks-turn-dot h-[7px] w-[7px] rounded-full group-hover:hidden"
-                                    style={{ background: 'var(--attention-dot)' }}
-                                    title={t('正在执行…', 'Running…')}
-                                  />
-                                ) : (
-                                  <span className="tabular text-[10.5px] group-hover:hidden" style={{ color: 'var(--text-disabled)' }}>
-                                    {pins.includes(`${hostId}:${s.id}`) ? <Pin size={10} className="inline" /> : formatRelativeShort(s.updatedAt, isEn)}
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  aria-label={t('会话操作', 'Session actions')}
-                                  aria-haspopup="menu"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    const r = e.currentTarget.getBoundingClientRect()
-                                    setRowMenu({ hostId, sessionId: s.id, title: s.title, canDelete: !!onDel, x: r.left, y: r.bottom + 4 })
-                                  }}
-                                  className="hidden h-5 w-5 items-center justify-center rounded-[5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-selected)] hover:text-[var(--text-primary)] focus:inline-flex group-hover:inline-flex"
-                                >
-                                  <MoreHorizontal size={13} />
-                                </button>
-                              </div>
+                            {hasChildren && renaming?.key !== key && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  toggleParentExpanded(key)
+                                }}
+                                aria-expanded={childrenOpen}
+                                title={
+                                  childrenOpen
+                                    ? t('收起子会话', 'Collapse subtasks')
+                                    : t(`展开 ${node.descendantCount} 个子会话`, `Show ${node.descendantCount} subtask(s)`)
+                                }
+                                className="mr-0.5 flex h-[18px] shrink-0 items-center gap-0.5 rounded px-1 text-[10px] font-medium transition hover:bg-[var(--bg-selected)]"
+                                style={{
+                                  background: childrenOpen ? 'var(--bg-selected)' : 'var(--bg-subtle)',
+                                  color: anyChildRunning ? 'var(--attention)' : 'var(--text-tertiary)',
+                                }}
+                              >
+                                <CornerDownRight size={9.5} />
+                                <span className="tabular-nums">{node.descendantCount}</span>
+                              </button>
+                            )}
+
+                            {/* Status sits in a fixed slot; ⋯ only swaps in on hover so nothing shifts */}
+                            <div className="flex w-[30px] shrink-0 items-center justify-end pr-2">
+                              {isRunning ? (
+                                <span
+                                  className="ks-turn-dot h-[7px] w-[7px] rounded-full group-hover:hidden"
+                                  style={{ background: 'var(--attention-dot)' }}
+                                  title={t('正在执行…', 'Running…')}
+                                />
+                              ) : (
+                                <span className="tabular text-[10.5px] group-hover:hidden" style={{ color: 'var(--text-disabled)' }}>
+                                  {isPinned ? <Pin size={10} className="inline" /> : formatRelativeShort(s.updatedAt, isEn)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={t('会话操作', 'Session actions')}
+                                aria-haspopup="menu"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  const r = e.currentTarget.getBoundingClientRect()
+                                  setRowMenu({
+                                    hostId,
+                                    sessionId: s.id,
+                                    title: s.title,
+                                    pinned: isPinned,
+                                    archived: Boolean(s.archived),
+                                    running: isRunning,
+                                    canDelete: !!onDel,
+                                    canEdit,
+                                    x: r.left,
+                                    y: r.bottom + 4,
+                                  })
+                                }}
+                                className="hidden h-5 w-5 items-center justify-center rounded-[5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-selected)] hover:text-[var(--text-primary)] focus:inline-flex group-hover:inline-flex"
+                              >
+                                <MoreHorizontal size={13} />
+                              </button>
                             </div>
                           </div>
-                        )
-                      })}
+                        </div>
+                        {childrenOpen && (
+                          <div className="space-y-0.5">
+                            {node.children.map((child) => renderNode(child, depth + 1))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  }
+
+                  const buckets = groupByTimeBucket(visible, (node) => node.session.updatedAt)
+                  const showBucketHeaders = (opts.showTimeGroups || groupExpanded) && buckets.length > 1
+
+                  return (
+                    <div className="space-y-0.5 pb-1">
+                      {showBucketHeaders
+                        ? buckets.map((bucket) => (
+                            <div key={bucket.key} className="space-y-0.5">
+                              <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] font-medium" style={{ color: 'var(--text-disabled)' }}>
+                                {timeBucketLabel(bucket.key, isEn)}
+                              </div>
+                              {bucket.items.map((node) => renderNode(node, 0))}
+                            </div>
+                          ))
+                        : visible.map((node) => renderNode(node, 0))}
+
+                      {!isSearching && !opts.forceExpanded && roots.length > DEFAULT_VISIBLE_PER_PROJECT && (
+                        <div className="flex items-center justify-between px-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleGroupExpanded(opts.groupKey)}
+                            className="flex h-[24px] items-center gap-1 rounded-[6px] px-1.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            {hiddenCount > 0 ? (
+                              <>
+                                <ChevronDown size={11.5} />
+                                <span>{t(`展开其余 ${hiddenCount} 条`, `Show ${hiddenCount} more`)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ChevronUp size={11.5} />
+                                <span>{t('收起', 'Show less')}</span>
+                              </>
+                            )}
+                          </button>
+                          {hiddenCount === 0 && opts.onArchiveOlder && canEdit && (
+                            <button
+                              type="button"
+                              onClick={opts.onArchiveOlder}
+                              title={t(`归档此分组中第 ${DEFAULT_VISIBLE_PER_PROJECT} 条之后的空闲会话`, `Archive idle sessions beyond the latest ${DEFAULT_VISIBLE_PER_PROJECT}`)}
+                              className="flex h-[22px] items-center gap-1 rounded-[6px] px-1.5 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
+                              style={{ color: 'var(--text-tertiary)' }}
+                            >
+                              <Archive size={10.5} />
+                              <span>{t('归档更早', 'Archive older')}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )
                 }
@@ -734,7 +1381,7 @@ export function Sidebar({
                 return (
                   <div>
                     {/* Local Machine Group */}
-                    {(showAll || scopeHost === 'local') && <div>
+                    {(showAll || scopeHost === 'local') && (!isSearching || localFilteredSessions.length > 0) && <div>
                       {showAll && <div className="group flex h-[31px] items-center justify-between rounded-[8px] px-2 transition hover:bg-[var(--bg-hover)]">
                         <button
                           type="button"
@@ -783,15 +1430,21 @@ export function Sidebar({
                         </div>
                       </div>}
 
-                      {localExpanded && (
+                      {(localExpanded || isSearching) && (
                         <HostProjects
                           projects={projects}
-                          sessions={acpSessions}
+                          sessions={localFilteredSessions}
                           running={runningSessionIds}
                           selectedId={localHasActive || (activeTab === 'new-session' && selectedHostId === 'local') ? selectedProjectId : null}
+                          filtering={isSearching}
                           onStart={(id) => startProject('local', id)}
-                          renderSessions={(items) =>
-                            renderSessionRows(items, 'local', runningSessionIds, onSelectAcpSession, onDeleteAcpSession)
+                          onArchiveProjectOlder={
+                            onArchiveSessions
+                              ? (pid) => onArchiveSessions('local', { projectId: pid, keepRecent: DEFAULT_VISIBLE_PER_PROJECT })
+                              : undefined
+                          }
+                          renderSessions={(items, opts) =>
+                            renderSessionRows(items, 'local', runningSessionIds, onSelectAcpSession, onDeleteAcpSession, opts, true)
                           }
                         />
                       )}
@@ -799,14 +1452,16 @@ export function Sidebar({
 
                     {/* Paired Remote Machine Groups */}
                     {visiblePeers.filter((p) => showAll || p.hostId === scopeHost).map((peer) => {
-                      const expanded = !showAll || expandedHosts.has(peer.hostId)
-                      const pSessions = peerSessionsByHost[peer.hostId] ?? []
+                      const expanded = !showAll || expandedHosts.has(peer.hostId) || isSearching
+                      const pSessions = filterActiveHostSessions(peerSessionsByHost[peer.hostId] ?? [], peer.hostId, peer.name)
+                      if (isSearching && pSessions.length === 0) return null
                       const pRunningSet = new Set(peer.online ? peerRunningIdsByHost[peer.hostId] ?? [] : [])
                       const isFocused =
                         (activeTab === 'session' && activeSessionHostId === peer.hostId) ||
                         (activeTab === 'new-session' && selectedHostId === peer.hostId)
                       const routeLabel = peerTransportLabel(peer, isEn)
-                      const canDeletePeer = peer.online && peer.grant !== 'readonly' && Boolean(onDeletePeerSession)
+                      const canEditPeer = peer.online && peer.grant !== 'readonly'
+                      const canDeletePeer = canEditPeer && Boolean(onDeletePeerSession)
 
                       return (
                         <div key={peer.hostId} className={showAll ? 'mt-1.5 border-t pt-1.5' : ''} style={{ borderColor: 'var(--border-subtle)' }}>
@@ -878,14 +1533,22 @@ export function Sidebar({
                               sessions={pSessions}
                               running={pRunningSet}
                               selectedId={isFocused ? selectedProjectId : null}
+                              filtering={isSearching}
                               onStart={(id) => startProject(peer.hostId, id)}
-                              renderSessions={(items) =>
+                              onArchiveProjectOlder={
+                                canEditPeer && onArchiveSessions
+                                  ? (pid) => onArchiveSessions(peer.hostId, { projectId: pid, keepRecent: DEFAULT_VISIBLE_PER_PROJECT })
+                                  : undefined
+                              }
+                              renderSessions={(items, opts) =>
                                 renderSessionRows(
                                   items,
                                   peer.hostId,
                                   pRunningSet,
                                   (sid) => onSelectPeerSession?.(peer.hostId, sid),
                                   canDeletePeer ? (sid) => onDeletePeerSession?.(peer.hostId, sid) : undefined,
+                                  opts,
+                                  canEditPeer,
                                 )
                               }
                             />
@@ -893,7 +1556,7 @@ export function Sidebar({
                         </div>
                       )
                     })}
-                    {onPickProjectFolder && (showAll || scopeHost === 'local') && (
+                    {!isSearching && onPickProjectFolder && (showAll || scopeHost === 'local') && (
                       <button
                         type="button"
                         onClick={onPickProjectFolder}
@@ -909,6 +1572,7 @@ export function Sidebar({
               })()}
             </div>
           </section>
+          )}
         </div>
         </>
       )}
@@ -1009,7 +1673,7 @@ export function Sidebar({
           className="fixed z-50 min-w-[184px] rounded-[10px] border p-1 text-[12.5px]"
           style={{
             left: Math.min(rowMenu.x, window.innerWidth - 200),
-            top: Math.min(rowMenu.y, window.innerHeight - 170),
+            top: Math.min(rowMenu.y, window.innerHeight - 210),
             background: 'var(--bg-card)',
             borderColor: 'var(--border-default)',
             boxShadow: '0 12px 32px -8px rgb(0 0 0 / 22%)',
@@ -1017,15 +1681,38 @@ export function Sidebar({
         >
           {(() => {
             const key = `${rowMenu.hostId}:${rowMenu.sessionId}`
-            const pinned = pins.includes(key)
             const item = 'flex h-8 w-full items-center gap-2 rounded-[7px] px-2.5 text-left transition hover:bg-[var(--bg-hover)]'
             return (
               <>
-                <button type="button" role="menuitem" className={item} onClick={() => { togglePinSession(key); setRowMenu(null) }}>
-                  {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                  {pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')}
-                </button>
-                {onRenameSession && (
+                {rowMenu.canEdit && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={item}
+                    onClick={() => {
+                      togglePinSession(rowMenu.hostId, rowMenu.sessionId, rowMenu.pinned)
+                      setRowMenu(null)
+                    }}
+                  >
+                    {rowMenu.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                    {rowMenu.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')}
+                  </button>
+                )}
+                {rowMenu.canEdit && onToggleArchiveSession && (!rowMenu.running || rowMenu.archived) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={item}
+                    onClick={() => {
+                      onToggleArchiveSession(rowMenu.hostId, rowMenu.sessionId, !rowMenu.archived)
+                      setRowMenu(null)
+                    }}
+                  >
+                    {rowMenu.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                    {rowMenu.archived ? t('移回活跃列表', 'Restore to active') : t('归档', 'Archive')}
+                  </button>
+                )}
+                {rowMenu.canEdit && onRenameSession && (
                   <button
                     type="button"
                     role="menuitem"

@@ -719,6 +719,10 @@ export interface AcpSessionSummary {
   projectId?: string | null
   projectName?: string | null
   projectPath?: string | null
+  pinned?: boolean
+  archived?: boolean
+  archivedAt?: string | null
+  recovered?: boolean
   createdAt: string
   updatedAt: string
   entryCount: number
@@ -766,6 +770,10 @@ export interface AcpSessionDetail {
   projectId?: string | null
   projectName?: string | null
   projectPath?: string | null
+  pinned?: boolean
+  archived?: boolean
+  archivedAt?: string | null
+  recovered?: boolean
   createdAt: string
   updatedAt: string
   entries: AcpEntry[]
@@ -1579,11 +1587,14 @@ export interface GoogleStatus {
   services: { id: string; name: string; description: string; granted: boolean }[]
 }
 
+export type MarketplaceOrigin = 'hsocial' | 'vendor' | 'local'
+
 export interface McpCatalogItem {
   id: string
   name: string
   enName: string
   category: string
+  origin?: MarketplaceOrigin
   author?: string
   featured?: boolean
   description: string
@@ -1599,6 +1610,7 @@ export interface McpCatalogItem {
 export interface MarketplacePlatformItem {
   id: string
   kind: 'plugin' | 'mcp' | 'skill' | 'workflow' | 'platform' | string
+  origin?: MarketplaceOrigin
   category: string
   builtin: boolean
   name: string
@@ -1628,6 +1640,7 @@ export interface MarketplacePlatformItem {
     url?: string
     command?: string
     args?: string[]
+    headers?: Record<string, string>
     requiredEnvKeys?: string[]
     env?: Record<string, string>
   } | null

@@ -56,6 +56,174 @@ export function ensureVaultBrowserProfileDir(profile = 'hsocial-vault') {
   return vaultDir
 }
 
+export const CHROME_MCP_REFRESH_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
+const CHROME_MCP_MISSING_RETRY_MS = 6 * 60 * 60 * 1000
+let chromeMcpRefreshInFlight = false
+
+function chromeMcpToolsDir(home = hsocialHome()) {
+  return join(home, 'tools', 'chrome-devtools-mcp')
+}
+
+function chromeMcpStampPath(home = hsocialHome()) {
+  return join(home, 'state', 'chrome-mcp-refresh.json')
+}
+
+function resolveNpmSpawnSpec() {
+  const nodeDir = dirname(process.execPath)
+  for (const rel of ['../lib/node_modules/npm/bin/npm-cli.js', 'node_modules/npm/bin/npm-cli.js']) {
+    const cli = resolve(nodeDir, rel)
+    if (existsSync(cli)) return { command: process.execPath, prefixArgs: [cli] }
+  }
+  const npmName = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+  const alongside = join(nodeDir, npmName)
+  if (existsSync(alongside)) return { command: alongside, prefixArgs: [] }
+  const pathDirs = String(process.env.PATH || process.env.Path || '')
+    .split(delimiter)
+    .filter(Boolean)
+  for (const dir of pathDirs) {
+    const candidate = join(dir, npmName)
+    if (existsSync(candidate)) return { command: candidate, prefixArgs: [] }
+  }
+  return null
+}
+
+/**
+ * Resolves a locally cached `chrome-devtools-mcp` JS entrypoint inside `~/.hsocial/tools/chrome-devtools-mcp`
+ * so subsequent sessions launch directly via Node with zero `npx` wrapper or registry check latency.
+ */
+export function resolveCachedChromeDevtoolsEntry(toolsDir = chromeMcpToolsDir()) {
+  try {
+    if (lstatSync(toolsDir, { throwIfNoEntry: false })?.isSymbolicLink()) return null
+    const pkgDir = join(toolsDir, 'node_modules', 'chrome-devtools-mcp')
+    if (lstatSync(pkgDir, { throwIfNoEntry: false })?.isSymbolicLink()) return null
+    const pkgPath = join(pkgDir, 'package.json')
+    if (!existsSync(pkgPath) || lstatSync(pkgPath).isSymbolicLink()) return null
+    const pkg = JSON.parse(readPrivateText(pkgPath))
+    const binField = pkg?.bin
+    const relBin = typeof binField === 'string'
+      ? binField
+      : binField && typeof binField === 'object'
+        ? binField['chrome-devtools-mcp'] || Object.values(binField)[0]
+        : null
+    if (typeof relBin !== 'string' || !relBin.trim()) return null
+    const pkgRoot = resolve(pkgDir)
+    const entry = resolve(pkgRoot, relBin)
+    if (entry !== pkgRoot && !entry.startsWith(`${pkgRoot}${process.platform === 'win32' ? '\\' : '/'}`)) {
+      return null
+    }
+    const st = lstatSync(entry, { throwIfNoEntry: false })
+    if (!st || st.isSymbolicLink() || !st.isFile()) return null
+    return { command: process.execPath, prefixArgs: [entry] }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Periodically refreshes `~/.hsocial/tools/chrome-devtools-mcp` in the background (default every 7 days)
+ * without ever blocking session startup. Uses bundled Node/npm and sanitized env.
+ */
+export function maybeScheduleChromeDevtoolsRefresh({
+  home = hsocialHome(),
+  intervalMs = CHROME_MCP_REFRESH_INTERVAL_MS,
+  now = () => Date.now(),
+  spawnFn = spawn,
+  forceAllowInTest = false,
+} = {}) {
+  if (chromeMcpRefreshInFlight) return false
+  if (process.env.HSOCIAL_DISABLE_CHROME_MCP_REFRESH === '1') return false
+  if (!forceAllowInTest && process.env.NODE_TEST_CONTEXT) return false
+
+  const toolsDir = chromeMcpToolsDir(home)
+  const stampPath = chromeMcpStampPath(home)
+  const hasCached = Boolean(resolveCachedChromeDevtoolsEntry(toolsDir))
+  const cooldown = hasCached ? intervalMs : Math.min(intervalMs, CHROME_MCP_MISSING_RETRY_MS)
+
+  try {
+    const st = lstatSync(stampPath, { throwIfNoEntry: false })
+    if (st?.isSymbolicLink()) return false
+    if (st?.isFile()) {
+      const parsed = JSON.parse(readPrivateText(stampPath))
+      if (typeof parsed?.lastCheckedAt === 'number' && now() - parsed.lastCheckedAt < cooldown) {
+        return false
+      }
+    }
+  } catch {}
+
+  const npmSpec = resolveNpmSpawnSpec()
+  if (!npmSpec) return false
+
+  try {
+    const stateDir = dirname(stampPath)
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
+    mkdirSync(toolsDir, { recursive: true, mode: 0o700 })
+    if (lstatSync(stateDir).isSymbolicLink() || lstatSync(toolsDir).isSymbolicLink()) return false
+    if (process.platform !== 'win32') {
+      chmodSync(stateDir, 0o700)
+      chmodSync(toolsDir, 0o700)
+    }
+    writeFileSync(stampPath, JSON.stringify({ lastCheckedAt: now() }), { encoding: 'utf8', mode: 0o600 })
+    if (process.platform !== 'win32') chmodSync(stampPath, 0o600)
+  } catch {
+    return false
+  }
+
+  try {
+    chromeMcpRefreshInFlight = true
+    const child = spawnFn(
+      npmSpec.command,
+      [
+        ...npmSpec.prefixArgs,
+        'install',
+        '--no-audit',
+        '--no-fund',
+        '--no-save',
+        '--prefix',
+        toolsDir,
+        'chrome-devtools-mcp@latest',
+      ],
+      {
+        cwd: toolsDir,
+        env: sanitizeSubprocessEnv(),
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    )
+    const killTimer = setTimeout(() => {
+      try { child.kill('SIGTERM') } catch {}
+    }, 60_000)
+    killTimer.unref?.()
+    const finish = () => {
+      clearTimeout(killTimer)
+      chromeMcpRefreshInFlight = false
+    }
+    child.once?.('exit', finish)
+    child.once?.('error', finish)
+    child.unref?.()
+    return true
+  } catch {
+    chromeMcpRefreshInFlight = false
+    return false
+  }
+}
+
+async function resolveChromeDevtoolsTargetArgs() {
+  const envCdp = process.env.HSOCIAL_CDP_URL?.trim()
+  if (envCdp) {
+    return [`--browserUrl=${envCdp}`, '--no-usage-statistics']
+  }
+  try {
+    const desktop = await resolveAutoConnectCdpUrl()
+    return [`--wsEndpoint=${desktop.wsUrl}`, '--no-usage-statistics']
+  } catch {
+    // Desktop Chrome DevToolsActivePort not yet authorized or remote debugging not yet toggled
+  }
+  if (await isLocalChromeHttpEndpointReady('http://127.0.0.1:9222')) {
+    return ['--browserUrl=http://127.0.0.1:9222', '--no-usage-statistics']
+  }
+  return ['--autoConnect', '--no-usage-statistics']
+}
+
 /**
  * Resolves `chrome-devtools-mcp` arguments strictly targeting the user's REAL open Desktop Google Chrome
  * (NEVER launching a separate headless or blank `hsocial-vault` Chrome window!):
@@ -65,27 +233,29 @@ export function ensureVaultBrowserProfileDir(profile = 'hsocial-vault') {
  * 4. Official `--autoConnect` (connects directly to user's current Chrome once authorized; never spawns a separate Chrome)
  */
 export async function resolveSmartChromeDevtoolsMcpArgs() {
-  const envCdp = process.env.HSOCIAL_CDP_URL?.trim()
-  if (envCdp) {
-    return ['-y', 'chrome-devtools-mcp@latest', `--browserUrl=${envCdp}`, '--no-usage-statistics']
-  }
-  try {
-    const desktop = await resolveAutoConnectCdpUrl()
-    return ['-y', 'chrome-devtools-mcp@latest', `--wsEndpoint=${desktop.wsUrl}`, '--no-usage-statistics']
-  } catch {
-    // Desktop Chrome DevToolsActivePort not yet authorized or remote debugging not yet toggled
-  }
-  if (await isLocalChromeHttpEndpointReady('http://127.0.0.1:9222')) {
-    return ['-y', 'chrome-devtools-mcp@latest', '--browserUrl=http://127.0.0.1:9222', '--no-usage-statistics']
-  }
-  return ['-y', 'chrome-devtools-mcp@latest', '--autoConnect', '--no-usage-statistics']
+  const targetArgs = await resolveChromeDevtoolsTargetArgs()
+  return ['-y', 'chrome-devtools-mcp', ...targetArgs]
 }
 
 export async function resolveWorkspaceRuntime(chromeEnabled = false) {
+  const wsDir = ensureIsolatedAgentWorkspace()
+  if (!chromeEnabled) {
+    return { wsDir, npxBin: null, mcpArgs: [] }
+  }
+  const targetArgs = await resolveChromeDevtoolsTargetArgs()
+  const cached = resolveCachedChromeDevtoolsEntry()
+  maybeScheduleChromeDevtoolsRefresh()
+  if (cached) {
+    return {
+      wsDir,
+      npxBin: cached.command,
+      mcpArgs: [...cached.prefixArgs, ...targetArgs],
+    }
+  }
   return {
-    wsDir: ensureIsolatedAgentWorkspace(),
-    npxBin: chromeEnabled ? resolveAbsoluteNpxBin() : null,
-    mcpArgs: chromeEnabled ? await resolveSmartChromeDevtoolsMcpArgs() : [],
+    wsDir,
+    npxBin: resolveAbsoluteNpxBin(),
+    mcpArgs: ['-y', 'chrome-devtools-mcp', ...targetArgs],
   }
 }
 

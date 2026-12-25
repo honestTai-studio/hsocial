@@ -70,6 +70,28 @@ function normalizeRemoteKind(rawKind) {
   return 'plugin'
 }
 
+const HSOCIAL_AUTHOR_RE = /^hsocial(?:\s|$|官方|official|[-_])/i
+
+export function normalizeMarketplaceOrigin(raw) {
+  const v = cleanStr(raw || '', 24).toLowerCase()
+  if (v === 'hsocial' || v === 'first_party' || v === 'first-party' || v === 'self_official') return 'hsocial'
+  if (v === 'vendor' || v === 'third_party' || v === 'third-party' || v === 'official_vendor' || v === 'partner') return 'vendor'
+  if (v === 'local' || v === 'project' || v === 'custom' || v === 'self' || v === 'user') return 'local'
+  return null
+}
+
+export function inferMarketplaceOrigin({ origin, author, enAuthor, builtin = false, fromRemote = false, sourceUrl = '' } = {}) {
+  const explicit = normalizeMarketplaceOrigin(origin)
+  if (explicit) return explicit
+  if (builtin) return 'hsocial'
+  const a = cleanStr(author || '', 80)
+  const ea = cleanStr(enAuthor || '', 80)
+  if (HSOCIAL_AUTHOR_RE.test(a) || HSOCIAL_AUTHOR_RE.test(ea)) return 'hsocial'
+  if (fromRemote) return 'vendor'
+  if (typeof sourceUrl === 'string' && /^https?:\/\/(?:dl\.)?hsocial\.app\//i.test(sourceUrl.trim())) return 'hsocial'
+  return 'local'
+}
+
 export function compareSemver(a, b) {
   const parse = (v) => {
     const cleaned = String(v || '').trim().replace(/^v/i, '')
@@ -350,26 +372,40 @@ export class MarketplaceManager {
 
       this.remoteItems = rawItems
         .filter((it) => it && typeof it === 'object' && PLUGIN_ID_RE.test(String(it.id || '').toLowerCase()))
-        .map((it) => ({
-          id: String(it.id).toLowerCase(),
-          kind: normalizeRemoteKind(it.kind),
-          category: cleanStr(it.category || 'social', 32),
-          name: cleanStr(it.name || it.id, 60),
-          enName: cleanStr(it.enName || it.name || it.id, 60),
-          author: cleanStr(it.author || parsed?.name || 'hsocial 官方市场', 60),
-          enAuthor: cleanStr(it.enAuthor || it.author || parsed?.name || 'hsocial Marketplace', 60),
-          version: cleanStr(it.version || '1.0.0', 32),
-          description: cleanStr(it.description || '', 300),
-          enDescription: cleanStr(it.enDescription || it.description || '', 300),
-          icon: cleanStr(it.icon || '', 120) || null,
-          featured: Boolean(it.featured),
-          tags: Array.isArray(it.tags) ? it.tags.map((t) => cleanStr(t, 32)).filter(Boolean).slice(0, 8) : [],
-          downloadUrl: resolveDownloadTarget(url, it.downloadUrl || it.archive || ''),
-          sha256: cleanStr(it.sha256 || '', 128) || null,
-          size: typeof it.size === 'number' ? it.size : null,
-          mcpSpec: it.mcpSpec && typeof it.mcpSpec === 'object' ? it.mcpSpec : null,
-          installs: typeof it.installs === 'number' ? it.installs : 0,
-        }))
+        .map((it) => {
+          const kind = normalizeRemoteKind(it.kind)
+          const fallbackAuthor = kind === 'mcp' ? '' : (parsed?.name || 'hsocial 官方市场')
+          const fallbackEnAuthor = kind === 'mcp' ? '' : (parsed?.name || 'hsocial Marketplace')
+          const author = cleanStr(it.author || fallbackAuthor, 60)
+          const enAuthor = cleanStr(it.enAuthor || it.author || fallbackEnAuthor, 60)
+          const origin = inferMarketplaceOrigin({
+            origin: it.origin,
+            author,
+            enAuthor,
+            fromRemote: true,
+          })
+          return {
+            id: String(it.id).toLowerCase(),
+            kind,
+            origin,
+            category: cleanStr(it.category || 'social', 32),
+            name: cleanStr(it.name || it.id, 60),
+            enName: cleanStr(it.enName || it.name || it.id, 60),
+            author: author || (origin === 'hsocial' ? 'hsocial 官方' : 'Official'),
+            enAuthor: enAuthor || author || (origin === 'hsocial' ? 'hsocial Official' : 'Official'),
+            version: cleanStr(it.version || '1.0.0', 32),
+            description: cleanStr(it.description || '', 300),
+            enDescription: cleanStr(it.enDescription || it.description || '', 300),
+            icon: cleanStr(it.icon || '', 120) || null,
+            featured: Boolean(it.featured),
+            tags: Array.isArray(it.tags) ? it.tags.map((t) => cleanStr(t, 32)).filter(Boolean).slice(0, 8) : [],
+            downloadUrl: resolveDownloadTarget(url, it.downloadUrl || it.archive || ''),
+            sha256: cleanStr(it.sha256 || '', 128) || null,
+            size: typeof it.size === 'number' ? it.size : null,
+            mcpSpec: it.mcpSpec && typeof it.mcpSpec === 'object' ? it.mcpSpec : null,
+            installs: typeof it.installs === 'number' ? it.installs : 0,
+          }
+        })
       this.registryStatus = 'connected'
       this.registryError = null
       this.registryName = cleanStr(parsed?.name || (this.state.customRegistryUrl ? '自定义市场源' : 'hsocial 官方市场'), 80)
@@ -399,6 +435,7 @@ export class MarketplaceManager {
     let shaExpected = cleanStr(expectedSha256 || '', 128).toLowerCase()
     const targetId = cleanStr(id || '', 40).toLowerCase()
     let fromRemoteCatalog = false
+    let matchedRemote = null
 
     if (!sourcePathOrUrl && targetId) {
       if (forceRefresh || this.remoteItems.length === 0) {
@@ -410,6 +447,7 @@ export class MarketplaceManager {
       }
       sourcePathOrUrl = remote.downloadUrl
       fromRemoteCatalog = true
+      matchedRemote = remote
       if (!shaExpected && remote.sha256) shaExpected = remote.sha256.toLowerCase()
     }
 
@@ -482,10 +520,18 @@ export class MarketplaceManager {
         throw new Error(`插件包入口文件无效或缺失：${entryRel}`)
       }
 
+      const resolvedOrigin = matchedRemote?.origin || inferMarketplaceOrigin({
+        origin: manifest.origin,
+        author: manifest.author,
+        enAuthor: manifest.enAuthor,
+        fromRemote: fromRemoteCatalog,
+        sourceUrl: /^https?:\/\//i.test(sourcePathOrUrl) ? sourcePathOrUrl : '',
+      })
       const installedManifest = {
         ...manifest,
         id: pluginId,
         kind: 'plugin',
+        origin: resolvedOrigin,
         entry: entryRel,
         enabled: true,
         sha256: actualSha,
@@ -597,6 +643,7 @@ export class MarketplaceManager {
       seen.add(bp.id)
       platforms.push({
         ...bp,
+        origin: 'hsocial',
         installed: true,
         enabled: !disabledBuiltins.has(bp.id),
         hasRemotePackage: false,
@@ -626,9 +673,17 @@ export class MarketplaceManager {
     for (const [id, installed] of this.installedMap.entries()) {
       if (seen.has(id)) continue
       seen.add(id)
+      const origin = inferMarketplaceOrigin({
+        origin: installed.origin,
+        author: installed.author,
+        enAuthor: installed.enAuthor,
+        fromRemote: false,
+        sourceUrl: installed.sourceUrl || '',
+      })
       platforms.push({
         id,
         kind: 'plugin',
+        origin,
         category: cleanStr(installed.category || 'social', 32),
         builtin: false,
         name: installed.name || id,

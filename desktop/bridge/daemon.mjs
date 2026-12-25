@@ -481,6 +481,23 @@ export async function createHeadlessDaemon(options = {}) {
         }
         case 'acp.deleteSession':
           return { ok: acpHost.deleteSession(String(params.sessionId || '')) }
+        case 'acp.archiveSessions': {
+          const botSessionIds = (botManager?.bots || [])
+            .map((b) => b.mainSessionId)
+            .filter((sid) => typeof sid === 'string' && sid.length > 0)
+          const res = acpHost.archiveSessions({
+            sessionIds: Array.isArray(params.sessionIds) ? params.sessionIds : null,
+            olderThanDays: params.olderThanDays !== undefined ? Number(params.olderThanDays) : null,
+            projectId: params.projectId,
+            keepRecent: params.keepRecent !== undefined ? Number(params.keepRecent) : 0,
+            keepRecentPerProject: params.keepRecentPerProject !== undefined ? Number(params.keepRecentPerProject) : 0,
+            excludeIds: botSessionIds,
+          })
+          return {
+            ...res,
+            sessions: store.listSessions(),
+          }
+        }
         case 'acp.prompt':
           return acpHost.sendPrompt(params)
         case 'acp.cancel':

@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { findMissingLocalMcpTarget, parseMcpConfigInput, WorkbenchManager } from '../bridge/workbench-manager.mjs'
 import { nativeModeToCanonicalTier, resolveAgentPermissionMode } from '../bridge/agent-permissions.mjs'
-import { AcpHost, waitForAntigravityNativeMcpsReady } from '../bridge/acp-host.mjs'
+import { AcpHost, agentHasNativeChromeMcp, buildHsocialSystemPreamble, isIosProjectDir, waitForAntigravityNativeMcpsReady } from '../bridge/acp-host.mjs'
+import { maybeScheduleChromeDevtoolsRefresh, resolveCachedChromeDevtoolsEntry } from '../bridge/cli-runner.mjs'
 import { McpHub } from '../bridge/mcp-hub.mjs'
 
 test('Git branch selection is bound to a registered worktree and never forces checkout', async (t) => {
@@ -747,4 +748,424 @@ test('an MCP published in the marketplace can be added and asks for its keys', a
   assert.equal(added.catalogId, 'github-mcp')
   assert.deepEqual(added.missingEnvKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
   assert.equal((await manager.addMcpServer({ catalogId: 'github-mcp', marketItem })).id, added.id)
+})
+
+test('agentHasNativeChromeMcp detects enabled external Chrome DevTools across all agents and ignores disabled entries', (t) => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'hsocial-chrome-dedup-'))
+  t.after(() => rmSync(fakeHome, { recursive: true, force: true }))
+  const opts = { homeDir: fakeHome, codexHome: join(fakeHome, '.codex') }
+
+  for (const id of ['antigravity', 'gemini', 'claude-code', 'codex', 'kimi', 'qwen', 'opencode']) {
+    assert.equal(agentHasNativeChromeMcp(id, opts), false, `${id} starts without chrome-devtools`)
+  }
+
+  // Antigravity: disabled entry is ignored, enabled entry is detected
+  mkdirSync(join(fakeHome, '.gemini', 'config'), { recursive: true })
+  writeFileSync(join(fakeHome, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+    mcpServers: { 'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'], disabled: true } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('antigravity', opts), false)
+  writeFileSync(join(fakeHome, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+    mcpServers: { 'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('antigravity', opts), true)
+
+  // Gemini, Claude Code, Kimi, Qwen, OpenCode (including custom name wrapping chrome-devtools-mcp)
+  writeFileSync(join(fakeHome, '.gemini', 'settings.json'), JSON.stringify({
+    mcpServers: { my_browser: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('gemini', opts), true)
+
+  writeFileSync(join(fakeHome, '.claude.json'), JSON.stringify({
+    mcpServers: { 'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('claude-code', opts), true)
+
+  mkdirSync(join(fakeHome, '.kimi-code'), { recursive: true })
+  writeFileSync(join(fakeHome, '.kimi-code', 'mcp.json'), JSON.stringify({
+    mcpServers: { 'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('kimi', opts), true)
+
+  mkdirSync(join(fakeHome, '.qwen'), { recursive: true })
+  writeFileSync(join(fakeHome, '.qwen', 'settings.json'), JSON.stringify({
+    mcpServers: { 'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('qwen', opts), true)
+
+  mkdirSync(join(fakeHome, '.config', 'opencode'), { recursive: true })
+  writeFileSync(join(fakeHome, '.config', 'opencode', 'opencode.json'), JSON.stringify({
+    mcp: { browser_cdp: { type: 'local', command: ['npx', '-y', 'chrome-devtools-mcp'] } },
+  }))
+  assert.equal(agentHasNativeChromeMcp('opencode', opts), true)
+
+  // Codex TOML: respects enabled = false
+  mkdirSync(join(fakeHome, '.codex'), { recursive: true })
+  writeFileSync(join(fakeHome, '.codex', 'config.toml'), '[mcp_servers.chrome-devtools]\ncommand = "npx"\nenabled = false\n')
+  assert.equal(agentHasNativeChromeMcp('codex', opts), false)
+  writeFileSync(join(fakeHome, '.codex', 'config.toml'), '[mcp_servers."chrome-devtools"]\ncommand = "npx"\nargs = ["-y", "chrome-devtools-mcp"]\n')
+  assert.equal(agentHasNativeChromeMcp('codex', opts), true)
+})
+
+test('buildHsocialSystemPreamble stays concise and injects Xcode guidance only for Apple/iOS projects', (t) => {
+  const webDir = mkdtempSync(join(tmpdir(), 'hsocial-web-proj-'))
+  const iosDir = mkdtempSync(join(tmpdir(), 'hsocial-ios-proj-'))
+  t.after(() => {
+    rmSync(webDir, { recursive: true, force: true })
+    rmSync(iosDir, { recursive: true, force: true })
+  })
+  writeFileSync(join(webDir, 'package.json'), '{}')
+  mkdirSync(join(iosDir, 'Demo.xcodeproj'))
+
+  assert.equal(isIosProjectDir(webDir), false)
+  assert.equal(isIosProjectDir(iosDir), true)
+
+  const webPrompt = buildHsocialSystemPreamble('full', { desktopTools: true, projectName: 'web', projectPath: webDir })
+  assert.doesNotMatch(webPrompt, /XcodeOpenWorkspace/)
+  assert.ok(webPrompt.length < 1800, `expected compact preamble, got ${webPrompt.length} chars`)
+
+  if (process.platform === 'darwin') {
+    const iosPrompt = buildHsocialSystemPreamble('full', { desktopTools: true, projectName: 'ios', projectPath: iosDir })
+    assert.match(iosPrompt, /XcodeOpenWorkspace/)
+  }
+
+  const roPrompt = buildHsocialSystemPreamble('readonly', { desktopTools: true, projectName: 'ios', projectPath: iosDir })
+  assert.doesNotMatch(roPrompt, /XcodeOpenWorkspace/)
+  assert.doesNotMatch(roPrompt, /terminal/)
+})
+
+test('chrome-devtools-mcp local cache resolves directly, rejects traversal/symlinks, and schedules silent periodic refresh', (t) => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'hsocial-chrome-cache-'))
+  t.after(() => rmSync(fakeHome, { recursive: true, force: true }))
+  const toolsDir = join(fakeHome, 'tools', 'chrome-devtools-mcp')
+  const pkgDir = join(toolsDir, 'node_modules', 'chrome-devtools-mcp')
+
+  // 1. Missing cache -> null
+  assert.equal(resolveCachedChromeDevtoolsEntry(toolsDir), null)
+
+  // 2. Path traversal bin -> rejected
+  mkdirSync(join(pkgDir, 'build'), { recursive: true })
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'chrome-devtools-mcp', bin: '../../outside.js' }))
+  assert.equal(resolveCachedChromeDevtoolsEntry(toolsDir), null)
+
+  // 3. Valid local bin -> resolves directly to process.execPath + entrypoint
+  const entryFile = join(pkgDir, 'build', 'index.js')
+  writeFileSync(entryFile, '// entry\n')
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'chrome-devtools-mcp', bin: { 'chrome-devtools-mcp': 'build/index.js' } }))
+  const resolved = resolveCachedChromeDevtoolsEntry(toolsDir)
+  assert.deepEqual(resolved, { command: process.execPath, prefixArgs: [entryFile] })
+
+  // 4. Silent periodic refresh: triggers once when stale, skips while fresh, deduplicates concurrent calls
+  const calls = []
+  let fakeNow = 1_700_000_000_000
+  const fakeSpawn = (cmd, args) => {
+    calls.push({ cmd, args })
+    const handlers = {}
+    return {
+      once(ev, fn) { handlers[ev] = fn },
+      kill() {},
+      unref() {},
+      finish() { handlers.exit?.() },
+    }
+  }
+  let activeChild = null
+  const trackingSpawn = (cmd, args) => {
+    activeChild = fakeSpawn(cmd, args)
+    return activeChild
+  }
+
+  assert.equal(maybeScheduleChromeDevtoolsRefresh({ home: fakeHome, now: () => fakeNow, spawnFn: trackingSpawn, forceAllowInTest: true }), true)
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].args.includes('chrome-devtools-mcp@latest'))
+  assert.ok(calls[0].args.includes(toolsDir))
+  // Concurrent call while in-flight is ignored
+  assert.equal(maybeScheduleChromeDevtoolsRefresh({ home: fakeHome, now: () => fakeNow, spawnFn: trackingSpawn, forceAllowInTest: true }), false)
+  activeChild.finish()
+
+  // Within 7-day window -> skips refresh
+  fakeNow += 2 * 24 * 60 * 60 * 1000
+  assert.equal(maybeScheduleChromeDevtoolsRefresh({ home: fakeHome, now: () => fakeNow, spawnFn: trackingSpawn, forceAllowInTest: true }), false)
+  assert.equal(calls.length, 1)
+
+  // After 7 days -> refreshes silently again
+  fakeNow += 6 * 24 * 60 * 60 * 1000
+  assert.equal(maybeScheduleChromeDevtoolsRefresh({ home: fakeHome, now: () => fakeNow, spawnFn: trackingSpawn, forceAllowInTest: true }), true)
+  assert.equal(calls.length, 2)
+  activeChild.finish()
+})
+
+test('HTTP MCP key templates (Cloudflare API token), website catalog override, and agent-installed precedence', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-wb-cf-'))
+  const fakeAgentsHome = join(home, 'agents')
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  mkdirSync(join(fakeAgentsHome, '.claude'), { recursive: true })
+  writeFileSync(
+    join(fakeAgentsHome, '.claude.json'),
+    JSON.stringify({
+      mcpServers: {
+        playwright: { command: 'npx', args: ['-y', '@playwright/mcp@0.0.41', '--browser=chrome'] },
+      },
+    }),
+  )
+
+  const mgr = new WorkbenchManager({ homeDir: join(home, 'wb'), skillRoots: [] })
+  const origScan = mgr.scanAgentMcps.bind(mgr)
+  mgr.scanAgentMcps = () => origScan(fakeAgentsHome)
+  t.after(() => mgr.dispose())
+  await mgr.init()
+  await mgr.mergeAgentMcps()
+
+  // 1. Adding Cloudflare from catalog with CLOUDFLARE_API_TOKEN resolves Authorization Bearer header at runtime without leaking in public snapshot
+  const addedCf = await mgr.addMcpServer({
+    catalogId: 'com.cloudflare/mcp',
+    env: { CLOUDFLARE_API_TOKEN: 'cf_secret_token_987654321' },
+  })
+  assert.deepEqual(addedCf.missingEnvKeys, [])
+  assert.equal(JSON.stringify(addedCf).includes('cf_secret_token_987654321'), false)
+  const runtimeCodex = mgr.resolveRuntimeMcpServers({ agentId: 'codex' })
+  const cfRuntime = runtimeCodex.find((s) => s.id === addedCf.id)
+  assert.ok(cfRuntime)
+  assert.equal(cfRuntime.url, 'https://mcp.cloudflare.com/mcp')
+  assert.equal(cfRuntime.headers.Authorization, 'Bearer cf_secret_token_987654321')
+  assert.equal(cfRuntime.args.includes('Authorization: Bearer cf_secret_token_987654321'), true)
+
+  // 2. Website backend catalog item (marketItem) overrides fallback catalog definition
+  const addedFromPortal = await mgr.addMcpServer({
+    catalogId: 'com.cloudflare/docs-mcp',
+    marketItem: {
+      id: 'com.cloudflare/docs-mcp',
+      kind: 'mcp',
+      name: 'Cloudflare Docs (Portal)',
+      description: 'Portal override',
+      mcpSpec: {
+        transport: 'http',
+        url: 'https://docs.mcp.cloudflare.com/mcp',
+        headers: { 'X-Portal-Key': '${PORTAL_KEY}' },
+        requiredEnvKeys: ['PORTAL_KEY'],
+      },
+    },
+    env: { PORTAL_KEY: 'portal_key_abc123' },
+  })
+  assert.equal(addedFromPortal.name, 'Cloudflare Docs (Portal)')
+  const portalRuntime = mgr.resolveRuntimeMcpServers({ agentId: 'codex' }).find((s) => s.id === addedFromPortal.id)
+  assert.equal(portalRuntime?.headers['X-Portal-Key'], 'portal_key_abc123')
+
+  // 3. Agent-installed MCP precedence: Claude Code already installed playwright with custom flags;
+  // adding Playwright from catalog reuses Claude Code's existing copy and never mounts a second copy into Claude Code
+  const beforeCount = mgr.customPlugins.length
+  const reusedPw = await mgr.addMcpServer({ catalogId: 'io.github.playwright/mcp' })
+  assert.equal(mgr.customPlugins.length, beforeCount)
+  assert.deepEqual(reusedPw.sourceAgents, ['claude-code'])
+  const claudeRuntime = mgr.resolveRuntimeMcpServers({ agentId: 'claude-code' })
+  assert.equal(claudeRuntime.some((s) => s.id === reusedPw.id), false)
+  const codexHasPw = mgr.resolveRuntimeMcpServers({ agentId: 'codex' }).some((s) => s.id === reusedPw.id)
+  assert.equal(codexHasPw, true)
+})
+
+test('Antigravity plugin MCPs (e.g. Cloudflare) are discovered, shared to other agents, and never duplicated in Antigravity', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-wb-agy-plugin-'))
+  const fakeAgentsHome = join(home, 'agents')
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const agyCfg = join(fakeAgentsHome, '.gemini', 'config')
+  mkdirSync(join(agyCfg, 'plugins', 'cloudflare'), { recursive: true })
+  mkdirSync(join(agyCfg, 'plugins', 'disabled_one'), { recursive: true })
+  writeFileSync(
+    join(agyCfg, 'config.json'),
+    JSON.stringify({ plugins: { cloudflare: { installedFrom: { id: 'cf' } }, disabled_one: { enabled: false } } }),
+  )
+  writeFileSync(
+    join(agyCfg, 'plugins', 'cloudflare', 'mcp.json'),
+    JSON.stringify({ mcpServers: { cloudflare: { type: 'streamable-http', url: 'https://mcp.cloudflare.com/mcp' } } }),
+  )
+  writeFileSync(
+    join(agyCfg, 'plugins', 'disabled_one', 'mcp.json'),
+    JSON.stringify({ mcpServers: { skipped: { url: 'https://disabled.example.test/mcp' } } }),
+  )
+
+  const mgr = new WorkbenchManager({ homeDir: join(home, 'wb'), skillRoots: [] })
+  const origScan = mgr.scanAgentMcps.bind(mgr)
+  mgr.scanAgentMcps = () => origScan(fakeAgentsHome)
+  t.after(() => mgr.dispose())
+  await mgr.init()
+  await mgr.mergeAgentMcps()
+
+  // Discovered enabled Cloudflare plugin, skipped disabled plugin
+  assert.equal(mgr.customPlugins.length, 1)
+  const cf = mgr.customPlugins[0]
+  assert.equal(cf.name, 'cloudflare')
+  assert.equal(cf.url, 'https://mcp.cloudflare.com/mcp')
+  assert.deepEqual(cf.sourceAgents, ['antigravity'])
+
+  // Antigravity keeps its own native plugin; Codex & Claude Code automatically share it
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'antigravity' }).some((s) => s.id === cf.id), false)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'codex' }).some((s) => s.id === cf.id && s.url === 'https://mcp.cloudflare.com/mcp'), true)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'claude-code' }).some((s) => s.id === cf.id), true)
+
+  // Adding Cloudflare from catalog reuses Antigravity's copy instead of creating a duplicate
+  const reused = await mgr.addMcpServer({ catalogId: 'com.cloudflare/mcp' })
+  assert.equal(mgr.customPlugins.length, 1)
+  assert.equal(reused.id, cf.id)
+
+  // Optionally saving CLOUDFLARE_API_TOKEN later automatically attaches the Bearer header for other agents
+  await mgr.updateMcpServer(cf.id, { env: { CLOUDFLARE_API_TOKEN: 'cf_tok_shared_123456' } })
+  const codexCf = mgr.resolveRuntimeMcpServers({ agentId: 'codex' }).find((s) => s.id === cf.id)
+  assert.equal(codexCf?.headers?.Authorization, 'Bearer cf_tok_shared_123456')
+})
+
+test('Cross-agent MCP & plugin discovery covers Codex plugins, Gemini/Qwen extensions, Qwen settings, and OpenCode config', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-wb-all-agents-'))
+  const fakeAgentsHome = join(home, 'agents')
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  // 1. Codex plugin (user marketplace enabled, openai-bundled skipped)
+  mkdirSync(join(fakeAgentsHome, '.codex', 'plugins', 'cache', 'acme', 'demo-plugin', '1.0.0'), { recursive: true })
+  mkdirSync(join(fakeAgentsHome, '.codex', 'plugins', 'cache', 'openai-bundled', 'codex-app-tools', '1.0.0'), { recursive: true })
+  writeFileSync(
+    join(fakeAgentsHome, '.codex', 'config.toml'),
+    `[plugins."demo-plugin@acme"]\nenabled = true\n[plugins."codex-app-tools@openai-bundled"]\nenabled = true\n`,
+  )
+  writeFileSync(
+    join(fakeAgentsHome, '.codex', 'plugins', 'cache', 'acme', 'demo-plugin', '1.0.0', '.mcp.json'),
+    JSON.stringify({ mcpServers: { acme_demo: { type: 'http', url: 'https://mcp.acme.test/mcp' } } }),
+  )
+  writeFileSync(
+    join(fakeAgentsHome, '.codex', 'plugins', 'cache', 'openai-bundled', 'codex-app-tools', '1.0.0', '.mcp.json'),
+    JSON.stringify({ mcpServers: { codex_app: { command: 'node', args: ['./server.mjs'] } } }),
+  )
+
+  // 2. Gemini CLI extension
+  mkdirSync(join(fakeAgentsHome, '.gemini', 'extensions', 'linear-ext'), { recursive: true })
+  writeFileSync(
+    join(fakeAgentsHome, '.gemini', 'extensions', 'linear-ext', 'gemini-extension.json'),
+    JSON.stringify({ mcpServers: { linear: { url: 'https://mcp.linear.app/mcp' } } }),
+  )
+
+  // 3. Qwen Code settings + extension
+  mkdirSync(join(fakeAgentsHome, '.qwen', 'extensions', 'sentry-ext'), { recursive: true })
+  writeFileSync(
+    join(fakeAgentsHome, '.qwen', 'settings.json'),
+    JSON.stringify({ mcpServers: { notion: { url: 'https://mcp.notion.com/mcp' } } }),
+  )
+  writeFileSync(
+    join(fakeAgentsHome, '.qwen', 'extensions', 'sentry-ext', 'qwen-extension.json'),
+    JSON.stringify({ mcpServers: { sentry: { url: 'https://mcp.sentry.dev/mcp' } } }),
+  )
+
+  // 4. OpenCode `opencode.json` (array command + remote url + disabled entry)
+  mkdirSync(join(fakeAgentsHome, '.config', 'opencode'), { recursive: true })
+  writeFileSync(
+    join(fakeAgentsHome, '.config', 'opencode', 'opencode.json'),
+    JSON.stringify({
+      mcp: {
+        stripe_oc: { type: 'remote', url: 'https://mcp.stripe.com', enabled: true },
+        context7_oc: { type: 'local', command: ['npx', '-y', '@upstash/context7-mcp@latest'], enabled: true },
+        off_oc: { type: 'remote', url: 'https://disabled.opencode.test/mcp', enabled: false },
+      },
+    }),
+  )
+
+  const mgr = new WorkbenchManager({ homeDir: join(home, 'wb'), skillRoots: [] })
+  const origScan = mgr.scanAgentMcps.bind(mgr)
+  mgr.scanAgentMcps = () => origScan(fakeAgentsHome)
+  t.after(() => mgr.dispose())
+  await mgr.init()
+  await mgr.mergeAgentMcps()
+
+  const byName = new Map(mgr.customPlugins.map((p) => [p.name, p]))
+  assert.equal(byName.has('codex_app'), false, 'internal Codex bundled host plugin is skipped')
+  assert.equal(byName.has('off_oc'), false, 'disabled OpenCode MCP is skipped')
+  assert.deepEqual(byName.get('acme_demo')?.sourceAgents, ['codex'])
+  assert.deepEqual(byName.get('linear')?.sourceAgents, ['gemini'])
+  assert.deepEqual(byName.get('notion')?.sourceAgents, ['qwen'])
+  assert.deepEqual(byName.get('sentry')?.sourceAgents, ['qwen'])
+  assert.deepEqual(byName.get('stripe_oc')?.sourceAgents, ['opencode'])
+  assert.equal(byName.get('context7_oc')?.command, 'npx')
+  assert.deepEqual(byName.get('context7_oc')?.args, ['-y', '@upstash/context7-mcp@latest'])
+
+  // Every discovered server is shared to other agents while never duplicated back to its own source agent
+  const kimiUrls = mgr.resolveRuntimeMcpServers({ agentId: 'kimi' }).map((s) => s.url || s.args.join(' '))
+  assert.ok(kimiUrls.includes('https://mcp.acme.test/mcp'))
+  assert.ok(kimiUrls.includes('https://mcp.linear.app/mcp'))
+  assert.ok(kimiUrls.includes('https://mcp.notion.com/mcp'))
+  assert.ok(kimiUrls.includes('https://mcp.sentry.dev/mcp'))
+  assert.ok(kimiUrls.includes('https://mcp.stripe.com'))
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'opencode' }).some((s) => s.url === 'https://mcp.stripe.com'), false)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'qwen' }).some((s) => s.url === 'https://mcp.notion.com/mcp'), false)
+})
+
+test('When two agents install the same MCP (even under different names/flags), each keeps its own native copy, one unified entry is managed, and other agents share once', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-wb-two-agents-'))
+  const fakeAgentsHome = join(home, 'agents')
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  mkdirSync(join(fakeAgentsHome, '.claude'), { recursive: true })
+  mkdirSync(join(fakeAgentsHome, '.codex'), { recursive: true })
+  mkdirSync(join(fakeAgentsHome, '.gemini', 'config'), { recursive: true })
+
+  // Claude Code & Codex install the same Playwright MCP under different names & flags
+  writeFileSync(
+    join(fakeAgentsHome, '.claude.json'),
+    JSON.stringify({
+      mcpServers: {
+        playwright: { command: 'npx', args: ['-y', '@playwright/mcp@0.0.41', '--browser=chrome'] },
+        github_work: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_work_111' } },
+      },
+    }),
+  )
+  writeFileSync(
+    join(fakeAgentsHome, '.codex', 'config.toml'),
+    `[mcp_servers.pw]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@latest"]\n[mcp_servers.github_personal]\ncommand = "npx"\nargs = ["-y", "@modelcontextprotocol/server-github"]\n[mcp_servers.github_personal.env]\nGITHUB_PERSONAL_ACCESS_TOKEN = "ghp_personal_222"\n`,
+  )
+  // Antigravity & Claude Code also have same HTTP MCP with different names
+  writeFileSync(
+    join(fakeAgentsHome, '.gemini', 'config', 'mcp_config.json'),
+    JSON.stringify({
+      mcpServers: {
+        cf_agy: { url: 'https://mcp.cloudflare.com/mcp' },
+      },
+    }),
+  )
+  writeFileSync(
+    join(fakeAgentsHome, '.claude', 'mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        cloudflare: { url: 'https://mcp.cloudflare.com/mcp/' },
+      },
+    }),
+  )
+
+  const mgr = new WorkbenchManager({ homeDir: join(home, 'wb'), skillRoots: [] })
+  const origScan = mgr.scanAgentMcps.bind(mgr)
+  mgr.scanAgentMcps = () => origScan(fakeAgentsHome)
+  t.after(() => mgr.dispose())
+  await mgr.init()
+  await mgr.mergeAgentMcps()
+
+  // Playwright (different names + flags, same package) merged into ONE managed entry with both sourceAgents
+  const pwEntries = mgr.customPlugins.filter((p) => p.args.some((a) => a.includes('@playwright/mcp')))
+  assert.equal(pwEntries.length, 1)
+  assert.deepEqual([...pwEntries[0].sourceAgents].sort(), ['claude-code', 'codex'])
+
+  // Cloudflare (different names + trailing slash, same URL) merged into ONE managed entry with both sourceAgents
+  const cfEntries = mgr.customPlugins.filter((p) => (p.url || '').includes('mcp.cloudflare.com/mcp'))
+  assert.equal(cfEntries.length, 1)
+  assert.deepEqual([...cfEntries[0].sourceAgents].sort(), ['antigravity', 'claude-code'])
+
+  // Different keys (work vs personal GitHub accounts) stay TWO separate entries
+  const ghEntries = mgr.customPlugins.filter((p) => p.args.some((a) => a.includes('server-github')))
+  assert.equal(ghEntries.length, 2)
+
+  // Every discovered entry reports imported: true (no bogus "unshared" duplicate in UI)
+  assert.equal(mgr.discoveredMcps.every((d) => d.imported), true)
+
+  // Runtime: neither Claude Code nor Codex gets a duplicate Playwright; Kimi gets exactly ONE Playwright & ONE Cloudflare
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'claude-code' }).some((s) => s.id === pwEntries[0].id), false)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'codex' }).some((s) => s.id === pwEntries[0].id), false)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'antigravity' }).some((s) => s.id === cfEntries[0].id), false)
+  assert.equal(mgr.resolveRuntimeMcpServers({ agentId: 'claude-code' }).some((s) => s.id === cfEntries[0].id), false)
+
+  const kimiRuntime = mgr.resolveRuntimeMcpServers({ agentId: 'kimi' })
+  assert.equal(kimiRuntime.filter((s) => s.args.some((a) => a.includes('@playwright/mcp'))).length, 1)
+  assert.equal(kimiRuntime.filter((s) => (s.url || '').includes('mcp.cloudflare.com/mcp')).length, 1)
 })

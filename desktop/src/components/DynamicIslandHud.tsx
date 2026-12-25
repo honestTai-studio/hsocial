@@ -12,15 +12,27 @@ interface IslandGeometry {
   topInset: number
 }
 
-const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
-const ANIM_MS = 240
+const SPRING_OPEN = 'cubic-bezier(0.2, 1.06, 0.32, 1)'
+const SPRING_CLOSE = 'cubic-bezier(0.32, 0.72, 0, 1)'
+const OPEN_MS = 280
+const CLOSE_MS = 220
 const OPEN_WIDTH = 420
+/** Brief hover-enter dwell prevents accidental pops when sweeping across the top edge. */
+const HOVER_OPEN_MS = 70
+/** Leave grace prevents abrupt collapse when sliding down toward buttons or grazing the edge. */
+const HOVER_CLOSE_MS = 160
 /** After the card changes, ignore clicks briefly so a double click never lands on the next request. */
 const SETTLE_MS = 600
 
+function evenPx(n: number): number {
+  const r = Math.round(n)
+  return r % 2 === 0 ? r : r + 1
+}
+
 /**
- * Drawn inside the native island window, flush with the top edge of the notch screen. This page
- * owns the window size: it grows the window before animating out and shrinks it afterwards.
+ * Drawn inside a fixed-size transparent native canvas anchored to the notch screen.
+ * The native NSWindow never resizes on hover/expand/collapse; `island_resize` only updates
+ * the interactive click-through hit region while CSS handles the entire morph smoothly.
  */
 export function DynamicIslandHud() {
   const [state, setState] = useState<IslandPayload | null>(null)
@@ -31,14 +43,17 @@ export function DynamicIslandHud() {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [settled, setSettled] = useState(true)
   const [bodyHeight, setBodyHeight] = useState(0)
+  const [mountedBody, setMountedBody] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   const busyRef = useRef<string | null>(null)
   busyRef.current = busyId
   const seen = useRef<Set<string>>(new Set())
   const announcedDriveRef = useRef<Set<string>>(new Set())
   const closeTimer = useRef(0)
+  const hoverTimer = useRef(0)
   const hoveredRef = useRef(false)
   hoveredRef.current = hovered
+  const openRef = useRef(false)
 
   useEffect(() => {
     document.documentElement.classList.add('hs-island')
@@ -56,10 +71,22 @@ export function DynamicIslandHud() {
     on<IslandPayload>('hsocial:island-state', setState)
     on<IslandGeometry>('hsocial:island-geometry', (g) =>
       setGeo((cur) => (cur.notch === g.notch && cur.notchWidth === g.notchWidth && cur.topInset === g.topInset ? cur : g)))
-    // The island never becomes the key window, where web views don't report hover. Native code does.
-    on<boolean>('hsocial:island-hover', setHovered)
+    // Native pointer watcher drives hover because the non-key island ignores mouse events outside its pill.
+    on<boolean>('hsocial:island-hover', (inside) => {
+      window.clearTimeout(hoverTimer.current)
+      if (inside) {
+        if (hoveredRef.current || openRef.current) {
+          setHovered(true)
+        } else {
+          hoverTimer.current = window.setTimeout(() => setHovered(true), HOVER_OPEN_MS)
+        }
+      } else {
+        hoverTimer.current = window.setTimeout(() => setHovered(false), HOVER_CLOSE_MS)
+      }
+    })
     return () => {
       active = false
+      window.clearTimeout(hoverTimer.current)
       offs.forEach((off) => off())
     }
   }, [])
@@ -109,32 +136,64 @@ export function DynamicIslandHud() {
     if (notice) setBusyId((cur) => (cur === notice.id ? null : cur))
   }, [notice])
 
+  const visible = Boolean(state?.visible) && geo.notch
   const strip = Math.max(28, Math.round(geo.topInset))
-  const open = hovered || (Boolean(item) && item?.id === timedOpenId)
-  const w = open ? OPEN_WIDTH : Math.round(geo.notchWidth + 170)
-  const h = open ? Math.ceil(strip + bodyHeight) : strip
+  const closedWidth = evenPx(geo.notchWidth + 170)
+  const open = visible && (hovered || (Boolean(item) && item?.id === timedOpenId))
+  openRef.current = open
+  // Keep body mounted throughout the collapse animation so content fades smoothly instead of popping out.
+  const renderBody = open || mountedBody
+
+  useEffect(() => {
+    if (open) {
+      setMountedBody(true)
+      return
+    }
+    if (!mountedBody) return
+    const timer = window.setTimeout(() => setMountedBody(false), CLOSE_MS + 60)
+    return () => window.clearTimeout(timer)
+  }, [open, mountedBody])
+
+  useEffect(() => {
+    if (visible) return
+    window.clearTimeout(hoverTimer.current)
+    setHovered(false)
+    setMountedBody(false)
+  }, [visible])
 
   useLayoutEffect(() => {
     const el = bodyRef.current
     if (!el) return
-    const measure = () => setBodyHeight(el.offsetHeight)
+    const measure = () => {
+      const next = Math.ceil(el.offsetHeight)
+      if (next > 0) setBodyHeight((cur) => (cur === next ? cur : next))
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [open, state?.visible, geo.notch])
+  }, [renderBody, visible, item?.id])
 
-  // Window size follows the shape: grow first, shrink after the animation.
+  const w = open ? OPEN_WIDTH : closedWidth
+  const h = open ? Math.ceil(strip + bodyHeight) : strip
+
+  // Immediately sync the interactive hit region inside the fixed-size canvas (never resizes NSWindow).
+  // On the very first visible frame, wait one rAF so WebKit paints before native orderFrontRegardless.
   const lastSize = useRef<[number, number]>([0, 0])
-  const visible = Boolean(state?.visible) && geo.notch
   useEffect(() => {
-    if (!visible) return
+    if (!visible) {
+      lastSize.current = [0, 0]
+      return
+    }
     const [pw, ph] = lastSize.current
+    if (pw === w && ph === h) return
     lastSize.current = [w, h]
-    const timer = window.setTimeout(() => {
-      void invoke('island_resize', { width: Math.max(w, 1), height: Math.max(h, 1) }).catch(() => {})
-    }, w >= pw && h >= ph ? 0 : ANIM_MS)
-    return () => window.clearTimeout(timer)
+    const sync = () => void invoke('island_resize', { width: Math.max(w, 1), height: Math.max(h, 1) }).catch(() => {})
+    if (pw === 0 && ph === 0) {
+      const raf = window.requestAnimationFrame(sync)
+      return () => window.cancelAnimationFrame(raf)
+    }
+    sync()
   }, [w, h, visible])
 
   if (!state || !visible) return null
@@ -174,59 +233,132 @@ export function DynamicIslandHud() {
           : <><Dot />{t('操作中', 'In use')}</>
         : <span className="font-semibold text-[#5fdd93]">{t('完成', 'Done')}</span>
 
+  const morphMs = open ? OPEN_MS : CLOSE_MS
+  const morphEase = open ? SPRING_OPEN : SPRING_CLOSE
+  const earSize = open ? 12 : 8
+
   return (
     <div
       className="flex h-screen w-screen select-none justify-center"
       style={{ alignItems: 'flex-start' }}
     >
       <div
-        role="region"
-        aria-label="hsocial"
-        className="overflow-hidden text-[#f4f4f6]"
+        className="relative"
+        onMouseDown={() => {
+          if (!open) {
+            window.clearTimeout(hoverTimer.current)
+            setHovered(true)
+          }
+        }}
         style={{
           width: w,
           height: h,
-          background: '#000',
-          borderRadius: open ? '0 0 24px 24px' : '0 0 14px 14px',
-          transition: `width ${ANIM_MS}ms ${EASE}, height ${ANIM_MS}ms ${EASE}, border-radius ${ANIM_MS}ms ${EASE}`,
+          transform: 'translateZ(0)',
+          willChange: 'width, height',
+          transition: `width ${morphMs}ms ${morphEase}, height ${morphMs}ms ${morphEase}`,
         }}
       >
-        {/* The middle stays empty behind the camera housing. */}
-        <div className="flex items-center justify-between text-[12px]" style={{ height: strip }}>
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 pl-3">
-            <AgentMark agentId={lead?.agentId || 'codex'} size={14} />
-            {open && <span className="truncate">{item ? item.agentName : t(`${state.runningCount} 个在运行`, `${state.runningCount} running`)}</span>}
-          </span>
-          <span className="shrink-0" style={{ width: geo.notchWidth }} />
-          <span className="tabular flex min-w-0 flex-1 items-center justify-end gap-1.5 whitespace-nowrap pr-3">
-            {open && items.length > 1 ? (
-              <span className="flex items-center text-[#b4b4bd]">
-                <Pager label={t('上一件', 'Previous')} onClick={() => step(-1)}><ChevronLeft size={13} /></Pager>
-                {index + 1}/{items.length}
-                <Pager label={t('下一件', 'Next')} onClick={() => step(1)}><ChevronRight size={13} /></Pager>
-              </span>
-            ) : statusText}
-          </span>
-        </div>
+        <NotchEar side="left" size={earSize} ms={morphMs} ease={morphEase} />
+        <NotchEar side="right" size={earSize} ms={morphMs} ease={morphEase} />
 
-        {open && (
-          <div ref={bodyRef} className="px-4 pt-1 pb-3.5" style={{ width: OPEN_WIDTH }}>
-            {item ? (
-              <Card
-                key={item.id}
-                item={item}
-                t={t}
-                disabled={!settled || busyId === item.id}
-                notice={notice?.id === item.id ? notice.text : ''}
-                act={act}
-              />
-            ) : (
-              <Runs state={state} t={t} onOpen={(run) => send({ type: 'focus', sessionId: run.sessionId, hostId: run.hostId, focusMain: true })} />
-            )}
+        <div
+          role="region"
+          aria-label="hsocial"
+          className="flex h-full w-full flex-col items-center overflow-hidden text-[#f4f4f6]"
+          style={{
+            background: '#000',
+            borderRadius: open ? '0 0 24px 24px' : '0 0 14px 14px',
+            boxShadow: open
+              ? '0 14px 36px -6px rgba(0, 0, 0, 0.52), inset 0 -0.5px 0 rgba(255, 255, 255, 0.08)'
+              : '0 0 0 0 rgba(0, 0, 0, 0)',
+            willChange: 'border-radius, box-shadow',
+            transition: `border-radius ${morphMs}ms ${morphEase}, box-shadow ${morphMs}ms ease-out`,
+          }}
+        >
+          {/* The middle stays empty behind the camera housing. */}
+          <div className="flex w-full shrink-0 items-center justify-between text-[12px]" style={{ height: strip }}>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 pl-3">
+              <AgentMark agentId={lead?.agentId || 'codex'} size={14} />
+              <span
+                className="truncate"
+                style={{
+                  opacity: open ? 1 : 0,
+                  maxWidth: open ? 120 : 0,
+                  transition: open
+                    ? 'opacity 180ms ease-out 50ms, max-width 220ms ease-out'
+                    : 'opacity 110ms ease-out, max-width 180ms ease-out',
+                }}
+              >
+                {item ? item.agentName : t(`${state.runningCount} 个在运行`, `${state.runningCount} running`)}
+              </span>
+            </span>
+            <span className="shrink-0" style={{ width: geo.notchWidth }} />
+            <span className="tabular flex min-w-0 flex-1 items-center justify-end gap-1.5 whitespace-nowrap pr-3">
+              {open && items.length > 1 ? (
+                <span className="flex items-center text-[#b4b4bd]">
+                  <Pager label={t('上一件', 'Previous')} onClick={() => step(-1)}><ChevronLeft size={13} /></Pager>
+                  {index + 1}/{items.length}
+                  <Pager label={t('下一件', 'Next')} onClick={() => step(1)}><ChevronRight size={13} /></Pager>
+                </span>
+              ) : statusText}
+            </span>
           </div>
-        )}
+
+          {renderBody && (
+            <div
+              ref={bodyRef}
+              className="shrink-0 px-4 pt-1 pb-3.5"
+              style={{
+                width: OPEN_WIDTH,
+                opacity: open ? 1 : 0,
+                transform: open ? 'translateY(0px) scale(1)' : 'translateY(-6px) scale(0.96)',
+                transformOrigin: 'top center',
+                pointerEvents: open ? 'auto' : 'none',
+                transition: open
+                  ? `opacity 200ms ease-out 45ms, transform ${OPEN_MS}ms ${SPRING_OPEN}`
+                  : `opacity 120ms ease-out, transform 170ms ${SPRING_CLOSE}`,
+              }}
+            >
+              {item ? (
+                <Card
+                  key={item.id}
+                  item={item}
+                  t={t}
+                  disabled={!settled || busyId === item.id}
+                  notice={notice?.id === item.id ? notice.text : ''}
+                  act={act}
+                />
+              ) : (
+                <Runs state={state} t={t} onOpen={(run) => send({ type: 'focus', sessionId: run.sessionId, hostId: run.hostId, focusMain: true })} />
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
+  )
+}
+
+function NotchEar({ side, size, ms, ease }: { side: 'left' | 'right'; size: number; ms: number; ease: string }) {
+  const isLeft = side === 'left'
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 13 12"
+      preserveAspectRatio="none"
+      className="pointer-events-none absolute top-0"
+      style={{
+        width: size + 1,
+        height: size,
+        ...(isLeft ? { right: 'calc(100% - 1px)' } : { left: 'calc(100% - 1px)' }),
+        transition: `width ${ms}ms ${ease}, height ${ms}ms ${ease}`,
+      }}
+    >
+      <path
+        fill="#000"
+        d={isLeft ? 'M 0 0 L 13 0 L 13 12 L 12 12 A 12 12 0 0 0 0 0 Z' : 'M 0 0 L 13 0 A 12 12 0 0 0 1 12 L 0 12 Z'}
+      />
+    </svg>
   )
 }
 

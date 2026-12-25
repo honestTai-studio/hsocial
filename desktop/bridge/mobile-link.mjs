@@ -148,6 +148,7 @@ const MOBILE_PASSTHROUGH = new Set([
   'acp.getSession',
   'acp.createSession',
   'acp.updateSession',
+  'acp.archiveSessions',
   'acp.deleteSession',
   'acp.prompt',
   'acp.cancel',
@@ -196,6 +197,7 @@ const PEER_PROXY_ALLOWLIST = new Set([
   'acp.getSession',
   'acp.createSession',
   'acp.updateSession',
+  'acp.archiveSessions',
   'acp.deleteSession',
   'acp.prompt',
   'acp.cancel',
@@ -230,6 +232,7 @@ const READONLY_FORBIDDEN_METHODS = new Set([
   'projects.gitSwitch',
   'projects.gitReview',
   'acp.updateSession',
+  'acp.archiveSessions',
   'acp.deleteSession',
   'acp.cancel',
   'acp.dequeue',
@@ -490,6 +493,9 @@ export function digestSession(session, running) {
     modelId: session.modelId,
     effort: session.effort ?? null,
     permissionMode: session.permissionMode || 'readonly',
+    ...(session.pinned === true ? { pinned: true } : {}),
+    ...(session.archived === true ? { archived: true, archivedAt: session.archivedAt || session.updatedAt || session.createdAt } : {}),
+    ...(session.recovered === true ? { recovered: true } : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     entryCount: entries.length,
@@ -2858,16 +2864,25 @@ export class MobileLink {
       case 'mobile.sessions': {
         const seq = this.eventSeq
         const epoch = this.streamEpoch
+        const prioritize = (items) =>
+          [...items]
+            .sort((a, b) => {
+              const aa = a?.archived ? 1 : 0
+              const ba = b?.archived ? 1 : 0
+              if (aa !== ba) return aa - ba
+              return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''))
+            })
+            .slice(0, 500)
         if (this.readSessionsSnapshot) {
           const snap = await this.readSessionsSnapshot()
           const active = new Set(snap?.activeSessionIds || [])
-          const sessions = (snap?.sessions || []).slice(0, 200).map((s) => digestSession(s, active.has(s.id)))
+          const sessions = prioritize(snap?.sessions || []).map((s) => digestSession(s, active.has(s.id)))
           return { epoch, seq, sessions }
         }
         const list = await this.dispatch('acp.sessions', {})
         const active = new Set(list?.activeSessionIds || [])
         const sessions = []
-        for (const s of (list?.sessions || []).slice(0, 200)) {
+        for (const s of prioritize(list?.sessions || [])) {
           const full = await this.dispatch('acp.getSession', { sessionId: s.id }).catch(() => null)
           sessions.push(digestSession(full?.session || { ...s, entries: [] }, active.has(s.id)))
         }

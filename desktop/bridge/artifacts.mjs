@@ -13,11 +13,7 @@ const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 
 /** Always in the system prompt, so keep it short. The full guide is read on demand. */
 export const ARTIFACT_RULES = [
-  '- **Artifact（可视化成品）**：凡是给人看或直接使用的成品，包括网页、界面设计稿、原型、看板、图表、图解、报告、方案和演示文稿，都做成 Artifact，不要只在回复里贴代码或长文。用户说「做个 Artifact」「设计一下」「出个页面」时同样如此。',
-  '  1. 动手前调用 `workbench_agents` 的 `publish_artifact`（`action: "guide"`）读取设计规范，每个会话读一次即可。你自带的同类工具或技能（例如 `Artifact`、`artifact-design`）在这里不可用，不要尝试。',
-  '  2. 网页和设计稿写成单个自包含的 `exports/<英文短名>.html`，其他格式按用户要求保存到 `exports/`。',
-  '  3. 调用 `publish_artifact`（`action: "publish"`，`path`，`title`），成品会显示在本对话的右侧预览。修改时编辑原文件并用同一路径再次发布，不要另存副本。',
-  '  修改项目源码、简短问答和命令输出不需要 Artifact。',
+  '- **Artifact**：面向展示/使用的网页、设计稿、看板、图表、报告或演示文稿做成 Artifact（修改源码、简短问答和命令输出不需要）：先调 `workbench_agents.publish_artifact`（`action: "guide"`，每会话一次），网页写成单文件 `exports/<英文短名>.html`，再用 `action: "publish"` 发布到右侧预览（修改原路径重发）。勿用内置同名 Artifact 技能。',
 ].join('\n')
 
 export const DEFAULT_ARTIFACT_GUIDE = `# Artifact 设计规范
