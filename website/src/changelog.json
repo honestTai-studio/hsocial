@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.7.5",
+    "date": "2026-12-26",
+    "title": "统一跨设备定时任务 · hsocial:// 一键导入供应商 · 实时内存监控 · 全屏预览",
+    "enTitle": "Unified Cross-Device Scheduler · hsocial:// Provider Deep-Link · Live Memory Monitor · Full-Screen Previews",
+    "summary": "新增本机与 7×24 Linux 节点统一「定时任务」调度引擎、安全脱敏的 hsocial:// 一键导入供应商、顶栏实时内存与进程监控弹窗、Artifact 全屏与聊天内联图片预览，以及与官网同步的双语应用内更新日志。",
+    "enSummary": "Introduces a unified cross-device Scheduler across desktop and 24/7 Linux nodes, secret-free hsocial:// provider deep-link import, live system memory & process telemetry, full-screen Artifact & inline chat image previews, and a bilingual in-app changelog synced with hsocial.app.",
+    "items": [
+      "全新「定时任务」调度引擎（桌面端 + 7×24 Linux 节点）：支持 Cron、间隔（可配活跃时段窗口）与单次定时，覆盖 AI 会话、个人助理与零 Token Shell 巡检（支持异常时自动升级给 AI），联动灵动岛并支持对话内让智能体直接创建",
+      "支持 hsocial://（兼容 ccswitch://）一键导入模型供应商：三端注册协议并接入单实例接管，原始链接仅经 Rust→Bridge 私有管道脱敏预览，绝不广播到 WebView，支持测速选模型并推送到本机或远端已配对设备；内置 HRouter 预设",
+      "顶部栏新增「内存与性能」实时监控胶囊与弹窗：跨 macOS / Windows / Linux 展示物理内存分布、Swap、实时趋势与 hsocial 自身进程拆解（Tauri、Bridge V8 堆、AI 智能体、终端、浏览器与 MCP），支持一键复制 Markdown 排查快照",
+      "会话体验升级：Artifact 卡片支持实时进度与点击全屏查看（按 Esc 返回对话）；图片附件与回复中引用的本地图片直接内联展示，大图自动缩略图",
+      "内置浏览器与外链路由修复：macOS 原生 AppKit 与 Windows ShellExecuteW 精准把点击外链交回日常主浏览器（不再误开进自动化/无头 Chrome）；自动清理孤儿无头浏览器进程并完善无桌面 Linux 自动无头与 XDG_CONFIG_HOME 兼容",
+      "软件更新面板与官网共用双语更新日志源，中文界面展示中文、英文界面展示英文；优化崩溃反馈弹窗输入流畅度与长中文 GitHub Issue 链接安全截断"
+    ],
+    "enItems": [
+      "Unified cross-device Scheduler across macOS, Windows, and 24/7 headless Linux nodes supporting Cron, interval (with active windows), and one-shot triggers for AI sessions, personal assistants, and zero-token shell checks (with conditional AI escalation) plus Dynamic Island integration and agent-driven creation",
+      "Secret-free hsocial:// (and ccswitch://) provider deep-link import with OS scheme registration and single-instance takeover: raw links stay on private Rust→Bridge IPC and render redacted in ProviderDeepLinkModal for local or paired remote hosts, alongside the built-in HRouter preset",
+      "Live System Memory & Performance popover in the top bar and Settings across macOS, Windows, and Linux showing RAM breakdown, swap, live trends, and hsocial process footprint (Tauri, Bridge V8 heap, agents, terminals, browser, MCP) with one-click Markdown snapshot export",
+      "Full-screen Artifact viewer with live generation cards (Esc to return to chat) and inline rendering for attached & reply-referenced local images with streaming thumbnails",
+      "Native macOS AppKit and Windows ShellExecuteW external-link handoff avoids hijacking or opening links in running automation/headless Chrome windows; improved workspace browser mode picker, Linux headless/XDG_CONFIG_HOME handling, and orphan browser cleanup",
+      "In-app Updater & Changelog now shares curated bilingual release notes with hsocial.app and follows the active UI language (ZH/EN), alongside faster cached crash previews and safe Unicode truncation for GitHub Issue links"
+    ]
+  },
+  {
     "version": "0.7.4",
     "date": "2026-12-25",
     "title": "市场插件自动更新 · 对话外链直达 · macOS 灵动岛视觉精修",

@@ -134,7 +134,7 @@
   const initialLoadedPlugins = Object.fromEntries(initialOfficialMarketplace.map((it) => [it.id, true]));
 
   const state = {
-    version: DATA.version || '0.7.4',
+    version: DATA.version || '0.7.5',
     releaseDate: '',
     repo: DATA.repo || 'honestTai/hsocial',
     github: DATA.github || {},

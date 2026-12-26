@@ -3,6 +3,21 @@
 All notable changes to **hsocial** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.5] - 2026-12-26
+
+### Added
+- **Unified cross-platform Scheduler (`SchedulesView`, `SchedulerService`)**: Schedule Cron, interval (with optional active time windows), and one-shot jobs across macOS, Windows, and 24/7 headless Linux nodes (`daemon.mjs`). Supports AI session, personal assistant (`bot_task`), and zero-token shell command executors with conditional AI escalation, Dynamic Island status integration, run history, failure circuit-breaker alerts, and natural-language scheduling via the built-in `schedule` MCP tool.
+- **Secret-free `hsocial://` provider deep-link import (with `ccswitch://` compatibility)**: Registered the `hsocial://` custom URL scheme across macOS, Windows, and Linux with single-instance takeover (`tauri-plugin-single-instance`). Incoming URLs are staged directly over private Rust→Bridge stdio IPC (never broadcast to WebViews) and previewed redacted in `ProviderDeepLinkModal` with connectivity testing, model auto-pick, and target-device selection (local or paired remote hosts), plus a manual paste-link entry in `ProvidersPage`.
+- **Live System Memory & Process Footprint Telemetry (`SystemMemoryPopover`)**: Added a top-bar memory pill, Command Palette shortcut, and Settings performance panel showing physical RAM breakdown, Swap, live trend charts, remote-device switching, and hsocial process breakdown (Tauri, Bridge V8 heap, AI agents, terminals, browser, MCP) across macOS (`vm_stat`), Linux (`/proc/meminfo`), and Windows (`tasklist`), with one-click Markdown diagnostic snapshot copy.
+- **Full-screen Artifact preview & inline chat images (`SessionPreviews`)**: Artifact cards display live generation progress and open into a full-screen viewer (`Esc` to return to chat); attached images and local images referenced in replies render inline with thumbnail streaming support for large images.
+- **3-tier Marketplace, cross-agent MCP hub & split session storage**: Upgraded marketplace source organization, machine-wide cross-agent MCP hub management, split session persistence, and added the built-in HRouter provider preset.
+- **Website-synced bilingual in-app Changelog**: `UpdatePanel` and `UpdateModal` now share curated Chinese/English release notes (`website/src/changelog.json`) with the official website and switch automatically with the desktop UI language, with bilingual signed-note fallback and strict XSS-safe text rendering.
+
+### Fixed
+- **External link handoff on macOS & Windows**: Native AppKit handoff on macOS avoids routing clicked external URLs into running `--headless` or `--user-data-dir=` automation browsers (keeping your primary Chrome active); Windows now uses `ShellExecuteW` directly without `cmd.exe` truncation or console flash.
+- **Embedded browser & core BrowserManager lifecycle**: Improved auto/shared-Chrome/isolated-window mode selection (`BrowserPane`), automatic Linux headless detection (`DISPLAY`/`WAYLAND_DISPLAY`) and `XDG_CONFIG_HOME` Chrome path support, orphan headless browser reaping, and fast process-tree shutdown across macOS, Windows (`taskkill`), and Linux.
+- **Bug feedback modal performance & URL length safety**: Cached sanitized crash logs during typing, asynchronously probed `gh` CLI login without blocking browser submission, and safely truncated long Chinese GitHub Issue URLs at code-point boundaries while preserving the full clipboard copy.
+
 ## [0.7.4] - 2026-12-25
 
 ### Added

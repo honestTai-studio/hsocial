@@ -180,13 +180,13 @@ flowchart TB
 
 ## 📦 最新版本与下载
 
-**当前开源版本：[`v0.7.2`](CHANGELOG.md#072---2026-12-25)** —— 桌面端安装包**内置独立 Node.js + npm/npx 运行时**（开箱免装 Node，同时优先尊重本机已有 Node 环境），新增**应用内崩溃诊断与脱敏一键反馈 GitHub Issue**、全新**用量分析与分页会话账本**、**模型供应商升级（行内 OAuth 额度条、CC Switch 选择性预览导入）**、**Codex 快速模式（`serviceTier`）**，并修复 Finder 启动下反重力（`agy`）额度与 `gh` CLI 的路径探测；完整包含 **Windows 原生 Rust 硬件远程桌面被控端**、**云端常驻个人助理**、**全设备 Mesh 组网**与**双语安装包**。
+**当前开源版本：[`v0.7.5`](CHANGELOG.md#075---2026-12-26)** —— 新增**跨设备统一「定时任务」调度引擎**（支持 macOS / Windows 与 7×24 Linux 节点上的 Cron / 间隔 / 单次任务，覆盖 AI 会话、个人助理与零 Token Shell 巡检）、**安全脱敏 `hsocial://` 一键导入供应商**（兼容 `ccswitch://` 并内置 HRouter 预设）、**顶栏实时内存与进程监控弹窗**、**Artifact 全屏查看与聊天内联图片预览**、**macOS / Windows 原生外链路由修复**（不再误开进自动化 Chrome）以及**与官网同步的双语应用内更新日志**；完整包含 **内置独立 Node.js v24**、**市场插件后台自动更新**、**4K/60fps 硬件远程桌面**与**全设备 Mesh 组网**。
 
 | 平台 | 安装包 / 部署方式 | 下载入口 |
 | --- | --- | --- |
-| **macOS（Apple Silicon M 系列）** | `hsocial_0.7.2_macos_aarch64.dmg`（双语 Retina 白瓷工坊安装盘） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **macOS（Apple Silicon M 系列）** | `hsocial_0.7.5_macos_aarch64.dmg`（双语 Retina 白瓷工坊安装盘） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
 | **macOS（Intel x64）** | 从源码构建（`npx tauri build`） | [快速开始](#-快速开始) · [桌面端指南](desktop/README.zh-CN.md) |
-| **Windows（x64）** | `hsocial_0.7.2_windows_x64-setup.exe`（品牌化中英双语向导） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
+| **Windows（x64）** | `hsocial_0.7.5_windows_x64-setup.exe`（品牌化中英双语向导） | [GitHub Releases](https://github.com/honestTai/hsocial/releases/latest) · [官网下载](https://hsocial.app/#download) |
 | **iOS 伴侣端（iPhone）** | TestFlight 公开测试版（`0.2.0`） | [加入 TestFlight 公测](https://testflight.apple.com/join/FnP6fz5z) · [官网下载](https://hsocial.app/#download) |
 | **Linux 服务器 / NAS** | Docker Compose / 裸机 `systemd` | [无头节点部署指南](deploy/linux-node/README.zh-CN.md) |
 | **核心 CLI 与 MCP** | Node.js `22 / 24 / 26` | 源码构建（`npm ci && npm run build && npm link`） |
