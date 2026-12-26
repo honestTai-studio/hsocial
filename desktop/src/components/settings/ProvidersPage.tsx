@@ -1,7 +1,7 @@
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Download, Ellipsis, Eye, EyeOff, Loader2, Pencil, Plus, Search, Settings2, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Download, Ellipsis, Eye, EyeOff, Link2, Loader2, Pencil, Plus, Search, Settings2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import presetData from '../../lib/provider-presets.json'
-import { openExternalUrl, rpc } from '../../lib/api'
+import { dispatchDeepLinkPreview, openExternalUrl, rpc, type DeepLinkPreview } from '../../lib/api'
 import { workspaceRpc } from '../../lib/execution'
 import { useDesktopI18n } from '../../lib/i18n'
 import { usageCache } from '../../lib/usage-cache'
@@ -13,7 +13,7 @@ import { Help, PageHead, Popover, Segmented } from './kit'
 type ClaudeModels = { sonnet: string; opus: string; haiku: string }
 type Models = string | ClaudeModels
 type Protocol = 'anthropic' | 'openai'
-export type ProviderSource = 'manual' | 'adopted' | 'cc-switch'
+export type ProviderSource = 'manual' | 'adopted' | 'cc-switch' | 'deeplink'
 export interface Provider {
   id: string; name: string; note: string; web: string; icon: string; base: string; models: Models
   keyTail: string; protocol?: Protocol; keyField?: string; custom?: boolean; source?: ProviderSource
@@ -57,7 +57,7 @@ const ICONS = import.meta.glob<string>('../../assets/provider-icons/*.svg', { qu
 const iconSvg = (id: string) => ICONS[`../../assets/provider-icons/${id}.svg`]
 
 const ROLES = ['sonnet', 'opus', 'haiku'] as const
-const AGENT_LABELS: Record<string, string> = {
+export const AGENT_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   kimi: 'Kimi Code',
@@ -87,7 +87,7 @@ function maskKeyPreview(rawKey: string, tail?: string) {
 }
 
 /** Builds a safe, redacted preview of what will be written to the CLI's own config file. Never emits plaintext keys. */
-function buildRedactedPreview(agentId: string, item: { name?: string; base?: string; keyTail?: string; key?: string; models?: Models; protocol?: Protocol; keyField?: string } | null): string {
+export function buildRedactedPreview(agentId: string, item: { name?: string; base?: string; keyTail?: string; key?: string; models?: Models; protocol?: Protocol; keyField?: string } | null): string {
   if (!item) {
     if (agentId === 'claude-code') return '{\n  "env": { /* 移除自定义 ANTHROPIC_*，使用官方 OAuth 登录 */ }\n}'
     if (agentId === 'codex') return '# 移除 model_provider = "custom" 与 [model_providers.custom]，恢复官方 OpenAI 登录'
@@ -143,6 +143,7 @@ function buildRedactedPreview(agentId: string, item: { name?: string; base?: str
 }
 
 function sourceLabel(p: Provider, t: (zh: string, en: string) => string) {
+  if (p.source === 'deeplink') return t('来自一键导入', 'From deep link')
   if (p.source === 'cc-switch') return t('来自本机 CC Switch', 'From local CC Switch')
   if (p.source === 'adopted' || p.custom) return t('读取自本机配置', 'Read from local config')
   return t('手动添加', 'Added manually')
@@ -191,6 +192,9 @@ export function ProvidersPage({
   const [showReceiptPreview, setShowReceiptPreview] = useState(false)
   const [ccModal, setCcModal] = useState<{ open: boolean; loading: boolean; items: CcSwitchPreviewItem[]; selected: Set<string>; error: string }>({
     open: false, loading: false, items: [], selected: new Set(), error: '',
+  })
+  const [linkModal, setLinkModal] = useState<{ open: boolean; raw: string; show: boolean; busy: boolean; error: string }>({
+    open: false, raw: '', show: false, busy: false, error: '',
   })
   const [quota, setQuota] = useState<OAuthProviderQuota | null>(() => {
     const key = hostId === 'local' ? 'quotas' : `quotas:${hostId}`
@@ -298,6 +302,27 @@ export function ProvidersPage({
     } finally { setBusy('') }
   }
 
+  const openLinkImport = () => {
+    setLinkModal({ open: true, raw: '', show: false, busy: false, error: '' })
+  }
+
+  const submitLinkImport = async () => {
+    const raw = linkModal.raw.trim()
+    if (!raw) {
+      setLinkModal((o) => ({ ...o, error: t('请粘贴 hsocial:// 或 ccswitch:// 导入链接', 'Paste an hsocial:// or ccswitch:// import link') }))
+      return
+    }
+    setLinkModal((o) => ({ ...o, busy: true, error: '' }))
+    try {
+      const preview = await rpc<DeepLinkPreview>('providers.stageDeepLink', { url: raw, allowCompatSchemes: true })
+      setLinkModal({ open: false, raw: '', show: false, busy: false, error: '' })
+      setView('list')
+      dispatchDeepLinkPreview(preview, hostId)
+    } catch (err) {
+      setLinkModal((o) => ({ ...o, busy: false, error: err instanceof Error ? err.message : String(err) }))
+    }
+  }
+
   if (form) {
     return <ProviderForm agent={agent} hostId={hostId} hostName={hostName} initial={form} inUse={Boolean(form.id) && mine?.current === form.id} file={mine?.file ?? ''} closeButton={closeButton} onToast={onToast}
       onBack={() => { setForm(null); if (form.id) setView('list') }}
@@ -320,7 +345,10 @@ export function ProvidersPage({
         onToast('success', form.id ? t(`已保存 ${provider.name}`, `Saved ${provider.name}`) : t(`已接入，${agent.name} 现在用它`, `Connected. ${agent.name} uses it now.`))
       }} />
   }
-  if (view === 'pick') return <PresetPicker agent={agent} closeButton={closeButton} onBack={() => setView('list')} onPick={setForm} />
+  if (view === 'pick') return <>
+    <PresetPicker agent={agent} closeButton={closeButton} onBack={() => setView('list')} onPick={setForm} onPasteLink={openLinkImport} />
+    {linkModal.open && <PasteLinkModal state={linkModal} setState={setLinkModal} onSubmit={() => void submitLinkImport()} />}
+  </>
 
   const edit = ({ id, ...p }: Provider) => setForm({ ...p, id, key: '', version: 0 })
 
@@ -347,7 +375,8 @@ export function ProvidersPage({
       extra={<Help title={t('切换如何生效', 'How switching applies')}>{t(`切换会原子写入 ${mine?.file ?? '配置文件'} 的地址、Key 与模型字段，不改其他设置，终端与工作台同步生效。正在进行的回复不受影响，空闲进程自动重置，下一轮对话立即走新通道。`, `Switching atomically rewrites only the address, key and model in ${mine?.file ?? 'the config file'}, keeping terminal and desktop in sync. Replies in progress finish normally; the next turn uses the new route.`)}</Help>}>
       {hostSelect}
       {switchable && <button type="button" className="set-btn-main" disabled={!mine || locked} onClick={() => setView('pick')}><Plus size={15} />{t('添加供应商', 'Add provider')}</button>}
-      {switchable && ((state?.ccSwitch && !locked) || onOpenUsage) && <Menu label={t('更多操作', 'More actions')} items={[
+      {switchable && ((!locked) || onOpenUsage) && <Menu label={t('更多操作', 'More actions')} items={[
+        ...(!locked ? [{ label: t('粘贴导入链接…', 'Import from link…'), detail: t('兼容 hsocial:// 与 ccswitch://', 'Supports hsocial:// & ccswitch://'), onSelect: openLinkImport }] : []),
         ...(state?.ccSwitch && !locked ? [{ label: t('从 CC Switch 选择导入…', 'Import from CC Switch…'), onSelect: () => void openCcImport() }] : []),
         ...(onOpenUsage ? [{ label: t('查看用量与额度', 'Usage & quotas'), onSelect: onOpenUsage }] : []),
       ]} />}
@@ -550,7 +579,95 @@ export function ProvidersPage({
         </div>
       </div>
     )}
+
+    {linkModal.open && <PasteLinkModal state={linkModal} setState={setLinkModal} onSubmit={() => void submitLinkImport()} />}
   </>
+}
+
+function PasteLinkModal({
+  state,
+  setState,
+  onSubmit,
+}: {
+  state: { open: boolean; raw: string; show: boolean; busy: boolean; error: string }
+  setState: React.Dispatch<React.SetStateAction<{ open: boolean; raw: string; show: boolean; busy: boolean; error: string }>>
+  onSubmit: () => void
+}) {
+  const { t } = useDesktopI18n()
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('从导入链接导入供应商', 'Import provider from link')}
+      onClick={() => !state.busy && setState({ open: false, raw: '', show: false, busy: false, error: '' })}
+    >
+      <form
+        className="hs-sheet w-full max-w-[520px] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit()
+        }}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <div>
+            <h3 className="text-[14.5px] font-semibold">{t('粘贴一键导入链接', 'Paste one-click import link')}</h3>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              {t('支持 hsocial://、ccswitch:// 与 hrouter:// 协议链接，解析后仍需人工核对才写入。', 'Accepts hsocial://, ccswitch:// and hrouter:// links. You will review all fields before saving.')}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="hs-icon-btn"
+            disabled={state.busy}
+            onClick={() => setState({ open: false, raw: '', show: false, busy: false, error: '' })}
+            aria-label={t('关闭', 'Close')}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="space-y-3 p-4">
+          <div className="relative">
+            <input
+              autoFocus
+              type={state.show ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck={false}
+              value={state.raw}
+              disabled={state.busy}
+              onChange={(e) => setState((o) => ({ ...o, raw: e.target.value, error: '' }))}
+              placeholder="hsocial://v1/import?resource=provider&app=..."
+              className="hs-input font-mono-code h-9.5 w-full pr-10 pl-3 text-[12.5px]"
+            />
+            <button
+              type="button"
+              className="hs-icon-btn !absolute top-1 right-1"
+              onClick={() => setState((o) => ({ ...o, show: !o.show }))}
+              aria-label={state.show ? t('隐藏链接', 'Hide link') : t('显示链接', 'Show link')}
+            >
+              {state.show ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
+          {state.error && <p role="alert" className="set-note-bad !mb-0">{state.error}</p>}
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 py-3">
+          <button
+            type="button"
+            className="hs-btn-surface h-8 px-3.5 text-[12.5px]"
+            disabled={state.busy}
+            onClick={() => setState({ open: false, raw: '', show: false, busy: false, error: '' })}
+          >
+            {t('取消', 'Cancel')}
+          </button>
+          <button type="submit" className="set-btn-main" disabled={state.busy || !state.raw.trim()}>
+            {state.busy && <Loader2 size={13} className="animate-spin" />}
+            {t('解析并核对', 'Parse & review')}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
 }
 
 type Item = { label: string; detail?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }
@@ -615,7 +732,7 @@ function ProviderCard({ provider: p, testResult, icon, current, busy, disabled, 
   </li>
 }
 
-function PresetPicker({ agent, closeButton, onBack, onPick }: { agent: AcpAgentInfo; closeButton: ReactNode; onBack: () => void; onPick: (form: Form) => void }) {
+function PresetPicker({ agent, closeButton, onBack, onPick, onPasteLink }: { agent: AcpAgentInfo; closeButton: ReactNode; onBack: () => void; onPick: (form: Form) => void; onPasteLink?: () => void }) {
   const { t } = useDesktopI18n()
   const [query, setQuery] = useState('')
   const all = useMemo(() => presetsFor(agent.id), [agent.id])
@@ -636,7 +753,10 @@ function PresetPicker({ agent, closeButton, onBack, onPick }: { agent: AcpAgentI
     <div className="set-scroll"><div className="set-body-wide">
       <div className="relative mb-4"><Search size={15} className="pointer-events-none absolute top-2.5 left-3 text-[var(--text-tertiary)]" />
         <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t('搜索供应商', 'Search providers')} placeholder={t('搜索名称或网址，例如 kimi、智谱、openrouter', 'Search by name or address')} className="hs-input h-9 w-full pr-3 pl-9 text-[13.5px]" /></div>
-      <div className="prov-grid"><button type="button" className="prov-preset" onClick={() => start()}><span className="prov-icon"><Settings2 size={17} /></span><span className="min-w-0"><b>{t('自定义配置', 'Custom')}</b><small>{t('手动填写地址和 API Key', 'Enter an address and API key')}</small></span></button></div>
+      <div className="prov-grid">
+        <button type="button" className="prov-preset" onClick={() => start()}><span className="prov-icon"><Settings2 size={17} /></span><span className="min-w-0"><b>{t('自定义配置', 'Custom')}</b><small>{t('手动填写地址和 API Key', 'Enter an address and API key')}</small></span></button>
+        {onPasteLink && <button type="button" className="prov-preset" onClick={onPasteLink}><span className="prov-icon"><Link2 size={17} /></span><span className="min-w-0"><b>{t('粘贴导入链接', 'Import from link')}</b><small>{t('兼容 hsocial:// 与 ccswitch://', 'Supports hsocial:// & ccswitch://')}</small></span></button>}
+      </div>
       {groups.map(([id, title]) => {
         const list = shown.filter((p) => p.group === id)
         return list.length > 0 && <section key={id}><h3 className="prov-group">{title}</h3><div className="prov-grid">

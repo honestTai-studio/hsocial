@@ -4,6 +4,7 @@ export type NavTab =
   | 'new-session'
   | 'session'
   | 'bots'
+  | 'schedules'
   | 'artifacts'
   | 'projects'
   | 'marketplace'
@@ -716,6 +717,10 @@ export interface AcpSessionSummary {
   agentPermissionMode?: string | null
   parentSessionId?: string | null
   delegateRole?: string | null
+  origin?: 'user' | 'schedule' | 'bot' | 'delegate'
+  scheduleId?: string | null
+  scheduleName?: string | null
+  scheduleRunId?: string | null
   projectId?: string | null
   projectName?: string | null
   projectPath?: string | null
@@ -767,6 +772,10 @@ export interface AcpSessionDetail {
   lastRemoteAgentId?: string | null
   parentSessionId?: string | null
   delegateRole?: string | null
+  origin?: 'user' | 'schedule' | 'bot' | 'delegate'
+  scheduleId?: string | null
+  scheduleName?: string | null
+  scheduleRunId?: string | null
   projectId?: string | null
   projectName?: string | null
   projectPath?: string | null
@@ -785,6 +794,8 @@ export interface AcpSessionDetail {
   usage?: AgentSessionUsage
   contextMeta?: SessionContextMeta | null
   plan?: AgentPlan
+  /** Live only, cleared on publish or when the turn ends. */
+  artifactPending?: boolean
   /** Latest first. */
   artifacts?: SessionArtifact[]
 }
@@ -952,6 +963,166 @@ export interface RoutinesUpdatedEvent extends RoutinesSnapshotResponse {
   reason?: string
 }
 
+// ==================== Unified Scheduler System ====================
+
+export type ScheduleTrigger =
+  | { kind: 'cron'; expr: string; timezone: string }
+  | {
+      kind: 'interval'
+      everyMinutes: number
+      timezone: string
+      activeWindow?: { start: string; end: string; days?: number[] }
+    }
+  | { kind: 'once'; runAt: string; timezone: string; autoArchive?: boolean }
+
+export type ScheduleExecutor =
+  | {
+      kind: 'agent_session'
+      prompt: string
+      projectId: string | null
+      agentId: string | null
+      agentAuto?: boolean
+      modelId?: string
+      effort?: string | null
+      mcpServerIds?: string[] | null
+      sessionPolicy: 'isolated' | 'reuse_dedicated' | 'append_session'
+      dedicatedSessionId?: string | null
+    }
+  | {
+      kind: 'bot_task'
+      botId: string
+      prompt: string
+      delivery: 'isolated_job' | 'main_chat'
+      legacyRoutineId?: string | null
+    }
+  | {
+      kind: 'shell_command'
+      command: string
+      projectId: string | null
+      escalate?: {
+        onNonZeroExit: boolean
+        matchRegex?: string
+        agentPrompt: string
+        agentId?: string | null
+        modelId?: string
+        effort?: string | null
+        permissionMode: 'readonly' | 'confirm_writes'
+      }
+    }
+
+export interface SchedulePolicy {
+  misfire: 'skip' | 'catch_up_window' | 'run_once'
+  catchUpWindowSec: number
+  overlap: 'skip' | 'queue' | 'cancel_previous'
+  timeoutSec: number
+  maxRetries: number
+  retryBackoffSec: number
+  circuitBreakerAfter: number
+  notifyOn: 'attention' | 'always' | 'never'
+}
+
+export type ScheduleRunStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'timed_out'
+  | 'cancelled'
+
+export interface ScheduleJobState {
+  nextRunAt: string | null
+  lastRunAt: string | null
+  lastStatus: ScheduleRunStatus
+  lastSummary: string | null
+  lastError: string | null
+  lastSessionId: string | null
+  lastDurationMs: number | null
+  activeRunId: string | null
+  activeSessionId: string | null
+  queuedTrigger: boolean
+  consecutiveFailures: number
+  circuitTripped: boolean
+  circuitReason: string | null
+  totalRuns: number
+  succeededRuns: number
+  failedRuns: number
+}
+
+export interface ScheduleJob {
+  id: string
+  name: string
+  description: string
+  enabled: boolean
+  tags: string[]
+  origin: 'user' | 'bot_tag' | 'mcp' | 'migrated'
+  trigger: ScheduleTrigger
+  executor: ScheduleExecutor
+  permissionMode: AcpPermissionMode
+  policy: SchedulePolicy
+  state: ScheduleJobState
+  scheduleText: string
+  scheduleTextEn: string
+  running: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ScheduleRunRecord {
+  id: string
+  jobId: string
+  status: ScheduleRunStatus
+  source: string
+  attempt?: number
+  scheduledFor?: string | null
+  startedAt: string
+  finishedAt?: string | null
+  durationMs?: number | null
+  sessionId?: string | null
+  escalated?: boolean
+  exitCode?: number
+  tokens?: number
+  artifacts?: string[]
+  summary?: string | null
+  error?: string | null
+}
+
+export interface SchedulesSnapshot {
+  hostName: string
+  headless: boolean
+  timezone: string
+  settings: { maxConcurrent: number; pausedAll: boolean }
+  counts: { total: number; enabled: number; running: number; attention: number }
+  jobs: ScheduleJob[]
+}
+
+export interface SchedulesUpdatedEvent extends SchedulesSnapshot {
+  channel: 'schedules:updated'
+  lastChange?: {
+    action: 'created' | 'updated' | 'toggled' | 'deleted'
+    job?: ScheduleJob
+    jobId?: string
+  }
+}
+
+export interface ScheduleAttentionEvent {
+  channel: 'schedule:attention'
+  kind: 'approval' | 'circuit_breaker'
+  jobId: string
+  jobName: string
+  runId: string
+  sessionId?: string | null
+  reason?: string | null
+}
+
+export interface ScheduleRunFinishedEvent {
+  channel: 'schedule:runFinished'
+  jobId: string
+  jobName: string
+  run: ScheduleRunRecord
+}
+
 export interface ReleaseChangelogEntry {
   version: string
   seq: number
@@ -1019,6 +1190,7 @@ export type BridgePushEvent =
   | { channel: 'transfers:changed'; added: boolean; incoming: boolean }
   | { channel: 'phone:screen'; deviceId: string; name: string; active: boolean }
   | { channel: 'desktop:viewers'; viewers: Array<{ id: string; name: string; startedAt: number }> }
+  | { channel: 'providers:changed'; agentId?: string; hostId?: string }
   | { channel: 'vps:deploy'; job: unknown }
   | VoicePushEvent
   | AgentLifecyclePushEvent
@@ -1029,6 +1201,9 @@ export type BridgePushEvent =
   | AcpEventPushEvent
   | SwarmUpdatedEvent
   | RoutinesUpdatedEvent
+  | SchedulesUpdatedEvent
+  | ScheduleAttentionEvent
+  | ScheduleRunFinishedEvent
   | MobileStatusEvent
   | PeersStatusEvent
   | PeersDiscoveryEvent
@@ -1111,6 +1286,71 @@ export interface RemotePeerAgentSummary {
   modelCount?: number
 }
 
+export type MemoryPressureLevel = 'normal' | 'warn' | 'critical'
+
+export interface SystemMemoryBreakdown {
+  appMB: number | null
+  wiredMB: number | null
+  compressedMB: number | null
+  cachedMB: number | null
+  freeMB: number | null
+}
+
+export interface BridgeSelfMemory {
+  bridgePid: number
+  parentPid: number | null
+  rssMB: number
+  heapUsedMB: number
+  heapTotalMB: number
+  externalMB: number
+  arrayBuffersMB: number
+}
+
+export interface HsocialProcessItem {
+  pid: number
+  name: string
+  rssMB: number
+  cpuPercent: number
+}
+
+export interface HsocialProcessBucket {
+  count: number
+  rssMB: number
+  cpuPercent: number
+  items: HsocialProcessItem[]
+}
+
+export interface HsocialMemoryFootprint {
+  totalRssMB: number
+  percentOfTotal: number | null
+  processCount: number
+  bridge: HsocialProcessBucket
+  desktop: HsocialProcessBucket
+  agents: HsocialProcessBucket
+  terminals: HsocialProcessBucket
+  browser: HsocialProcessBucket
+  mcp: HsocialProcessBucket
+}
+
+export interface SystemRuntimeMetrics {
+  sessions: number
+  activeRuns: number
+  terminals: number
+  browserPages: number
+  mcpUpstreams: number
+  connectedPeers: number
+  connectedMobiles: number
+  eventLoopLagMs: { p50Ms: number; p95Ms: number; maxMs: number } | null
+}
+
+export interface SystemTopProcess {
+  name: string
+  count: number
+  rssMB: number
+  cpuPercent: number
+  isHsocial: boolean
+}
+
 export interface RemoteSystemTelemetry {
   osLabel: string
   platform: string
@@ -1124,6 +1364,15 @@ export interface RemoteSystemTelemetry {
   freeMemMB: number | null
   memUsedMB?: number | null
   memPercent?: number | null
+  memBreakdown?: SystemMemoryBreakdown | null
+  swapTotalMB?: number | null
+  swapUsedMB?: number | null
+  memPressure?: MemoryPressureLevel | null
+  appMemory?: BridgeSelfMemory | null
+  hsocialMemory?: HsocialMemoryFootprint | null
+  runtime?: SystemRuntimeMetrics | null
+  topProcesses?: SystemTopProcess[] | null
+  sampledAt?: number | null
   loadAvg?: number[] | null
   diskTotalMB?: number | null
   diskFreeMB?: number | null

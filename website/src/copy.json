@@ -24,6 +24,7 @@
     {
       "id": "x",
       "kind": "plugin",
+      "origin": "hsocial",
       "name": "X (Twitter)",
       "enName": "X (Twitter)",
       "version": "0.6.1",
@@ -37,6 +38,7 @@
     {
       "id": "youtube",
       "kind": "plugin",
+      "origin": "hsocial",
       "name": "YouTube",
       "enName": "YouTube",
       "version": "0.6.0",
@@ -46,58 +48,6 @@
       "enDescription": "Video search, multilingual transcripts, comments, live chat, and Studio publishing adapter.",
       "featured": true,
       "tags": ["social", "plugin"]
-    },
-    {
-      "id": "context7",
-      "kind": "mcp",
-      "name": "Context7 文档库",
-      "enName": "Context7 Docs",
-      "version": "1.0.0",
-      "author": "Upstash",
-      "enAuthor": "Upstash",
-      "description": "实时拉取主流开源库最新版官方文档与 API 示例，让 Agent 告别过时代码。",
-      "enDescription": "Fetch up-to-date official library docs and API examples directly inside your Agent.",
-      "featured": true,
-      "tags": ["mcp", "docs"]
-    },
-    {
-      "id": "chrome-devtools-mcp",
-      "kind": "mcp",
-      "name": "Chrome DevTools MCP",
-      "enName": "Chrome DevTools MCP",
-      "version": "1.0.0",
-      "author": "ChromeDevTools",
-      "enAuthor": "ChromeDevTools",
-      "description": "直连本机 Chrome DevTools 排查 DOM、网络请求、控制台报错与页面性能。",
-      "enDescription": "Inspect DOM, network traces, console errors, and performance directly in Chrome.",
-      "featured": true,
-      "tags": ["mcp", "browser"]
-    },
-    {
-      "id": "playwright-mcp",
-      "kind": "mcp",
-      "name": "Playwright MCP",
-      "enName": "Playwright MCP",
-      "version": "1.0.0",
-      "author": "Microsoft",
-      "enAuthor": "Microsoft",
-      "description": "基于无障碍快照的网页交互、表单填写与端到端回归测试工具。",
-      "enDescription": "Structured browser automation and end-to-end testing powered by Playwright.",
-      "featured": false,
-      "tags": ["mcp", "testing"]
-    },
-    {
-      "id": "github-mcp",
-      "kind": "mcp",
-      "name": "GitHub MCP",
-      "enName": "GitHub MCP",
-      "version": "1.0.0",
-      "author": "GitHub",
-      "enAuthor": "GitHub",
-      "description": "读写 GitHub Issues、Pull Requests、代码搜索与 Actions 工作流状态。",
-      "enDescription": "Read and manage GitHub Issues, Pull Requests, code search, and workflow runs.",
-      "featured": true,
-      "tags": ["mcp", "git"]
     }
   ],
   "defaultChangelog": [
@@ -289,8 +239,8 @@
         "desc": "macOS 与 Windows 双端 4K/60fps 硬件 H.264 远程桌面、iPhone 伴侣与投屏、Noise IK 全设备 Mesh 与 7×24 Linux 云端个人助理。"
       },
       "marketplace": {
-        "title": "插件市场与 MCP — hsocial",
-        "desc": "纯净开源核心，按需热加载 X / YouTube 独立平台插件与 Context7、Chrome DevTools、Playwright、GitHub 等官方 MCP，支持后台自动更新与回滚。"
+        "title": "官方插件市场 — hsocial",
+        "desc": "纯净开源核心，实时同步展示 hsocial 官方维护的热加载平台插件与扩展，支持 SHA-256 校验、后台自动更新与失败自动回滚。"
       },
       "security": {
         "title": "隐私与安全架构 — hsocial",
@@ -556,23 +506,25 @@
       ]
     },
     "marketplace": {
-      "subTitle": "Marketplace 插件市场",
-      "eyebrow": "官方插件市场与 26 工具 MCP",
-      "eyebrowShort": "26 工具 MCP",
-      "h1": "纯净开源核心。按需热加载扩展。",
-      "h1NoDot": "纯净开源核心，按需热加载扩展",
-      "sub": "开源主仓刻意保持 100% 平台无关，零私域社交源码。需要平台能力或官方工具时，在桌面端「市场」一键安装到 ~/.hsocial/plugins/，CLI 与 MCP 自动发现并后台静默保持最新。",
+      "subTitle": "Marketplace 官方插件市场",
+      "eyebrow": "hsocial 官方插件市场 · 实时同步",
+      "eyebrowShort": "官方维护 · 实时同步",
+      "h1": "纯净开源核心。按需热加载官方插件。",
+      "h1NoDot": "纯净开源核心，按需热加载官方插件",
+      "sub": "开源主仓刻意保持 100% 平台无关，零私域社交源码。这里实时拉取并仅展示由 hsocial 官方维护、经 SHA-256 校验的热加载插件与官方扩展；在桌面端「市场」一键安装至 ~/.hsocial/plugins/，每 6 小时后台静默自动更新。",
       "tabs": [
-        { "id": "all", "label": "全部扩展" },
-        { "id": "plugin", "label": "平台插件" },
+        { "id": "all", "label": "全部官方" },
+        { "id": "plugin", "label": "官方平台插件" },
         { "id": "mcp", "label": "官方 MCP" }
       ],
-      "searchPh": "搜索插件、平台或 MCP 名称...",
-      "empty": "未找到匹配的扩展，试试其他关键词。",
+      "searchPh": "搜索官方插件或扩展名称...",
+      "empty": "暂无匹配的官方扩展，试试其他关键词。",
+      "liveSynced": "实时同步自官方市场 · 共 {n} 项官方扩展",
+      "officialBadge": "hsocial 官方",
       "pluginBadge": "热加载插件",
-      "mcpBadge": "stdio MCP",
+      "mcpBadge": "官方 MCP",
       "installsUnit": "次安装",
-      "autoUpdatePill": "v0.7.4 新增：已启用插件每 6 小时自动检测更新，加载失败自动回滚旧版",
+      "autoUpdatePill": "已启用官方插件每 6 小时自动检测更新，加载失败自动回滚旧版",
       "devEyebrow": "面向开发者的开放接口",
       "devTitle": "一行命令接入 Claude Code、Codex 与 Cursor。",
       "devSub": "标准 stdio MCP 内置 26 个高频工具与严格只读白名单，热加载任何安装在 ~/.hsocial/plugins/ 中的社区或官方插件。",
@@ -782,8 +734,8 @@
         "desc": "Native 4K/60fps hardware H.264 Remote Desktop on macOS & Windows, iPhone companion & mirroring, Noise IK device mesh, and 24/7 headless Linux cloud assistants."
       },
       "marketplace": {
-        "title": "Marketplace & MCP — hsocial",
-        "desc": "Clean open-source core with hot-loadable platform plugins (X, YouTube) and official MCP servers (Context7, Chrome DevTools, Playwright, GitHub) with background auto-updates."
+        "title": "Official Marketplace — hsocial",
+        "desc": "Clean open-source core with live official hot-loadable plugins maintained by hsocial, SHA-256 verified with silent background updates and rollback."
       },
       "security": {
         "title": "Security & Privacy — hsocial",
@@ -1049,23 +1001,25 @@
       ]
     },
     "marketplace": {
-      "subTitle": "Marketplace",
-      "eyebrow": "Official Marketplace & 26-Tool MCP",
-      "eyebrowShort": "26-Tool MCP",
-      "h1": "Clean open-source core. Hot-loadable power.",
-      "h1NoDot": "Clean open core. Hot-load extensions",
-      "sub": "The open-source repository stays 100% platform-agnostic with zero proprietary social code. Install official MCP servers and platform adapters on demand into ~/.hsocial/plugins/ with silent background updates.",
+      "subTitle": "Official Marketplace",
+      "eyebrow": "hsocial Official Marketplace · Live Catalog",
+      "eyebrowShort": "Official First-Party · Live",
+      "h1": "Clean open-source core. Official hot-loadable plugins.",
+      "h1NoDot": "Clean open core. Official hot-load plugins",
+      "sub": "The open-source repository stays 100% platform-agnostic with zero proprietary social code. This catalog dynamically lists first-party extensions maintained by hsocial with SHA-256 verification and silent 6-hour background updates.",
       "tabs": [
-        { "id": "all", "label": "All Extensions" },
+        { "id": "all", "label": "All Official" },
         { "id": "plugin", "label": "Platform Plugins" },
         { "id": "mcp", "label": "Official MCP" }
       ],
-      "searchPh": "Search plugins, platforms, or MCP servers...",
-      "empty": "No matching extensions found.",
+      "searchPh": "Search official plugins or extensions...",
+      "empty": "No matching official extensions found.",
+      "liveSynced": "Live from Official Registry · {n} official extension(s)",
+      "officialBadge": "hsocial Official",
       "pluginBadge": "Hot-load Plugin",
-      "mcpBadge": "stdio MCP",
+      "mcpBadge": "Official MCP",
       "installsUnit": "installs",
-      "autoUpdatePill": "New in v0.7.4: Enabled official plugins auto-update every 6 hours with automatic rollback on failure",
+      "autoUpdatePill": "Enabled official plugins auto-update every 6 hours with automatic rollback on failure",
       "devEyebrow": "Built for Developers",
       "devTitle": "One command into Claude Code, Codex & Cursor.",
       "devSub": "A standard 26-tool stdio MCP runtime with strict read-only allowlists that dynamically discovers every plugin installed under ~/.hsocial/plugins/.",

@@ -1,13 +1,12 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { App } from './App'
+import { issueLink } from '../bridge/issue-link.mjs'
 import { DynamicIslandHud } from './components/DynamicIslandHud'
-import { openExternalUrl, rpc } from './lib/api'
+import { openIssueDraft, rpc } from './lib/api'
 import { DesktopI18nProvider } from './lib/i18n'
 import { restoreAfterUpdate } from './lib/update-resume'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-
-const REPO_NEW_ISSUE = 'https://github.com/honestTai/hsocial/issues/new'
 
 function scrubFallbackStack(raw: string): string {
   return String(raw || '')
@@ -47,11 +46,11 @@ if (typeof window !== 'undefined') {
   })
 }
 
-class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null; copied: boolean }> {
-  state: { error: Error | null; copied: boolean } = { error: null, copied: false }
+class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null; feedback: string }> {
+  state: { error: Error | null; feedback: string } = { error: null, feedback: '' }
 
   static getDerivedStateFromError(error: Error) {
-    return { error, copied: false }
+    return { error, feedback: '' }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -59,7 +58,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
     reportClientError('errorBoundary', error.message || 'React render crash', combinedStack)
   }
 
-  handleFeedback = () => {
+  handleFeedback = async () => {
     const err = this.state.error
     const safeMsg = scrubFallbackStack(err?.message || 'Unknown render error')
     const safeStack = scrubFallbackStack(err?.stack || safeMsg)
@@ -75,18 +74,13 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
       '```',
       '</details>',
     ].join('\n')
-    try {
-      void navigator.clipboard?.writeText(body)
-    } catch {}
-    this.setState({ copied: true })
-    const url = `${REPO_NEW_ISSUE}?labels=bug&title=${encodeURIComponent(`[Crash] ${safeMsg.slice(0, 90)}`)}&body=${encodeURIComponent(body.slice(0, 2800))}`
-    try {
-      void Promise.resolve(openExternalUrl(url)).catch(() => {
-        window.open(url, '_blank', 'noopener')
-      })
-    } catch {
-      window.open(url, '_blank', 'noopener')
-    }
+    const { webUrl } = issueLink('bug', `[Crash] ${safeMsg.slice(0, 90)}`, body)
+    const draft = openIssueDraft(webUrl, body)
+    const [copied, opened] = await Promise.all([draft.copied, draft.opened])
+    const feedback = opened
+      ? (copied ? '已复制脱敏报告并打开 GitHub ↗' : '已打开 GitHub，复制失败，点此重试')
+      : (copied ? '已复制脱敏报告，点此重试打开 GitHub' : '复制和打开失败，点此重试')
+    this.setState({ feedback })
   }
 
   render() {
@@ -168,7 +162,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
                   cursor: 'pointer',
                 }}
               >
-                {this.state.copied ? '已复制脱敏报告并打开 GitHub ↗' : '复制脱敏报告并去 GitHub 反馈 ↗'}
+                {this.state.feedback || '复制脱敏报告并去 GitHub 反馈 ↗'}
               </button>
             </div>
           </div>

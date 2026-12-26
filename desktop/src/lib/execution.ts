@@ -8,9 +8,9 @@ export interface ExecutionWorkspace {
   skills: { id: string; name: string }[]
 }
 
-export function workspaceRpc<T>(hostId: string, method: string, params: Record<string, unknown> = {}) {
-  if (hostId === 'local') return rpc<T>(method, params)
-  return rpc<T>('peers.rpc', { hostId, method, params: { ...params, expectedHostId: hostId } })
+export function workspaceRpc<T>(hostId: string, method: string, params: Record<string, unknown> = {}, signal?: AbortSignal) {
+  if (hostId === 'local') return rpc<T>(method, params, signal)
+  return rpc<T>('peers.rpc', { hostId, method, params: { ...params, expectedHostId: hostId } }, signal)
 }
 
 export const projectsEvent = (hostId: string) => `projects:changed:${hostId}`

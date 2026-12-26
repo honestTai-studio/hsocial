@@ -25,6 +25,10 @@ export interface IslandNews {
   title: string
   projectName?: string | null
   text: string
+  kind?: 'done' | 'error'
+  isSchedule?: boolean
+  tab?: 'schedules'
+  scheduleKey?: string
 }
 
 export interface IslandScreen {
@@ -65,6 +69,7 @@ export function useIsland(o: {
   agentName: (hostId: string, agentId: string) => string
   hostName: (hostId: string) => string
   onOpen: (hostId: string, sessionId: string) => void
+  onOpenSchedules?: (hostId: string, scheduleKey?: string) => void
 }) {
   const { t, isEn } = useDesktopI18n()
   const [details, setDetails] = useState<Record<string, { sig: string; entries: AcpEntry[] | null }>>({})
@@ -73,8 +78,12 @@ export function useIsland(o: {
   const active = o.enabled && isMacDesktop()
 
   const announce = useCallback((item: IslandNews) => {
-    setNews((prev) => [...prev.filter((n) => n.sessionId !== item.sessionId || n.hostId !== item.hostId), item].slice(-5))
-    window.setTimeout(() => setNews((prev) => prev.filter((n) => n.id !== item.id)), ISLAND_OPEN_MS.done + 400)
+    const kind = item.kind ?? 'done'
+    setNews((prev) => [
+      ...prev.filter((n) => (item.sessionId ? (n.sessionId !== item.sessionId || n.hostId !== item.hostId) : n.id !== item.id)),
+      item,
+    ].slice(-5))
+    window.setTimeout(() => setNews((prev) => prev.filter((n) => n.id !== item.id)), ISLAND_OPEN_MS[kind] + 400)
   }, [])
 
   // Rows only carry counts. Read the command, question or error itself from the session's host.
@@ -137,14 +146,17 @@ export function useIsland(o: {
     }
     for (const n of o.driveOnly ? [] : news) {
       cards.push({
-        kind: 'done',
+        kind: n.kind ?? 'done',
         id: n.id,
         sessionId: n.sessionId,
         hostId: n.hostId,
         agentId: n.agentId,
-        agentName: o.agentName(n.hostId, n.agentId),
+        agentName: n.isSchedule && n.agentId === 'schedule' ? t('定时任务', 'Schedule') : o.agentName(n.hostId, n.agentId),
         where: [n.title, o.hostName(n.hostId), n.projectName].filter(Boolean).join(' · '),
         text: n.text,
+        ...(n.isSchedule ? { isSchedule: true } : {}),
+        ...(n.tab ? { tab: n.tab } : {}),
+        ...(n.scheduleKey ? { scheduleKey: n.scheduleKey } : {}),
       })
     }
     return sortIslandItems(cards)
@@ -175,6 +187,7 @@ export function useIsland(o: {
     if (a.type === 'focus') {
       setNews((prev) => prev.filter((n) => n.id !== a.id))
       if (a.sessionId) ref.current.onOpen(a.hostId, a.sessionId)
+      else if (a.tab === 'schedules') ref.current.onOpenSchedules?.(a.hostId, a.scheduleKey)
       return
     }
     const { item } = a

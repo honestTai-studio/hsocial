@@ -8,6 +8,7 @@ import { withFileTransaction, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { digestSession, ensureSecurePrivateDir, projectChangeNotice, readPrivateJsonStrict, remoteSessionResult, resolveFriendlyHostName } from './mobile-link.mjs'
 import { decodePairingLink, deviceIdFor } from './mobile-noise.mjs'
 import { PeerConnection, publicRelayOrigins, redeemShortCode } from './peer-client.mjs'
+import { projectSchedulesSnapshotForGrant } from './remote-manage.mjs'
 
 function sanitizeRemoteSystem(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -764,10 +765,20 @@ export class PeerMesh {
       if (notice) for (const conn of authorized) conn.sendReverseEvent(notice)
       return
     }
+    if (event.channel === 'schedules:updated') {
+      for (const conn of authorized) {
+        const rec = this.saved.get(conn.hostId)
+        const grant = rec?.grant || 'readonly'
+        conn.sendReverseEvent(projectSchedulesSnapshotForGrant(event, grant))
+      }
+      return
+    }
     if (
       event.channel === 'acp:session:digest' ||
       event.channel === 'dashboard:updated' ||
       event.channel === 'routines:updated' ||
+      event.channel === 'schedule:attention' ||
+      event.channel === 'schedule:runFinished' ||
       event.channel === 'bots:updated' ||
       event.channel === 'host:updated'
     ) {

@@ -86,6 +86,11 @@ export function classifyExtFrontend(extRaw: string): { kind: PreviewFileKind; mi
   return PREVIEW_EXT_MAP[normalized] ?? { kind: 'text', mime: 'text/plain' }
 }
 
+export function isImageFile(path: string): boolean {
+  const kind = PREVIEW_EXT_MAP[extractLowerExtension(path)]?.kind
+  return kind === 'image' || kind === 'svg'
+}
+
 /**
  * Checks whether a backticked token or `file://` URL in chat prose refers to a
  * previewable document (supports Chinese directory names, spaces in filenames,
@@ -166,7 +171,9 @@ export function isDeliverableArtifactReference(raw: string): boolean {
 export function extractPreviewableFilesFromText(text: string): string[] {
   const found: string[] = []
   const seen = new Set<string>()
-  for (const candidate of artifactPaths(text)) {
+  // Code samples (including a fence still streaming) must not trigger automatic image reads.
+  const prose = text.replace(/^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|(?![\s\S]))/gm, '')
+  for (const candidate of artifactPaths(prose)) {
     if (!isDeliverableArtifactReference(candidate)) continue
     const key = candidate.replace(/\\/g, '/').toLowerCase()
     if (seen.has(key)) continue

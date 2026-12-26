@@ -465,6 +465,19 @@ async function withTestBridge(run, preload = '') {
   }
 }
 
+test('反馈预览可在智能体目录加载前调用，版本来自运行包，关闭环境选项后立即移除', async () => {
+  await withTestBridge(async (callRpc) => {
+    const draft = { title: '反馈入口', description: '复现 /Users/demo/project', appVersion: 'invalid' }
+    const preview = await callRpc('diagnostics.previewIssue', draft)
+    const catalog = await callRpc('meta.catalog')
+    assert.ok(preview.body.includes(`v${catalog.version}`))
+    assert.ok(preview.body.includes('<HOME>/project'))
+    assert.equal(new URL(preview.webUrl).searchParams.get('title'), '[Bug] 反馈入口')
+    const updated = await callRpc('diagnostics.previewIssue', { ...draft, includeEnv: false })
+    assert.ok(!updated.body.includes('hsocial 版本'))
+  })
+})
+
 test('Bridge HTTP Server JSON-RPC 核心接口与 ACP 会话生命周期端到端联通', async () => {
   await withTestBridge(async (callRpc, home) => {
     // 1. Open-source core exposes 0 built-in platforms until plugins are installed
@@ -910,4 +923,30 @@ test('macOS 灵动岛透明窗口回归防线：#root 透明化与原生无白�
   assert.match(hud, /HOVER_CLOSE_MS/)
   assert.match(hud, /mountedBody/)
   assert.match(hud, /NotchEar/)
+})
+
+test('hsocial:// 一键导入供应商回归防线：三端协议注册、单实例接管、禁止运行期插件广播原始 URL', () => {
+  const conf = JSON.parse(readFileSync(join(DESKTOP_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
+  const cargo = readFileSync(join(DESKTOP_ROOT, 'src-tauri/Cargo.toml'), 'utf8')
+  const libRs = readFileSync(join(DESKTOP_ROOT, 'src-tauri/src/lib.rs'), 'utf8')
+  const dlRs = readFileSync(join(DESKTOP_ROOT, 'src-tauri/src/deeplink.rs'), 'utf8')
+  const serverJs = readFileSync(join(DESKTOP_ROOT, 'bridge/server.mjs'), 'utf8')
+
+  // Build-time bundle registration keeps hsocial scheme only (never hijacks ccswitch/hrouter)
+  assert.deepEqual(conf.plugins?.['deep-link']?.desktop?.schemes, ['hsocial'])
+  // Runtime tauri-plugin-deep-link MUST NOT be linked, preventing deep-link://new-url raw URL broadcasts to WebViews
+  assert.doesNotMatch(cargo, /tauri-plugin-deep-link/)
+  assert.doesNotMatch(libRs, /tauri_plugin_deep_link/)
+  assert.match(cargo, /tauri-plugin-single-instance\s*=/)
+  assert.match(libRs, /tauri_plugin_single_instance::init/)
+  assert.match(libRs, /deeplink::drain_pending_deeplinks/)
+  assert.match(libRs, /deeplink::ack_deeplink_notice/)
+  assert.match(libRs, /RunEvent::Opened/)
+  assert.match(dlRs, /providers\.stageDeepLink/)
+  assert.match(dlRs, /sanitize_url_for_log/)
+  assert.doesNotMatch(dlRs, /emit\w*\([^)]*deep-link:\/\/new-url/)
+  // Structured deep-link error codes must survive server.mjs PUBLIC_ERROR_CODES serialization
+  for (const code of ['PROBE_NO_MODELS', 'PROBE_UNREACHABLE', 'PROBE_AUTH_FAILED', 'COMMIT_IN_PROGRESS', 'ACTIVE_CARD_SAVE_ONLY', 'CROSS_ORIGIN_CONFIRM_REQUIRED']) {
+    assert.ok(serverJs.includes(`'${code}'`), `PUBLIC_ERROR_CODES missing ${code}`)
+  }
 })

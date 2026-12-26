@@ -26,6 +26,7 @@ import { PROVIDER_METHODS, ProviderSwitch, providerRpc } from './provider-switch
 import { LOGIN_METHODS, loginRpc } from './agent-login.mjs'
 import { MEMORY_METHODS, MemoryStore, memoryRpc } from './memory-store.mjs'
 import { BotManager } from './bot-manager.mjs'
+import { SCHEDULER_METHODS, SchedulerService, schedulerRpc } from './scheduler-service.mjs'
 import { connectGoogle } from './google-connect.mjs'
 import { UsageReader } from './usage-reader.mjs'
 import { describeWorkspace } from './execution-context.mjs'
@@ -39,6 +40,7 @@ import { readAgentFile } from './agent-files.mjs'
 import { MeshDiscovery } from './mesh-discovery.mjs'
 import {
   collectSystemTelemetry,
+  collectSystemTelemetryDetailed,
   DEFAULT_LAN_PORT,
   MobileLink,
   parseRelaySetting,
@@ -245,6 +247,7 @@ export async function createHeadlessDaemon(options = {}) {
   let agentManager = null
   let mobileLink = null
   let peerMesh = null
+  let schedulerService = null
   let botManager = null
   let workbenchManager = null
   let google = null
@@ -379,6 +382,7 @@ export async function createHeadlessDaemon(options = {}) {
       if (PROVIDER_METHODS.includes(method)) return providerRpc(providerSwitch, method, params)
       if (LOGIN_METHODS.includes(method)) return loginRpc(agentLogin, method, params)
       if (MEMORY_METHODS.includes(method)) return memoryRpc(memoryStore, method, params)
+      if (SCHEDULER_METHODS.includes(method)) return schedulerRpc(schedulerService, method, params)
       switch (method) {
         case 'acp.workspace':
           return describeWorkspace(workbenchManager, params)
@@ -523,6 +527,16 @@ export async function createHeadlessDaemon(options = {}) {
             decision: String(params.decision || 'reject'),
           })
         case 'system.stats':
+          if (params?.detailed === true) {
+            return {
+              hostId: mobileLink?.identity?.hostId ?? null,
+              hostName,
+              ...(await collectSystemTelemetryDetailed(mobileLink?.startedAt, {
+                runtimeMetrics: mobileLink?.getRuntimeMetrics,
+                includeTopProcesses: false,
+              })),
+            }
+          }
           return { hostId: mobileLink?.identity?.hostId ?? null, hostName, ...collectSystemTelemetry(mobileLink?.startedAt) }
         case 'dashboard.snapshot':
           return store.getSnapshot()
@@ -807,8 +821,8 @@ export async function createHeadlessDaemon(options = {}) {
         agents: await readInstalledAgentsSummary(),
         activeSessionCount: acpHost.activeRuns.size,
         sessionCount: (store.state.acpSessions || []).length,
-        routineCount: 0,
-        enabledRoutineCount: 0,
+        routineCount: schedulerService?.getCounts?.().total ?? 0,
+        enabledRoutineCount: schedulerService?.getCounts?.().enabled ?? 0,
         accounts: await readDaemonAccountsSummary(),
         dashboard: readDaemonDashboardSummary(),
         embeddedRelay: embeddedRelayInfo ? { origin: embeddedRelayInfo.origin, listening: true } : null,
@@ -931,11 +945,24 @@ export async function createHeadlessDaemon(options = {}) {
       google = connectGoogle({ home: hsocialHome(), acpHost, workbenchManager, getBots: () => botManager, emitEvent, borrowsClient: true })
       await google.init()
     }
+    schedulerService = new SchedulerService({
+      homeDir: join(homeRoot, 'schedules'),
+      acpHost,
+      workbenchManager,
+      localHostName: () => mobileLink.hostName,
+      localHeadless: true,
+      readSignIns: (ids) => readSignIns(ids, { providers: (id) => providerSwitch.active(id) }),
+      readQuotas: () => (quotaReader ??= new OAuthQuotaReader({ acpHost })).getAll(),
+      emitEvent,
+      log: logDebug,
+    })
+    await schedulerService.init()
     botManager = new BotManager({
       homeDir: join(hsocialHome(), 'bots'),
       acpHost,
       peerMesh,
       workbenchManager,
+      scheduler: schedulerService,
       localHostName: () => mobileLink.hostName,
       localPlatform: process.platform,
       localHeadless: true,
@@ -947,6 +974,8 @@ export async function createHeadlessDaemon(options = {}) {
       emitEvent,
       log: logDebug,
     })
+    schedulerService.attachBotManager(botManager)
+    acpHost.attachScheduler?.(schedulerService)
     await botManager.init()
     acpHost.resumeSuspended?.()
     usageReader = new UsageReader({
@@ -954,12 +983,39 @@ export async function createHeadlessDaemon(options = {}) {
     })
     acpHost.attachWorkbench(workbenchManager)
     // For paired phones only. Agents on a headless host keep their own shell tools.
-    workspaceTools = new WorkspaceTools(acpHost, [])
+    workspaceTools = new WorkspaceTools(acpHost, [], { headlessOnly: true })
     mobileLink.remote = new RemoteControl(workspaceTools)
+    mobileLink.getRuntimeMetrics = () => {
+      const terminalSessions = workspaceTools?.terminals?.sessions ? [...workspaceTools.terminals.sessions.values()] : []
+      const liveTerminals = terminalSessions.filter((s) => s.exitCode === null)
+      const terminalPids = liveTerminals.map((s) => s.child?.pid).filter((p) => Number.isInteger(p) && p > 1)
+      const browserPages = workspaceTools?.browser?.pages ? [...workspaceTools.browser.pages.values()] : []
+      const browserPids = browserPages
+        .map((p) => p.chrome?.getSession?.(p.id)?.process?.pid)
+        .filter((p) => Number.isInteger(p) && p > 1)
+      const mcpStats = acpHost?.mcpHub?.runtimeStats?.() || { upstreams: 0, connected: 0, pids: [] }
+      const agentPids = acpHost?.agentProcesses?.pids?.() || []
+      const onlinePeers = (peerMesh?.status?.()?.peers || []).filter((p) => p.online && !p.revoked).length
+      const onlineMobiles = (mobileLink?.devices || []).filter((d) => d.role !== 'peer' && d.online).length
+      return {
+        sessions: (store?.state?.acpSessions || []).length,
+        activeRuns: acpHost?.activeRuns?.size || 0,
+        terminals: liveTerminals.length,
+        browserPages: browserPages.length,
+        mcpUpstreams: mcpStats.connected || mcpStats.upstreams || 0,
+        connectedPeers: onlinePeers,
+        connectedMobiles: onlineMobiles,
+        agentPids,
+        terminalPids,
+        browserPids,
+        mcpPids: mcpStats.pids || [],
+      }
+    }
     acpHost.attachUsageReader(usageReader)
     eventSinks.add((event) => {
       peerMesh?.forwardReverseEvent?.(event)
       botManager.observeSessionEvent(event, null)
+      schedulerService?.observeSessionEvent(event)
     })
     peerMesh.suspendedByLicense = false
     await peerMesh.init()
@@ -1129,6 +1185,16 @@ export async function createHeadlessDaemon(options = {}) {
             ({ id, name, enabled, agents, projects })) }
         case 'mcp-remove':
           return { ok: await workbenchManager.removeCustomPlugin(params.id) }
+        case 'schedules-list':
+          return schedulerService.getSnapshot()
+        case 'schedules-toggle':
+          return { job: await schedulerService.toggleJob(String(params.id || ''), Boolean(params.enabled)) }
+        case 'schedules-trigger':
+          return schedulerService.triggerNow(String(params.id || ''))
+        case 'schedules-runs':
+          return schedulerService.listRuns(String(params.id || ''), { limit: params.limit })
+        case 'schedules-delete':
+          return { ok: await schedulerService.deleteJob(String(params.id || '')) }
         case 'stop':
           setTimeout(() => void dispose(), 50).unref?.()
           return { ok: true, stopping: true }
@@ -1213,6 +1279,7 @@ export async function createHeadlessDaemon(options = {}) {
       if (disposed) return
       disposed = true
       agentManager.dispose?.()
+      schedulerService?.dispose?.()
       botManager?.dispose?.()
       google?.dispose()
       workbenchManager?.dispose?.()
@@ -1240,6 +1307,7 @@ export async function createHeadlessDaemon(options = {}) {
       hostName,
       mobileLink,
       peerMesh,
+      schedulerService,
       botManager,
       marketplaceManager,
       meshDiscovery,
@@ -1260,6 +1328,8 @@ export async function createHeadlessDaemon(options = {}) {
       } catch {}
     }
     await safeCleanup(() => agentManager?.dispose?.())
+    await safeCleanup(() => schedulerService?.dispose?.())
+    await safeCleanup(() => botManager?.dispose?.())
     await safeCleanup(() => meshDiscovery?.dispose?.())
     await safeCleanup(() => peerMesh?.dispose?.())
     await safeCleanup(() => mobileLink?.dispose?.())
@@ -1395,6 +1465,24 @@ async function runCli(argv) {
   if (cmd === 'status' || cmd === 'requests' || cmd === 'devices' || cmd === 'peers' || cmd === 'targets' || cmd === 'stop') {
     const res = await callDaemonControl(cmd)
     console.log(JSON.stringify(res, null, 2))
+    return
+  }
+
+  if (cmd === 'schedules') {
+    const [, action = 'list', value, arg3] = argv
+    if (action === 'list') {
+      console.log(JSON.stringify(await callDaemonControl('schedules-list'), null, 2))
+    } else if (action === 'toggle' && value && ['on', 'off'].includes(arg3)) {
+      console.log(JSON.stringify(await callDaemonControl('schedules-toggle', { id: value, enabled: arg3 === 'on' }), null, 2))
+    } else if (action === 'run' && value) {
+      console.log(JSON.stringify(await callDaemonControl('schedules-trigger', { id: value }), null, 2))
+    } else if (action === 'runs' && value) {
+      console.log(JSON.stringify(await callDaemonControl('schedules-runs', { id: value, limit: Number(flagValue(argv, '--limit')) || 20 }), null, 2))
+    } else if (action === 'delete' && value) {
+      console.log(JSON.stringify(await callDaemonControl('schedules-delete', { id: value }), null, 2))
+    } else {
+      throw new Error('用法: schedules list | toggle <id> on|off | run <id> | runs <id> [--limit N] | delete <id>')
+    }
     return
   }
 
@@ -1644,6 +1732,7 @@ async function runCli(argv) {
       '  projects remove <项目 ID>                取消注册，文件保留在原目录',
       '  mcp add <配置文件.json> [--name 名称] [--agent id] [--project id]  在本机导入单个 MCP 服务',
       '  mcp list / mcp remove <服务 ID>          查看或移除第三方 MCP 服务',
+      '  schedules list | toggle <id> on|off | run <id> | runs <id> | delete <id>  管理本节点定时任务',
       '  stop                                    优雅关闭守护进程',
     ].join('\n'),
   )

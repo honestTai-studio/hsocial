@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { AgentMark } from '../components/AgentMark'
 import type { FeedbackKind } from '../components/BugFeedbackModal'
 import type { ConfirmRequest } from '../components/ConfirmModal'
+import { SystemMemorySection } from '../components/SystemMemoryPopover'
 import { UpdatePanel, type useUpdater } from '../components/UpdateModal'
 import { formatAgentJobMessage } from '../lib/agent-job-label'
 import { openExternalUrl, rpc } from '../lib/api'
@@ -38,7 +39,7 @@ import type {
   ThemeMode,
 } from '../types'
 
-type SettingsSection = 'general' | 'notifications' | 'computer' | 'agents' | 'memory' | 'network' | 'extensions' | 'updates' | `provider:${string}`
+export type SettingsSection = 'general' | 'notifications' | 'computer' | 'agents' | 'memory' | 'network' | 'extensions' | 'updates' | `provider:${string}`
 /** Pages that can also configure a paired computer. */
 const REMOTE_SECTIONS: SettingsSection[] = ['agents', 'memory', 'network', 'extensions', 'updates']
 
@@ -80,8 +81,8 @@ interface SettingsViewProps {
   onTestNotification?: () => void
   onPreviewSound?: (kind: NotificationSoundKind) => void
   isModal?: boolean
-  /** Open at the accounts of this agent on a paired computer. */
-  start?: { hostId: string; agentId: string } | null
+  /** Open at a specific section or agent provider page (local or paired computer). */
+  start?: { hostId?: string; agentId?: string; section?: SettingsSection } | null
   onClose?: () => void
 }
 
@@ -140,7 +141,9 @@ export function SettingsView({
   onClose,
 }: SettingsViewProps) {
   const { lang, isEn, setLang, t } = useDesktopI18n()
-  const [section, setSection] = useState<SettingsSection>(start?.agentId ? `provider:${start.agentId}` : start ? 'agents' : 'general')
+  const [section, setSection] = useState<SettingsSection>(
+    start?.section ? start.section : start?.agentId ? `provider:${start.agentId}` : start ? 'agents' : 'general',
+  )
   const [providersByHost, setProvidersByHost] = useState<Record<string, ProvidersState>>({})
   const [providersError, setProvidersError] = useState('')
   const [found, setFound] = useState('')
@@ -254,7 +257,7 @@ export function SettingsView({
     ['network', t('跨设备中继', 'Device relay')], ['network', t('代理规则', 'Proxy rules')],
     ['extensions', t('市场来源', 'Marketplace source')],
     ...(platforms.length > 0 ? [['extensions', t('平台账号', 'Platform accounts')] as [SettingsSection, string]] : []),
-    ['updates', t('更新渠道', 'Release channel')], ['updates', t('启动时检查更新', 'Check on launch')], ['updates', t('崩溃日志与反馈', 'Crash logs & feedback')], ['updates', t('数据目录', 'Data folder')],
+    ['updates', t('本机内存与性能', 'System memory & performance')], ['updates', t('内存占用与进程分析', 'Memory usage & process breakdown')], ['updates', t('更新渠道', 'Release channel')], ['updates', t('启动时检查更新', 'Check on launch')], ['updates', t('崩溃日志与反馈', 'Crash logs & feedback')], ['updates', t('数据目录', 'Data folder')],
   ]
   const query = searchQuery.trim().toLowerCase()
   const hits = query ? settingsIndex.filter(([, label]) => label.toLowerCase().includes(query)) : []
@@ -277,12 +280,33 @@ export function SettingsView({
     setProvidersError('')
     if (remoteOffline) return
     let live = true
-    const load = () => void workspaceRpc<ProvidersState>(targetHostId, 'providers.list')
-      .then((next) => { if (live) { setProvidersByHost((all) => ({ ...all, [targetHostId]: next })); setProvidersError('') } })
-      .catch((err) => { if (live) setProvidersError(err instanceof Error ? err.message : String(err)) })
+    let reqSeq = 0
+    const load = () => {
+      const seq = ++reqSeq
+      void workspaceRpc<ProvidersState>(targetHostId, 'providers.list')
+        .then((next) => {
+          if (live && seq === reqSeq) {
+            setProvidersByHost((all) => ({ ...all, [targetHostId]: next }))
+            setProvidersError('')
+          }
+        })
+        .catch((err) => {
+          if (live && seq === reqSeq) setProvidersError(err instanceof Error ? err.message : String(err))
+        })
+    }
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ hostId?: string }>).detail
+      if (detail?.hostId && detail.hostId !== targetHostId) return
+      load()
+    }
     load()
     window.addEventListener('focus', load)
-    return () => { live = false; window.removeEventListener('focus', load) }
+    window.addEventListener('workbench:providers-changed', onChanged)
+    return () => {
+      live = false
+      window.removeEventListener('focus', load)
+      window.removeEventListener('workbench:providers-changed', onChanged)
+    }
   }, [targetHostId, remoteOffline, providersSeq])
 
   useEffect(() => {
@@ -740,6 +764,20 @@ export function SettingsView({
       </Card>
       <div className="mt-3.5"><UpdatePanel updater={updater} /></div>
     </Block>}
+    <Block
+      title={isRemoteTarget ? t('远端内存与性能', 'Remote memory & performance') : t('本机内存与性能', 'System memory & performance')}
+      help={t(
+        '实时查看物理内存分布、交换空间与 hsocial 自身进程（Bridge V8 堆、Tauri、AI 智能体、终端、浏览器与 MCP）占用，方便日常排查与性能优化。',
+        'Inspect physical RAM breakdown, swap, and hsocial process footprint (Bridge V8 heap, Tauri, AI agents, terminals, browser, and MCP) for troubleshooting and optimization.',
+      )}
+    >
+      <SystemMemorySection
+        hostId={targetHostId}
+        hostLabel={isRemoteTarget ? activePeer?.name || targetHostId : t('本机', 'This device')}
+        offline={remoteOffline}
+        onToast={onToast}
+      />
+    </Block>
     <Block title={t('运行环境', 'Environment')} actions={<button type="button" className={btn} disabled={loadingDoctor || remoteOffline} onClick={() => void refreshDoctor(false)}><RefreshCw size={13} className={loadingDoctor ? 'animate-spin' : ''} />{t('重新检测', 'Check again')}</button>}>
       {effectiveDoctorChecks.length > 0 && <Card>{effectiveDoctorChecks.map((c) => <Row key={c.name} title={c.name} detail={c.message}>{c.ok ? <Good>{t('正常', 'OK')}</Good> : <span className="font-medium text-[var(--danger)]">{t('需要处理', 'Needs attention')}</span>}</Row>)}</Card>}
     </Block>

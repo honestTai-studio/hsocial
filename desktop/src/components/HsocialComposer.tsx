@@ -126,9 +126,9 @@ export const WORKBENCH_PRESETS: ComposerPreset[] = [
     icon: Layers,
     label: '制作 Artifact',
     enLabel: 'Create an artifact',
-    hint: '把内容做成网页、设计稿、看板或图解，直接在右侧预览',
-    enHint: 'Turn it into a page, design, dashboard or diagram and preview it on the right',
-    prompt: '请把下面的内容做成一个 Artifact。先读取设计规范，再写成单个自包含的网页并发布到右侧预览。\n\n内容：',
+    hint: '把内容做成网页、设计稿、看板或图解，点击会话卡片全屏预览',
+    enHint: 'Create a page, design, dashboard or diagram and open it full screen from the chat',
+    prompt: '请把下面的内容做成一个 Artifact。先读取设计规范，再写成单个自包含的网页并发布到会话预览。\n\n内容：',
     enPrompt: 'Turn the following into an artifact. Read the design guide first, then write one self-contained page and publish it to the preview.\n\nContent: ',
   },
 ]
@@ -188,7 +188,6 @@ interface HsocialComposerProps {
   projectName?: string | null
   onCompactContext?: () => Promise<void> | void
   compacting?: boolean
-  onOpenUrl?: (url: string) => void
   onPreviewFile?: (target: string) => void
   latestReply?: SkyReplySnapshot | null
   awaitingApproval?: boolean
@@ -241,7 +240,6 @@ export function HsocialComposer({
   projectName = null,
   onCompactContext,
   compacting = false,
-  onOpenUrl,
   onPreviewFile,
   latestReply = null,
   awaitingApproval = false,
@@ -1069,15 +1067,8 @@ export function HsocialComposer({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (onOpenUrl) onOpenUrl(lk.url)
-                    else void openExternalUrl(lk.url)
-                  }}
-                  title={
-                    onOpenUrl
-                      ? t(`在右侧浏览器打开 ${lk.url}`, `Open ${lk.url} in browser panel`)
-                      : t(`打开链接 ${lk.url}`, `Open ${lk.url}`)
-                  }
+                  onClick={() => void openExternalUrl(lk.url)}
+                  title={t(`在系统浏览器打开 ${lk.url}`, `Open ${lk.url} in system browser`)}
                   className="flex min-w-0 items-center gap-1.5 text-left hover:underline"
                 >
                   {lk.isLocal && (
@@ -1096,11 +1087,8 @@ export function HsocialComposer({
                 <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (onOpenUrl) onOpenUrl(lk.url)
-                      else void openExternalUrl(lk.url)
-                    }}
-                    title={onOpenUrl ? t('在右侧浏览器预览', 'Preview in right browser') : t('外部打开', 'Open externally')}
+                    onClick={() => void openExternalUrl(lk.url)}
+                    title={t('在系统浏览器打开', 'Open in system browser')}
                     className="flex h-5 w-5 items-center justify-center rounded-[5px] transition hover:bg-black/10 dark:hover:bg-white/10"
                     style={{ color: lk.isLocal ? '#059669' : '#2563eb' }}
                   >

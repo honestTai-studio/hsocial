@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { arch, homedir, platform, release } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -9,11 +9,9 @@ import { redact } from '../../dist/core/log.js'
 import { readTextIfExists, writeFileAtomic } from '../../dist/core/fsutil.js'
 import { hsocialHome } from '../../dist/core/paths.js'
 import { appendCrashLine } from './crash-guard.mjs'
+import { issueLink, REPO_SLUG } from './issue-link.mjs'
 
 const execFileAsync = promisify(execFile)
-const REPO_SLUG = 'honestTai/hsocial'
-const REPO_ISSUES_NEW_URL = `https://github.com/${REPO_SLUG}/issues/new`
-const MAX_URL_BODY_CHARS = 4800
 
 function buildGhCliEnv() {
   const home = homedir()
@@ -118,16 +116,6 @@ const KIND_LABELS = {
   feature: { label: 'enhancement', prefix: '[Feature] ' },
 }
 
-async function readSafeFile(filePath) {
-  try {
-    const st = await lstat(filePath)
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1024 * 1024) return ''
-    return await readFile(filePath, 'utf8')
-  } catch {
-    return ''
-  }
-}
-
 function parseCrashLines(raw, fallbackLayer) {
   const out = []
   if (!raw) return out
@@ -223,21 +211,31 @@ export class DiagnosticsManager {
     return { recorded: true, entry }
   }
 
+  // Typing in the feedback form must not reread, redact and sort every crash.
+  // Cache only the sanitized records and recheck all four files on every request.
+  #logs = null
+
   async _readAllLogs() {
-    const [uiRaw, bridgeRaw, nativeRaw, legacyRaw] = await Promise.all([
-      readSafeFile(this.uiFile),
-      readSafeFile(this.bridgeFile),
-      readSafeFile(this.nativeFile),
-      readSafeFile(this.legacyBridgeFile),
-    ])
-    const all = [
-      ...parseCrashLines(uiRaw, 'ui'),
-      ...parseCrashLines(bridgeRaw, 'bridge'),
-      ...parseCrashLines(nativeRaw, 'native'),
-      ...parseCrashLines(legacyRaw, 'bridge'),
-    ]
-    all.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    return all
+    const files = [this.uiFile, this.bridgeFile, this.nativeFile, this.legacyBridgeFile]
+    const layers = ['ui', 'bridge', 'native', 'bridge']
+    const stamps = await Promise.all(files.map(async (file) => {
+      const st = await lstat(file, { bigint: true }).catch(() => null)
+      if (!st?.isFile() || st.size > 2 * 1024 * 1024) return null
+      return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+    }))
+    const key = JSON.stringify(stamps)
+    if (this.#logs?.key === key) return this.#logs.records
+    const records = Promise.all(files.map(async (file, i) => {
+      if (!stamps[i]) return []
+      const raw = await readFile(file, { encoding: 'utf8', flag: constants.O_RDONLY | (constants.O_NOFOLLOW || 0) })
+        .catch(() => {
+          if (this.#logs?.key === key) this.#logs = null
+          return ''
+        })
+      return parseCrashLines(raw, layers[i])
+    })).then((groups) => groups.flat().sort((a, b) => Date.parse(b.at) - Date.parse(a.at)))
+    this.#logs = { key, records }
+    return records
   }
 
   async _readAckAt() {
@@ -293,6 +291,7 @@ export class DiagnosticsManager {
   }
 
   async clearCrashLogs() {
+    this.#logs = null
     for (const file of [this.uiFile, this.bridgeFile, this.nativeFile, this.legacyBridgeFile]) {
       try {
         const st = await lstat(file)
@@ -303,10 +302,18 @@ export class DiagnosticsManager {
     return { ok: true }
   }
 
-  /** Checks whether local `gh` CLI is installed and logged in — NEVER reads or returns any token. */
-  async getGhStatus() {
+  #ghProbe = null
+
+  getGhStatus() {
+    if (!this.#ghProbe || Date.now() >= this.#ghProbe.until) {
+      this.#ghProbe = { until: Date.now() + 15_000, result: this.#checkGhStatus() }
+    }
+    return this.#ghProbe.result
+  }
+
+  async #checkGhStatus() {
     try {
-      const { stdout, stderr } = await this.execFileImpl(resolveGhBinary(), ['auth', 'status'], {
+      const { stdout, stderr } = await this.execFileImpl(resolveGhBinary(), ['auth', 'status', '--hostname', 'github.com'], {
         timeout: 4000,
         encoding: 'utf8',
         windowsHide: true,
@@ -412,19 +419,12 @@ export class DiagnosticsManager {
 
     const issueTitle = `${meta.prefix}${sTitle.text || '问题反馈'}`.slice(0, 180)
     const body = finalSanitized.text
-    const truncatedForUrl = body.length > MAX_URL_BODY_CHARS
-    const urlBody = truncatedForUrl
-      ? `${body.slice(0, MAX_URL_BODY_CHARS)}\n\n> 完整脱敏日志已自动复制到剪贴板，请直接按 Cmd/Ctrl+V 替换或粘贴补充。`
-      : body
-    const webUrl = `${REPO_ISSUES_NEW_URL}?labels=${encodeURIComponent(meta.label)}&title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(urlBody)}`
-
     return {
       repo: REPO_SLUG,
       title: issueTitle,
       labels: meta.label.split(','),
       body,
-      webUrl,
-      truncatedForUrl,
+      ...issueLink(meta.label, issueTitle, body),
       attachedCrashCount,
       redactionStats: { pathsScrubbed, secretsScrubbed },
     }

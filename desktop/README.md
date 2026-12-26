@@ -46,7 +46,7 @@ The hsocial desktop application connects your macOS/Windows computers, headless 
 - **Git & Branches**: Open local or remote repos without copying code, inspect working-tree and staged diffs, switch/create worktree branches, and optionally share tracked Git diffs per project.
 - **Integrated Project Terminal**: Toggle with ``Ctrl + ` ``. Interactive PTY rooted in the project directory, one-click `Run` button on shell code blocks, and live background task panel.
 - **Embedded Browser**: Let Agents inspect local dev servers or external web apps inside an isolated profile or your desktop Chrome, with explicit confirmation before site access, navigation switches, or screenshot sharing.
-- **Artifacts & Multi-Format Preview**: Live side-by-side preview of interactive HTML dashboards, PDF, DOCX, XLSX, PPTX, CSV, SVG, Markdown, and images inside `exports/` with customizable design guidelines.
+- **Artifacts & Multi-Format Preview** — Open a chat card to watch an artifact finish or view it full screen. Press Esc or choose “Back to chat” to resume the conversation. Attached images and local images referenced in replies appear inline. The side panel still previews interactive HTML dashboards, PDF, DOCX, XLSX, PPTX, CSV, SVG, and Markdown.
 - **Encrypted File Transfer**: Send files up to 64 MiB per file (512 MiB / 256 items inbox cap per host) over the Noise channel with chunked resume and SHA-256 verification.
 - **Marketplace & Scoped MCP**: Install official or third-party MCP servers and hot-loadable platform plugins scoped per Agent and project.
 

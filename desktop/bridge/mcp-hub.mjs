@@ -29,6 +29,7 @@ const toolError = (text) => ({ content: [{ type: 'text', text }], isError: true 
 /** One child process or remote connection, shared by every session. */
 class SharedUpstream {
   #client = null
+  #transport = null
   #opening = null
   #idle = null
   #calls = new Map() // call -> session ID
@@ -40,6 +41,15 @@ class SharedUpstream {
     this.idleMs = idleMs
   }
 
+  get connected() {
+    return Boolean(this.#client)
+  }
+
+  get pid() {
+    const p = this.#transport?.pid
+    return Number.isInteger(p) && p > 1 ? p : null
+  }
+
   async #open(transport) {
     const client = new Client(CLIENT_INFO, { capabilities: { elicitation: { form: {} } } })
     client.setRequestHandler(ElicitRequestSchema, async ({ params }, { signal }) => {
@@ -49,9 +59,15 @@ class SharedUpstream {
       if (sessions.size !== 1) return { action: 'decline' }
       return this.elicit([...sessions][0], { server: this.spec.displayName || this.spec.name, params }, signal)
     })
-    client.onclose = () => { if (this.#client === client) this.#client = null }
+    client.onclose = () => {
+      if (this.#client === client) {
+        this.#client = null
+        this.#transport = null
+      }
+    }
     try {
       await client.connect(transport, { timeout: START_MS })
+      this.#transport = transport
       return client
     } catch (err) {
       await client.close().catch(() => {})
@@ -111,6 +127,7 @@ class SharedUpstream {
     clearTimeout(this.#idle)
     const client = this.#client
     this.#client = null
+    this.#transport = null
     await client?.close().catch(() => {})
   }
 }
@@ -289,6 +306,20 @@ export class McpHub {
       end(200, { jsonrpc: '2.0', id: message.id, error: { code: Number.isInteger(err?.code) ? err.code : -32603, message: text } })
     } finally {
       if (this.#running.get(key) === run) this.#running.delete(key)
+    }
+  }
+
+  runtimeStats() {
+    const pids = []
+    let connected = 0
+    for (const u of this.#upstreams.values()) {
+      if (u.connected) connected += 1
+      if (u.pid) pids.push(u.pid)
+    }
+    return {
+      upstreams: this.#upstreams.size,
+      connected,
+      pids,
     }
   }
 

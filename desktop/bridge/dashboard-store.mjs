@@ -513,6 +513,10 @@ function sanitizePersistedSession(s) {
       : {}),
     parentSessionId: typeof s.parentSessionId === 'string' && s.parentSessionId.trim() ? s.parentSessionId.trim() : null,
     delegateRole: typeof s.delegateRole === 'string' && s.delegateRole.trim() ? scrubInternalToolDetails(s.delegateRole).trim().slice(0, 48) : null,
+    ...(typeof s.origin === 'string' && ['user', 'schedule', 'bot', 'delegate'].includes(s.origin) ? { origin: s.origin } : {}),
+    ...(typeof s.scheduleId === 'string' && s.scheduleId.trim() ? { scheduleId: s.scheduleId.trim().slice(0, 64) } : {}),
+    ...(typeof s.scheduleName === 'string' && s.scheduleName.trim() ? { scheduleName: scrubInternalToolDetails(s.scheduleName).trim().slice(0, 80) } : {}),
+    ...(typeof s.scheduleRunId === 'string' && s.scheduleRunId.trim() ? { scheduleRunId: s.scheduleRunId.trim().slice(0, 64) } : {}),
     ...(Array.isArray(s.mcpServerIds) ? { mcpServerIds: s.mcpServerIds.filter((id) => typeof id === 'string').slice(0, 128) } : {}),
     ...(typeof s.projectId === 'string' && s.projectId.trim()
       ? {

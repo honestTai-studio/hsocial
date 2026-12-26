@@ -48,6 +48,7 @@ const CORE_TESTS = [
   'scripts/google-mcp.test.mjs',
   'scripts/mcp-hub.test.mjs',
   'scripts/bot-routines.test.mjs',
+  'scripts/scheduler.test.mjs',
   'scripts/vps-deployer.test.mjs',
   'scripts/device-link.test.mjs',
   'scripts/assistant-hosts.test.mjs',
@@ -56,6 +57,7 @@ const CORE_TESTS = [
   'scripts/installer-assets.test.mjs',
   'scripts/bundle-node.test.mjs',
   'scripts/diagnostics.test.mjs',
+  'scripts/system-stats.test.mjs',
 ]
 
 const SECURITY_TESTS = ['scripts/updater.test.mjs']

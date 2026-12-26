@@ -311,7 +311,7 @@ test('Upgraded Browser agent supports extract, console, wait, screenshot, multi-
     getProjectSync: (id) => (id === 'demo' ? { id: 'demo', name: 'Demo', path: home } : null),
     resolveProjectDir: async () => ({ dir: home }),
   })
-  const tools = new WorkspaceTools(host)
+  const tools = new WorkspaceTools(host, [], { headlessOnly: true })
   host.workspaceTools = tools
   const http = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })

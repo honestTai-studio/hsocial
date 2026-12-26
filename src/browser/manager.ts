@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { accessSync, constants, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -303,14 +303,17 @@ export function chromeUserDataCandidates(
               edge: [join(localAppData, 'Microsoft', 'Edge', 'User Data')],
             }
           })()
-        : {
-            stable: [join(home, '.config', 'google-chrome')],
-            canary: [join(home, '.config', 'google-chrome-canary')],
-            beta: [join(home, '.config', 'google-chrome-beta')],
-            dev: [join(home, '.config', 'google-chrome-unstable')],
-            chromium: [join(home, '.config', 'chromium')],
-            edge: [join(home, '.config', 'microsoft-edge')],
-          }
+        : (() => {
+            const xdgConfig = env.XDG_CONFIG_HOME || join(home, '.config')
+            return {
+              stable: [join(xdgConfig, 'google-chrome')],
+              canary: [join(xdgConfig, 'google-chrome-canary')],
+              beta: [join(xdgConfig, 'google-chrome-beta')],
+              dev: [join(xdgConfig, 'google-chrome-unstable')],
+              chromium: [join(xdgConfig, 'chromium')],
+              edge: [join(xdgConfig, 'microsoft-edge')],
+            }
+          })()
   if (channel) return byChannel[channel]
   return [...byChannel.stable, ...byChannel.canary, ...byChannel.beta, ...byChannel.dev, ...byChannel.chromium, ...byChannel.edge]
 }
@@ -1843,25 +1846,24 @@ export class BrowserManager {
     if (s.profile && this.activeProfiles.get(s.profile) === sessionId) this.activeProfiles.delete(s.profile)
     for (const unsub of s.unsub_network) unsub()
     s.unsub_network = []
+    const fastShutdown = this.shutdown.signal.aborted
     if (s.mode === 'managed') {
-      await s.cdp.send('Browser.close', {}, { timeoutMs: 3_000 }).catch(() => {})
+      await s.cdp.send('Browser.close', {}, { timeoutMs: fastShutdown ? 600 : 3_000 }).catch(() => {})
     } else if (s.owned_target_id) {
-      await s.cdp.send('Target.closeTarget', { targetId: s.owned_target_id }, { timeoutMs: 2_000 }).catch(() => {})
+      await s.cdp.send('Target.closeTarget', { targetId: s.owned_target_id }, { timeoutMs: fastShutdown ? 500 : 2_000 }).catch(() => {})
     }
     s.cdp.close()
-    if (s.process) await this.terminateProcess(s.process)
+    if (s.process) await this.terminateProcess(s.process, fastShutdown)
     return { closed: true, session_id: sessionId }
   }
 
   async closeAll(): Promise<void> {
     this.shutdown.abort()
     await Promise.allSettled([...this.startTasks])
-    for (const id of [...this.sessions.keys()]) {
-      await this.close(id).catch(() => {})
-    }
+    await Promise.allSettled([...this.sessions.keys()].map((id) => this.close(id)))
   }
 
-  private async terminateProcess(proc: ManagedProcess): Promise<void> {
+  private async terminateProcess(proc: ManagedProcess, fast = false): Promise<void> {
     if (proc.pid == null || proc.exitCode !== null || proc.signalCode !== null) return
     const waitExit = (ms: number) =>
       new Promise<boolean>((resolveExit) => {
@@ -1876,15 +1878,35 @@ export class BrowserManager {
         }
         proc.once('exit', onExit)
       })
+    const signalTree = (sig: NodeJS.Signals) => {
+      if (process.platform !== 'win32') {
+        let sentGroup = false
+        try {
+          process.kill(-proc.pid!, sig)
+          sentGroup = true
+        } catch {}
+        if (!sentGroup) {
+          try {
+            proc.kill(sig)
+          } catch {}
+        }
+      } else {
+        if (sig === 'SIGKILL') {
+          try {
+            execFile('taskkill.exe', ['/PID', String(proc.pid!), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {})
+          } catch {}
+        }
+        try {
+          proc.kill(sig)
+        } catch {}
+      }
+    }
+    signalTree('SIGTERM')
+    if (await waitExit(fast ? 450 : 3_000)) return
+    signalTree('SIGKILL')
     try {
-      if (process.platform !== 'win32') process.kill(-proc.pid, 'SIGTERM')
-      else proc.kill('SIGTERM')
+      proc.kill('SIGKILL')
     } catch {}
-    if (await waitExit(3_000)) return
-    try {
-      if (process.platform !== 'win32') process.kill(-proc.pid, 'SIGKILL')
-      else proc.kill('SIGKILL')
-    } catch {}
-    await waitExit(1_000)
+    await waitExit(fast ? 300 : 1_000)
   }
 }

@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { authorizedBrowserUrl, BrowserManager, isLoopbackHost, validateNavUrl } from '../../dist/browser/manager.js'
+import { promisify } from 'node:util'
+import { authorizedBrowserUrl, BrowserManager, isLoopbackHost, resolveAutoConnectCdpUrl, validateNavUrl } from '../../dist/browser/manager.js'
 import { redact } from '../../dist/core/log.js'
 import { hsocialHome } from '../../dist/core/paths.js'
 import { ALT, CTRL, keyEvent, META, parseShortcut, Pointer, SHIFT } from './browser-input.mjs'
@@ -13,8 +15,211 @@ import {
 import { LoopbackSockets } from './loopback-sockets.mjs'
 import { copyText } from './remote-desktop.mjs'
 
+const execFileAsync = promisify(execFile)
+const OWNER_MARKER_FILE = 'hsocial-owner.json'
+const MANAGED_WORKSPACE_PROFILE_RE = /^(?:dev|ws)-[a-zA-Z0-9._-]+$/
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err?.code === 'EPERM'
+  }
+}
+
+async function listSystemProcesses(targetPlatform = process.platform) {
+  if (targetPlatform === 'win32') {
+    try {
+      const psScript =
+        "$ErrorActionPreference='SilentlyContinue'; " +
+        "$items = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*browser-profiles*' } | ForEach-Object { [PSCustomObject]@{ pid = [int]$_.ProcessId; args = [string]$_.CommandLine } }); " +
+        'if ($items.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $items -Compress }'
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        { timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      )
+      const parsed = JSON.parse(String(stdout || '[]').trim() || '[]')
+      const arr = Array.isArray(parsed) ? parsed : parsed ? [parsed] : []
+      return arr
+        .filter((p) => Number.isInteger(p?.pid) && p.pid > 1 && typeof p?.args === 'string')
+        .map((p) => ({ pid: p.pid, args: p.args }))
+    } catch {
+      return []
+    }
+  }
+  try {
+    const { stdout } = await execFileAsync('/bin/ps', ['-ww', '-eo', 'pid=,args='], {
+      timeout: 3000,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+    const out = []
+    for (const raw of String(stdout || '').split('\n')) {
+      const line = raw.trim()
+      if (!line) continue
+      const sp = line.search(/\s/)
+      if (sp <= 0) continue
+      const pid = Number(line.slice(0, sp))
+      if (!Number.isInteger(pid) || pid <= 1) continue
+      out.push({ pid, args: line.slice(sp + 1).trim() })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function killSystemProcess(pid, sig, targetPlatform = process.platform) {
+  if (targetPlatform === 'win32') {
+    if (sig === 'SIGKILL') {
+      try {
+        execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {})
+      } catch {}
+    }
+    try { process.kill(pid, sig) } catch {}
+    return
+  }
+  try { process.kill(-pid, sig) } catch {}
+  try { process.kill(pid, sig) } catch {}
+}
+
+/** Extracts a managed `dev-*` / `ws-*` profile folder name from Chrome CLI args across POSIX and Windows quoting/slashes. */
+export function extractManagedProfileFromArgs(args, prefixes, isWindows = process.platform === 'win32') {
+  const text = String(args || '')
+  const re = /(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|([^\s"]+)))/gi
+  let match
+  while ((match = re.exec(text)) !== null) {
+    const rawDir = (match[1] ?? match[2] ?? match[3] ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!rawDir) continue
+    const cmpDir = isWindows ? rawDir.toLowerCase() : rawDir
+    for (const prefix of prefixes) {
+      const normPrefix = `${String(prefix).replace(/\\/g, '/').replace(/\/+$/, '')}/`
+      const cmpPrefix = isWindows ? normPrefix.toLowerCase() : normPrefix
+      if (!cmpDir.startsWith(cmpPrefix)) continue
+      const seg = rawDir.slice(normPrefix.length)
+      if (seg && !seg.includes('/') && !seg.includes('..') && MANAGED_WORKSPACE_PROFILE_RE.test(seg)) {
+        return seg
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Reaps orphaned headless Chrome processes left behind under `<home>/browser-profiles/(dev-*|ws-*)`
+ * after a previous Bridge crash or forced termination, and deletes stale ephemeral `dev-*` dirs.
+ * Never touches user-owned Chrome instances, non-headless auth profiles, or browsers owned by another live hsocial process.
+ */
+export async function reapOrphanedWorkspaceBrowsers({
+  homeDir = hsocialHome(),
+  currentPid = process.pid,
+  targetPlatform = process.platform,
+  excludeProfiles = () => new Set(),
+  listProcesses = () => listSystemProcesses(targetPlatform),
+  isAlive = isProcessAlive,
+  killProcess = (pid, sig) => killSystemProcess(pid, sig, targetPlatform),
+  removeDir = (dir) => rm(dir, { recursive: true, force: true, maxRetries: 3 }),
+  waitMs = 350,
+} = {}) {
+  const isWindows = targetPlatform === 'win32'
+  const profilesRoot = join(homeDir, 'browser-profiles')
+  let realProfilesRoot = profilesRoot
+  try {
+    const info = await lstat(profilesRoot)
+    if (!info.isDirectory() || info.isSymbolicLink()) return { killed: [], removedDirs: [] }
+    realProfilesRoot = await realpath(profilesRoot)
+  } catch {
+    return { killed: [], removedDirs: [] }
+  }
+
+  const prefixes = [...new Set([profilesRoot, realProfilesRoot].map((p) => p.replace(/[\\/]+$/, '')))]
+  const procs = await listProcesses()
+  const activeProfileNames = new Set()
+  const killed = []
+  const killedPids = new Set()
+
+  for (const proc of procs) {
+    const args = String(proc.args || '')
+    // Ignore Chrome subprocess helpers (renderer/gpu/utility) — kill main browser process cleanly
+    if (/(?:^|\s)"?--type=/i.test(args)) continue
+    const matchedProfile = extractManagedProfileFromArgs(args, prefixes, isWindows)
+    if (!matchedProfile) continue
+    const excluded = typeof excludeProfiles === 'function' ? excludeProfiles() : excludeProfiles
+    // A visible window can outlive its bridge. Preserve its temporary profile, too.
+    if (excluded?.has?.(matchedProfile) || !/(?:^|\s)"?--headless(?:=|\s|"|$)/i.test(args)) {
+      activeProfileNames.add(matchedProfile)
+      continue
+    }
+
+    const dirPath = join(realProfilesRoot, matchedProfile)
+    let ownerPid = null
+    try {
+      const raw = await readFile(join(dirPath, OWNER_MARKER_FILE), 'utf8')
+      const parsed = JSON.parse(raw)
+      if (Number.isInteger(parsed?.ownerPid)) ownerPid = parsed.ownerPid
+    } catch {}
+
+    // Respect another live hsocial instance (e.g. concurrent dev/preview bridge sharing a dir)
+    if (ownerPid && ownerPid !== currentPid && isAlive(ownerPid)) {
+      activeProfileNames.add(matchedProfile)
+      continue
+    }
+
+    killProcess(proc.pid, 'SIGTERM')
+    killed.push({ pid: proc.pid, profile: matchedProfile })
+    killedPids.add(proc.pid)
+  }
+
+  if (killedPids.size > 0 && waitMs > 0) {
+    await sleep(waitMs)
+    for (const pid of killedPids) {
+      if (isAlive(pid)) killProcess(pid, 'SIGKILL')
+    }
+  }
+
+  // Remove stale ephemeral `dev-*` directories that no live hsocial instance owns
+  const removedDirs = []
+  try {
+    const entries = await readdir(realProfilesRoot, { withFileTypes: true })
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !ent.name.startsWith('dev-') || !MANAGED_WORKSPACE_PROFILE_RE.test(ent.name)) continue
+      const excluded = typeof excludeProfiles === 'function' ? excludeProfiles() : excludeProfiles
+      if (activeProfileNames.has(ent.name) || excluded?.has?.(ent.name)) continue
+      const dirPath = join(realProfilesRoot, ent.name)
+      let ownerPid = null
+      try {
+        const raw = await readFile(join(dirPath, OWNER_MARKER_FILE), 'utf8')
+        const parsed = JSON.parse(raw)
+        if (Number.isInteger(parsed?.ownerPid)) ownerPid = parsed.ownerPid
+      } catch {}
+      if (ownerPid && ownerPid !== currentPid && isAlive(ownerPid)) continue
+      await removeDir(dirPath).catch(() => {})
+      removedDirs.push(ent.name)
+    }
+  } catch {}
+
+  return { killed, removedDirs }
+}
+
 const SAFE_CHROME_CHANNELS = new Set(['stable', 'edge', 'canary', 'beta', 'dev', 'chromium'])
+const SAFE_BROWSER_MODES = new Set(['auto', 'desktop', 'managed'])
 const MAX_BROWSERS = 4
+
+/**
+ * Returns true when running in a headless-only environment (e.g. cloud/server Linux without X11/Wayland
+ * display, or explicit `HSOCIAL_HEADLESS=1`). In such environments we always use headless Chrome and
+ * skip desktop browser probing. macOS, Windows, and GUI Linux (DISPLAY/WAYLAND_DISPLAY) return false.
+ */
+export function isHeadlessEnvironment(targetPlatform = process.platform, env = process.env) {
+  const forced = String(env?.HSOCIAL_HEADLESS || '').trim().toLowerCase()
+  if (forced === '1' || forced === 'true') return true
+  if (targetPlatform === 'linux') {
+    return !env?.DISPLAY?.trim() && !env?.WAYLAND_DISPLAY?.trim()
+  }
+  return false
+}
 const MAX_LOGS = 60
 const MAX_REQUESTS = 200
 const SCALE = 2
@@ -109,15 +314,54 @@ export class WorkspaceBrowser {
   pages = new Map()
   pending = new Set()
   viewers = new Map()
-  // What an agent's own browser uses: a profile that keeps sign-ins, or null for a throwaway one.
+  // 'auto': prefer sharing the user's running desktop browser (Mac/Win/GUI Linux) if remote debugging is
+  // reachable. The isolated fallback has a visible window on desktops.
+  browserMode = 'auto'
+  desktopChannel = 'stable'
+  // What an agent's own managed browser uses: a profile that keeps sign-ins, or null for a throwaway one.
   agentProfile = 'default'
   // An agent call returns after this long with the user still in control, so that no client times out.
   waitMs = 45_000
   #hosts = new Map()
   #sockets = new LoopbackSockets((ws, scope) => this.#serve(ws, scope))
 
-  constructor(reserved = []) {
+  constructor(reserved = [], { autoReap = true, browserMode = 'auto', desktopChannel = 'stable', headlessOnly = null, probeDesktop = null } = {}) {
     this.reserved = [18620, 18621, 9222, Number(process.env.HSOCIAL_VITE_PORT), Number(process.env.HSOCIAL_BRIDGE_PORT), ...reserved]
+    this.browserMode = SAFE_BROWSER_MODES.has(browserMode) ? browserMode : 'auto'
+    this.desktopChannel = SAFE_CHROME_CHANNELS.has(desktopChannel) ? desktopChannel : 'stable'
+    this._headlessOnly = typeof headlessOnly === 'boolean' ? headlessOnly : null
+    this._probeDesktop = typeof probeDesktop === 'function' ? probeDesktop : (channel) => resolveAutoConnectCdpUrl({ channel })
+    if (autoReap) {
+      this._reapPromise = reapOrphanedWorkspaceBrowsers({
+        excludeProfiles: () => new Set([...this.pages.values()].map((p) => p.id)),
+      }).catch(() => ({ killed: [], removedDirs: [] }))
+    }
+  }
+
+  #isHeadlessOnly() {
+    return this._headlessOnly !== null ? this._headlessOnly : isHeadlessEnvironment()
+  }
+
+  /**
+   * Attempts to attach to an already-running real desktop Chromium browser (Chrome/Edge/Chromium) with
+   * remote debugging enabled. Returns null if an isolated profile is needed.
+   */
+  async #tryAutoConnectDesktop(scope, preferredChannel = this.desktopChannel) {
+    if (this.#isHeadlessOnly()) return null
+    const primary = SAFE_CHROME_CHANNELS.has(preferredChannel) ? preferredChannel : 'stable'
+    const candidates = [primary, ...['stable', 'edge', 'chromium'].filter((c) => c !== primary)]
+    for (const channel of candidates) {
+      const reachable = await this._probeDesktop(channel).then(() => true, () => false)
+      if (!reachable) continue
+      try {
+        scope.check()
+        return await this.#create(scope, { mode: 'desktop', channel })
+      } catch {
+        // A cancelled turn must not open another window after a failed handshake.
+        scope.check()
+      }
+    }
+    return null
   }
 
   // ---------------------------------------------------------------- lifetime
@@ -127,7 +371,14 @@ export class WorkspaceBrowser {
     if (this.pages.get(page.key) === page) this.pages.delete(page.key)
     page.ask = null
     const task = page.chrome.closeAll()
-      .then(() => (page.ephemeral && page.dir ? rm(page.dir, { recursive: true, force: true, maxRetries: 3 }) : undefined))
+      .then(async () => {
+        if (!page.dir) return
+        if (page.ephemeral) {
+          await rm(page.dir, { recursive: true, force: true, maxRetries: 3 })
+        } else {
+          await rm(join(page.dir, OWNER_MARKER_FILE), { force: true }).catch(() => {})
+        }
+      })
       .catch(() => {})
       .finally(() => this.pending.delete(task))
     page.closed = task
@@ -198,8 +449,28 @@ export class WorkspaceBrowser {
     try {
       if (mode === 'desktop') await page.chrome.connect({ sessionId: id, autoConnect: true, channel, newTab: false })
       else {
-        if (mode === 'persistent') await mkdir(page.dir, { recursive: true, mode: 0o700 })
-        await page.chrome.launch({ sessionId: id, profile: id, headless: true, scaleFactor: SCALE, windowSize: { width: page.width, height: page.height } })
+        if (page.dir) {
+          await mkdir(page.dir, { recursive: true, mode: 0o700 })
+          await writeFile(
+            join(page.dir, OWNER_MARKER_FILE),
+            `${JSON.stringify({ pid: null, ownerPid: process.pid, profile: id, ephemeral: page.ephemeral, createdAt: new Date().toISOString() })}\n`,
+            { mode: 0o600 },
+          ).catch(() => {})
+        }
+        const headless = this.#isHeadlessOnly()
+        await page.chrome.launch({
+          sessionId: id, profile: id, headless,
+          ...(headless ? { scaleFactor: SCALE } : {}),
+          windowSize: { width: page.width, height: page.height },
+        })
+        const chromePid = page.chrome.getSession(id)?.process?.pid ?? null
+        if (page.dir) {
+          await writeFile(
+            join(page.dir, OWNER_MARKER_FILE),
+            `${JSON.stringify({ pid: chromePid, ownerPid: process.pid, profile: id, ephemeral: page.ephemeral, createdAt: new Date().toISOString() })}\n`,
+            { mode: 0o600 },
+          ).catch(() => {})
+        }
       }
       if (page.closed) throw new Error('浏览器已关闭')
       await this.#wire(page)
@@ -865,8 +1136,27 @@ export class WorkspaceBrowser {
     let page = this.pages.get(key)
 
     if (action === 'stream') return this.#sockets.open(scope)
-    if (action === 'listProfiles') return { profiles: await listWorkspaceProfiles(), external: await detectExternalBrowserProfiles() }
-    if (action === 'setProfile') return { profile: (this.agentProfile = sanitizeWorkspaceProfile(params.profile)) }
+    if (action === 'listProfiles') {
+      return {
+        profiles: await listWorkspaceProfiles(),
+        external: await detectExternalBrowserProfiles(),
+        mode: this.browserMode,
+        channel: this.desktopChannel,
+        profile: this.agentProfile || 'ephemeral',
+        headlessOnly: this.#isHeadlessOnly(),
+      }
+    }
+    if (action === 'setProfile') {
+      if (params.profile !== undefined) this.agentProfile = sanitizeWorkspaceProfile(params.profile)
+      if (typeof params.mode === 'string' && SAFE_BROWSER_MODES.has(params.mode)) this.browserMode = params.mode
+      if (typeof params.channel === 'string' && SAFE_CHROME_CHANNELS.has(params.channel)) this.desktopChannel = params.channel
+      return {
+        mode: this.browserMode,
+        channel: this.desktopChannel,
+        profile: this.agentProfile,
+        headlessOnly: this.#isHeadlessOnly(),
+      }
+    }
     if (action === 'clearProfile') {
       const name = sanitizeWorkspaceProfile(params.profile)
       if (!name) throw new Error('请指定要清理的持久化档案名')
@@ -879,6 +1169,7 @@ export class WorkspaceBrowser {
       return importProfile(plan, params)
     }
     if (action === 'connectDesktop') {
+      if (this.#isHeadlessOnly()) throw new Error('无桌面环境只能使用独立浏览器')
       if (page) await this.close(page)
       scope.check()
       page = await this.#create(scope, { mode: 'desktop', channel: SAFE_CHROME_CHANNELS.has(params.channel) ? params.channel : 'stable' })
@@ -919,22 +1210,43 @@ export class WorkspaceBrowser {
 
     if (action === 'navigate') {
       const url = target(params.url, this.reserved, true).href
+      const explicitProfile = params.profile !== undefined
+      const requestedMode = typeof params.mode === 'string' && SAFE_BROWSER_MODES.has(params.mode) ? params.mode : null
+      const effectiveMode = explicitProfile
+        ? 'managed'
+        : requestedMode || (this.#isHeadlessOnly() ? 'managed' : this.browserMode)
+      const channel = SAFE_CHROME_CHANNELS.has(params.channel) ? params.channel : this.desktopChannel
       let profile = page ? page.profileName : null
-      if (params.profile !== undefined) profile = sanitizeWorkspaceProfile(params.profile)
-      // A link clicked in a conversation opens in the same browser its agent uses.
-      else if (!page && scope.session && this.agentProfile && await this.#claim(scope, this.agentProfile)) profile = this.agentProfile
-      if (page && page.mode !== 'desktop' && params.profile !== undefined && profile !== page.profileName) {
+      if (explicitProfile) profile = sanitizeWorkspaceProfile(params.profile)
+      if (page && page.mode !== 'desktop' && explicitProfile && profile !== page.profileName) {
         await this.close(page)
         page = null
       }
+      let freshlyConnectedDesktop = false
       if (!page) {
-        if (profile && !await this.#claim(scope, profile)) throw new Error('另一个会话正在使用这个独立浏览器，请先在那边关闭，或在菜单里换一个档案')
+        if (effectiveMode === 'desktop' && !this.#isHeadlessOnly()) {
+          page = await this.#create(scope, { mode: 'desktop', channel })
+          page.held = true
+          freshlyConnectedDesktop = true
+        } else if (effectiveMode === 'auto' && !this.#isHeadlessOnly()) {
+          page = await this.#tryAutoConnectDesktop(scope, channel)
+          if (page) {
+            page.held = true
+            freshlyConnectedDesktop = true
+          }
+        }
+      }
+      if (!page) {
+        // Claiming can close an idle window. Only do it after attempting to share desktop Chrome.
+        if (!explicitProfile && scope.session && this.agentProfile && await this.#claim(scope, this.agentProfile)) profile = this.agentProfile
+        if (explicitProfile && profile && !await this.#claim(scope, profile)) throw new Error('另一个会话正在使用这个独立浏览器，请先在那边关闭，或在菜单里换一个档案')
         const size = params.width === undefined ? {} : { width: bounded(params.width, 320, 1920), height: bounded(params.height, 320, 1600) }
         page = await this.#create(scope, { mode: profile ? 'persistent' : 'ephemeral', profileName: profile, ...size })
         if (!page.fixed) await this.#layout(page)
       }
       const tab = page.tabs.get(page.active)
-      if (params.newTab && tab.url !== 'about:blank') await this.#open(page, url, 'user')
+      // Never clobber an existing personal tab when freshly attaching to the user's real browser.
+      if (freshlyConnectedDesktop || (params.newTab && tab.url !== 'about:blank')) await this.#open(page, url, 'user')
       else {
         tab.owner = 'user'
         if (page.mode !== 'desktop') page.shared.delete(tab.id)
@@ -1092,12 +1404,19 @@ export class WorkspaceBrowser {
       scope.check()
       page = this.pages.get(keyOf(scope))
       if (!page) {
-        const profile = this.agentProfile && await this.#claim(scope, this.agentProfile) ? this.agentProfile : null
-        page = await this.#create(scope, { mode: profile ? 'persistent' : 'ephemeral', profileName: profile })
-        const blank = page.tabs.get(page.active)
-        blank.owner = 'agent'
-        page.shared.add(blank.id)
-        await this.#layout(page)
+        if (!this.#isHeadlessOnly() && this.browserMode === 'desktop') {
+          page = await this.#create(scope, { mode: 'desktop', channel: this.desktopChannel })
+        } else if (!this.#isHeadlessOnly() && this.browserMode === 'auto') {
+          page = await this.#tryAutoConnectDesktop(scope, this.desktopChannel)
+        }
+        if (!page) {
+          const profile = this.agentProfile && await this.#claim(scope, this.agentProfile) ? this.agentProfile : null
+          page = await this.#create(scope, { mode: profile ? 'persistent' : 'ephemeral', profileName: profile })
+          const blank = page.tabs.get(page.active)
+          blank.owner = 'agent'
+          page.shared.add(blank.id)
+          await this.#layout(page)
+        }
       }
       page.approvedOrigins.add(originOf(url))
     }
@@ -1128,8 +1447,12 @@ export class WorkspaceBrowser {
       guard()
       act('navigate', `打开 ${new URL(url).host}`)
       const current = page.tabs.get(page.active)
-      // A tab the user opened is theirs: the agent gets one of its own.
-      if (action === 'newTab' || (current.owner === 'user' && current.url !== 'about:blank' && !page.shared.has(current.id))) await this.#open(page, url, 'agent')
+      // A tab the user opened is theirs: the agent gets one of its own (strictly isolated in real desktop Chrome too).
+      if (
+        action === 'newTab' ||
+        (page.mode === 'desktop' && !page.shared.has(current.id)) ||
+        (current.owner === 'user' && current.url !== 'about:blank' && !page.shared.has(current.id))
+      ) await this.#open(page, url, 'agent')
       else {
         if (current.url === 'about:blank') { current.owner = 'agent'; page.shared.add(current.id) }
         await this.#goto(page, current, url)

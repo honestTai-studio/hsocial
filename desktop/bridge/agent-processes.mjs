@@ -45,6 +45,16 @@ export class AgentProcesses {
     return entry.stopped
   }
 
+  pids() {
+    const out = []
+    for (const child of this.#children.keys()) {
+      if (Number.isInteger(child?.pid) && child.pid > 1 && child.exitCode === null && !child.signalCode) {
+        out.push(child.pid)
+      }
+    }
+    return out
+  }
+
   async dispose() {
     this.#closing = true
     await Promise.all([...this.#children.keys()].map((child) => this.stop(child)))

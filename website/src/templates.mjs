@@ -1,6 +1,6 @@
 // Shared Zero-JS SSR HTML Templates & Per-Page SEO/GEO Schema.org Generators for hsocial.app
 
-export const ASSET_VER = '0.7.4-2';
+export const ASSET_VER = '0.7.4-3';
 
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -422,7 +422,7 @@ function renderWorkbenchMain(copy) {
             </div>
             <div class="micro-ui" style="background:#ffffff">
               <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:6px"><span class="ember-dot"></span><span data-i18n="workbench.approveTitle">内容发布审批</span></div>
-              <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:10px">hsocial v${esc(copy.version)} Release Thread</div>
+              <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:10px">hsocial <span data-ver-text>v${esc(copy.version)}</span> Release Thread</div>
               <div style="display:grid;gap:6px;margin-bottom:12px">
                 <div style="display:flex;justify-content:space-between"><span data-i18n="workbench.ap1">✓ 内容生成</span><span style="color:var(--green-ink)" data-i18n="workbench.apDone">已完成</span></div>
                 <div style="display:flex;justify-content:space-between"><span data-i18n="workbench.ap2">✓ 事实校对</span><span style="color:var(--green-ink)" data-i18n="workbench.apPass">通过</span></div>
@@ -645,44 +645,52 @@ function renderRemoteMain(copy) {
 function renderMarketplaceMain(copy) {
   const zh = copy.zh;
   const m = zh.marketplace;
-  const iconFor = (id) => ({ x: SVG.x, youtube: SVG.yt, context7: SVG.book, 'chrome-devtools-mcp': SVG.chrome, 'playwright-mcp': SVG.masks, 'github-mcp': SVG.gh }[id] || SVG.layers);
+  const officialItems = (copy.defaultMarketplace || []).filter((it) => it.origin === 'hsocial' || /^hsocial/i.test(it.author || ''));
+  const iconFor = (id) => ({ x: SVG.x, youtube: SVG.yt }[id] || SVG.layers);
 
   return `
     <section class="sec sec-paper mkt-hero-bg" style="padding-top:clamp(38px,5.5vw,68px)">
       <div class="wrap">
-        <div class="center" style="margin-bottom:38px">
-          <div class="eyebrow-pill" data-hero-stagger style="--d:0ms">MARKETPLACE · <span data-i18n="marketplace.eyebrowShort">26 工具 MCP</span></div>
+        <div class="center" style="margin-bottom:34px">
+          <div class="eyebrow-pill" data-hero-stagger style="--d:0ms">OFFICIAL MARKETPLACE · <span data-i18n="marketplace.eyebrowShort">${esc(m.eyebrowShort)}</span></div>
           <h1 class="h-hero" data-hero-stagger style="--d:80ms">
-            <span data-i18n="marketplace.h1NoDot">纯净开源核心，按需热加载扩展</span><span class="ember-period" data-i18n-period>。</span>
+            <span data-i18n="marketplace.h1NoDot">${esc(m.h1NoDot)}</span><span class="ember-period" data-i18n-period>。</span>
           </h1>
           <p class="subcopy" data-hero-stagger style="--d:160ms" data-i18n="marketplace.sub">${esc(m.sub)}</p>
+          <div class="mono" id="mkt-live-badge" data-hero-stagger style="--d:200ms;margin-top:16px;display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-3);padding:5px 12px;border-radius:99px;background:rgba(255,255,255,0.72);border:1px solid var(--line)">
+            <span class="ember-dot" style="width:7px;height:7px"></span>
+            <span>${esc(m.liveSynced.replace('{n}', String(officialItems.length)))}</span>
+          </div>
         </div>
 
         <div class="mkt-toolbar" data-hero-stagger style="--d:220ms">
-          <div class="mkt-tabs" role="group" aria-label="扩展类型筛选">
-            ${m.tabs.map((tb, i) => `<button type="button" class="mkt-tab" data-mkt-tab="${esc(tb.id)}" aria-pressed="${i === 0 ? 'true' : 'false'}">${esc(tb.label)}</button>`).join('')}
+          <div class="mkt-tabs" id="mkt-tabs" role="group" aria-label="官方扩展筛选">
+            <button type="button" class="mkt-tab" data-mkt-tab="all" aria-pressed="true">${esc(m.tabs[0].label)} (${officialItems.length})</button>
           </div>
           <input type="search" id="mkt-search" class="mkt-search" placeholder="${esc(m.searchPh)}" data-i18n-ph="marketplace.searchPh" aria-label="${esc(m.searchPh)}" />
         </div>
 
         <div class="mkt-grid" id="mkt-grid">
-          ${(copy.defaultMarketplace || [])
+          ${officialItems
             .map((it, idx) => {
               const isPlugin = it.kind === 'plugin';
               return `
                 <article class="mkt-card" data-reveal style="--stagger:${Math.min(idx * 55, 280)}ms">
                   <div>
-                    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
-                      <span class="mkt-ic">${iconFor(it.id)}</span>
-                      <div>
-                        <strong style="font-size:16px;display:block">${esc(it.name)}</strong>
-                        <span class="mono" style="font-size:12px;color:var(--ink-3)">v${esc(it.version)} · ${esc(isPlugin ? m.pluginBadge : m.mcpBadge)}</span>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+                      <div style="display:flex;align-items:center;gap:12px">
+                        <span class="mkt-ic">${iconFor(it.id)}</span>
+                        <div>
+                          <strong style="font-size:16px;display:block">${esc(it.name)}</strong>
+                          <span class="mono" style="font-size:12px;color:var(--ink-3)">v${esc(it.version)} · ${esc(isPlugin ? m.pluginBadge : m.mcpBadge)}</span>
+                        </div>
                       </div>
+                      <span class="mono" style="font-size:11px;padding:3px 9px;border-radius:99px;background:var(--ember-soft);color:var(--ember);font-weight:600">${esc(m.officialBadge)}</span>
                     </div>
                     <p style="margin:0;font-size:13.5px;color:var(--ink-2)">${esc(it.description)}</p>
                   </div>
-                  <div style="display:flex;justify-content:space-between;align-items:center">
-                    <span class="mono" style="font-size:11.5px;color:var(--ink-3)">${esc(it.id)}</span>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                    <span class="mono" style="font-size:11.5px;color:var(--ink-3)">${esc(it.id)} · SHA-256</span>
                     <button type="button" class="plug-btn" data-toggle-plug="${esc(it.id)}" aria-pressed="${isPlugin ? 'true' : 'false'}">${isPlugin ? '✓ 已热加载' : '安装预览'}</button>
                   </div>
                 </article>
@@ -837,7 +845,7 @@ function renderDownloadMain(copy) {
       <div class="wrap">
         <div class="center">
           <img src="/media/logo.png" alt="hsocial 图标" width="68" height="68" data-hero-stagger style="--d:0ms;width:68px;height:68px;border-radius:18px;margin:0 auto 16px;box-shadow:0 16px 32px -10px rgba(0,0,0,0.28)" />
-          <div class="eyebrow mono" data-hero-stagger style="--d:70ms;margin-bottom:10px"><span data-ver-text>v${esc(copy.version)}</span> · <span data-i18n="download.signMeta">Ed25519 离线签名校验 · 内置独立 Node.js v24</span></div>
+          <div class="eyebrow mono" data-hero-stagger style="--d:70ms;margin-bottom:10px"><span data-ver-text>v${esc(copy.version)}</span><span id="dl-release-date"></span> · <span data-i18n="download.signMeta">Ed25519 离线签名校验 · 内置独立 Node.js v24</span></div>
           <h1 class="h-hero" data-hero-stagger style="--d:140ms">
             <span data-i18n="download.h1Short">下载 hsocial，即刻开始</span><span class="ember-period" data-i18n-period>。</span>
           </h1>
@@ -858,7 +866,8 @@ function renderDownloadMain(copy) {
             </div>
             <div>
               <a class="btn btn-ink" id="dl-mac-arm" style="width:100%" href="/dl/mac-arm?src=download">${SVG.dl} <span data-i18n="download.macArm">${esc(d.macArm)}</span></a>
-              <div class="center" style="margin-top:10px">
+              <div class="center mono" id="dl-mac-meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-3)"></div>
+              <div class="center" style="margin-top:8px">
                 <a id="dl-mac-intel" style="font-size:13px;color:var(--ink-2)" href="/dl/mac-intel?src=download"><span data-i18n="download.macIntel">${esc(d.macIntel)}</span> →</a>
               </div>
             </div>
@@ -878,6 +887,7 @@ function renderDownloadMain(copy) {
             </div>
             <div>
               <a class="btn btn-white-out" id="dl-win-exe" style="width:100%" href="/dl/win-x64?src=download">${SVG.dl} <span data-i18n="download.winBtn">${esc(d.winBtn)}</span></a>
+              <div class="center mono" id="dl-win-meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-3)"></div>
             </div>
           </article>
         </div>
@@ -1091,10 +1101,10 @@ export function renderPageHtml(route, copy, github, safeSiteDataJson) {
         <div class="foot-col">
           <h4 data-i18n="footer.cols.dev">${esc(zh.footer.cols.dev)}</h4>
           <ul>
-            <li><a href="${esc(gh)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a></li>
-            <li><a href="${esc(gh)}/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">GNU AGPL-3.0</a></li>
-            <li><a href="${esc(gh)}/blob/master/docs/zh-CN/quick-start.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.quickstart">${esc(zh.footer.links.quickstart)}</a></li>
-            <li><a href="${esc(gh)}/blob/master/docs/zh-CN/mcp.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.mcp">${esc(zh.footer.links.mcp)}</a></li>
+            <li><a href="${esc(gh)}" data-github-link target="_blank" rel="noopener noreferrer">GitHub ↗ <span class="mono" data-gh-stars style="font-size:11px;opacity:0.75"></span></a></li>
+            <li><a href="${esc(gh)}/blob/master/LICENSE" data-repo-path="/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">GNU AGPL-3.0</a></li>
+            <li><a href="${esc(gh)}/blob/master/docs/zh-CN/quick-start.md" data-repo-path="/blob/master/docs/zh-CN/quick-start.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.quickstart">${esc(zh.footer.links.quickstart)}</a></li>
+            <li><a href="${esc(gh)}/blob/master/docs/zh-CN/mcp.md" data-repo-path="/blob/master/docs/zh-CN/mcp.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.mcp">${esc(zh.footer.links.mcp)}</a></li>
           </ul>
         </div>
         <div class="foot-col">
@@ -1110,7 +1120,7 @@ export function renderPageHtml(route, copy, github, safeSiteDataJson) {
           <h4 data-i18n="footer.cols.eco">${esc(zh.footer.cols.eco)}</h4>
           <ul>
             <li><a href="/security" data-i18n="footer.links.security">${esc(zh.footer.links.security)}</a></li>
-            <li><a href="https://hrouter.net" target="_blank" rel="noopener noreferrer" data-i18n="footer.links.hrouter">${esc(zh.footer.links.hrouter)}</a></li>
+            <li><a href="https://hrouter.net" data-partner-footer-link target="_blank" rel="noopener noreferrer" data-i18n="footer.links.hrouter">${esc(zh.footer.links.hrouter)}</a></li>
             <li><button type="button" data-open-sponsor data-i18n="footer.links.sponsor">${esc(zh.footer.links.sponsor)}</button></li>
           </ul>
         </div>

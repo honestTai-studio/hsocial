@@ -50,13 +50,18 @@ import type {
 import { AgentLiveDock } from '../components/AgentLiveDock'
 import { BackgroundTasks } from '../components/BackgroundTasks'
 import { AgentQuestionCard } from '../components/AgentQuestionCard'
+import { ArtifactCard, ChatImage, ChatPreviewDialog } from '../components/SessionPreviews'
+import { indexTurnArtifacts, publishedFile, type ChatArtifact } from '../lib/session-artifacts'
 import type { SidePanelTab } from '../components/SidePanel'
 import { AgentMark } from '../components/AgentMark'
 import { getModelEffortInfo } from '../components/AgentModelPicker'
 import {
   attachmentTarget,
   extractPreviewableFilesFromText,
+  isDeliverableArtifactReference,
+  isImageFile,
   isPreviewableFileReference,
+  resolveChatFileTarget,
   uniqueFileTargets,
 } from '../lib/file-preview-utils'
 import { groupSteps, summarizeTools, unwrapShellCommand } from '../lib/step-format'
@@ -87,6 +92,7 @@ export interface DelegateSubAgentPayload {
 
 interface SessionViewProps {
   session: AcpSessionDetail
+  artifacts: ChatArtifact[]
   allSessions?: AcpSessionSummary[]
   runningSessionIds?: Set<string>
   agents: AcpAgentInfo[]
@@ -124,7 +130,6 @@ interface SessionViewProps {
   onOpenFullDataset?: (datasetId: string) => void
   onSelectItem?: (item: Record<string, unknown>, platformId: string) => void
   onPreviewFile?: (target: string) => void
-  onOpenUrl?: (url: string) => void
   /** Runs a command from a reply in the workbench terminal. Absent where there is no local terminal. */
   onRunCommand?: (command: string) => Promise<boolean>
   onOpenTerminal?: (id: string) => void
@@ -296,9 +301,9 @@ export function groupEntriesIntoBlocks(entries: AcpEntry[], running = false): Th
 
 function handleExternalLinkClick(e: ReactMouseEvent<HTMLAnchorElement>, href: string) {
   e.preventDefault()
-  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
-  if (sel && sel.trim().length > 0) return
-  openExternalUrl(href)
+  const sel = window.getSelection()
+  if (e.detail && sel?.rangeCount && !sel.isCollapsed && sel.getRangeAt(0).intersectsNode(e.currentTarget)) return
+  void openExternalUrl(href)
 }
 
 export function ExternalLinkText({ text, linkColor = 'var(--send)' }: { text: string; linkColor?: string }) {
@@ -349,7 +354,7 @@ function renderInlineNodes(
               key={key}
               type="button"
               onClick={() => onPreviewFile(node.value)}
-              title="点击在右侧预览栏直接渲染查看该文档"
+              title="点击预览文件"
               className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono-code text-[12px] font-medium transition hover:opacity-85"
               style={{
                 background: 'var(--fox-soft)',
@@ -392,7 +397,7 @@ function renderInlineNodes(
                 key={key}
                 type="button"
                 onClick={() => onPreviewFile(node.href)}
-                title="点击在右侧预览栏直接渲染查看该文档"
+                title="点击预览文件"
                 className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono-code text-[12px] font-medium transition hover:opacity-85"
                 style={{
                   background: 'var(--fox-soft)',
@@ -1410,6 +1415,7 @@ function TurnStepsBlock({
 
 export function SessionView({
   session,
+  artifacts,
   allSessions = [],
   runningSessionIds,
   agents,
@@ -1446,7 +1452,6 @@ export function SessionView({
   onOpenFullDataset,
   onSelectItem,
   onPreviewFile,
-  onOpenUrl,
   onRunCommand,
   onOpenTerminal,
   onRefreshAgents,
@@ -1499,6 +1504,30 @@ export function SessionView({
 
   const turnPhase = useMemo(() => deriveTurnPhase(activeEntries, running), [activeEntries, running])
   const blocks = useMemo(() => groupEntriesIntoBlocks(activeEntries, running), [activeEntries, running])
+  const turns = useMemo(() => indexTurnArtifacts(blocks, artifacts), [blocks, artifacts])
+  const project = session.projectId ? { id: session.projectId, path: session.projectPath } : null
+  const pending = running && Boolean(session.artifactPending)
+  const [preview, setPreview] = useState<{ sessionId: string; target?: string; after?: number } | null>(null)
+  const openPreview = (target: string) => setPreview({ sessionId: session.id, target })
+  const previewFile = (ref: string) => {
+    const file = publishedFile(ref, artifacts, project, session.id)
+    if (file) return openPreview(file.target)
+    const resolved = resolveChatFileTarget(ref, project, session.id)
+    if (resolved.mode === 'preview' && isDeliverableArtifactReference(ref)) return openPreview(resolved.target)
+    onPreviewFile?.(ref)
+  }
+  // Pin the first file published after opening the loading card, even if more arrive later.
+  useLayoutEffect(() => {
+    if (!preview) return
+    if (preview.sessionId !== session.id) {
+      setPreview(null)
+    } else if (preview.after !== undefined) {
+      const after = preview.after
+      const next = artifacts.filter((a) => a.updatedAt > after).at(-1)
+      if (next) setPreview({ sessionId: session.id, target: next.target })
+      else if (!pending) setPreview({ sessionId: session.id })
+    }
+  }, [artifacts, pending, preview, session.id])
 
   const latestVoiceReply = useMemo(() => {
     if (running || !session.entries.length) return null
@@ -1677,7 +1706,7 @@ export function SessionView({
   const retryCode = retry?.status ? ` (HTTP ${retry.status})` : ''
   /** Files the same turn already lists above its reply. */
   const listedFiles = (at: number) => {
-    const paths: string[] = []
+    const paths = turns[at].files.map((file) => file.relPath)
     for (let i = at - 1; i >= 0; i--) {
       const block = blocks[i]
       if (block.kind === 'steps') paths.push(...touchedFilesFromSteps(block.entries).map((f) => f.path))
@@ -1704,6 +1733,11 @@ export function SessionView({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {preview?.sessionId === session.id && (
+        <ChatPreviewDialog target={preview.target} pending={pending && preview.after !== undefined}
+          projectId={session.projectId} artifacts={artifacts} hostId={executionHostId} hostName={executionHostName}
+          onSelect={openPreview} onClose={() => setPreview(null)} />
+      )}
       {/* Session Tree Bar (only shown when this session is part of a parent/child collaboration tree) */}
       {(parentSession || childSessions.length > 0) && (
         <div
@@ -2015,7 +2049,9 @@ export function SessionView({
             blocks.map((block, idx) => {
               const isLast = idx === blocks.length - 1
               if (block.kind === 'steps') {
-                const touched = touchedFilesFromSteps(block.entries)
+                const touched = touchedFilesFromSteps(block.entries).filter((f) => !publishedFile(f.path, turns[idx].files, project, session.id))
+                const images = touched.filter((f) => f.status === 'done' && isImageFile(f.path) && isPreviewableFileReference(f.path)).slice(0, 12)
+                const otherFiles = touched.filter((f) => !images.includes(f))
                 return (
                   <div key={block.id}>
                   <TurnStepsBlock
@@ -2031,7 +2067,9 @@ export function SessionView({
                     onCopyCode={(code) => onCopyText(code, t('已复制代码块', 'Code copied'))}
                     onRunCommand={onRunCommand}
                   />
-                  {touched.length > 0 && <TurnFilesCard files={touched} projectPath={session.projectPath} onOpen={onPreviewFile} />}
+                  {otherFiles.length > 0 && <TurnFilesCard files={otherFiles} projectPath={session.projectPath} onOpen={previewFile} />}
+                  {images.length > 0 && <ReplyFiles files={images.map((f) => f.path)} session={session} hostId={executionHostId}
+                    settled={block.turnFinished} listed={[]} onOpen={previewFile} />}
                   </div>
                 )
               }
@@ -2049,31 +2087,33 @@ export function SessionView({
                 const userAttachments = entry.attachments || []
                 const userLinks = extractLinksFromText(bodyText || displayUserText, 4)
                 const userSegments = userLinks.length > 0 ? splitTextWithLinks(bodyText) : null
-                const handleOpenUserLink = (url: string) => {
-                  if (onOpenUrl) onOpenUrl(url)
-                  else void openExternalUrl(url)
-                }
                 return (
                   <div key={entry.id} className="group flex flex-col items-end gap-1">
                     {userAttachments.length > 0 && (
                       <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
-                        {userAttachments.map((att) => (
-                          <button
-                            key={att.id}
-                            type="button"
-                            onClick={() => { const target = attachmentTarget(att); if (target) onPreviewFile?.(target) }}
-                            className="inline-flex items-center gap-1.5 rounded-[9px] border px-2.5 py-1 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
-                            style={{
-                              background: 'var(--bg-surface)',
-                              borderColor: 'var(--border-default)',
-                              color: 'var(--text-primary)',
-                            }}
-                            title={t(`预览「${att.name}」`, `Preview ${att.name}`)}
-                          >
-                            <Paperclip size={12.5} style={{ color: 'var(--accent)' }} />
-                            <span className="max-w-[180px] truncate">{att.name}</span>
-                          </button>
-                        ))}
+                        {userAttachments.map((att) => {
+                          const target = attachmentTarget(att)
+                          if (target && isImageFile(att.name)) {
+                            return <ChatImage key={att.id} small name={att.name} target={target} hostId={executionHostId} onOpen={openPreview} />
+                          }
+                          return (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() => { if (target) onPreviewFile?.(target) }}
+                              className="inline-flex items-center gap-1.5 rounded-[9px] border px-2.5 py-1 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
+                              style={{
+                                background: 'var(--bg-surface)',
+                                borderColor: 'var(--border-default)',
+                                color: 'var(--text-primary)',
+                              }}
+                              title={t(`预览「${att.name}」`, `Preview ${att.name}`)}
+                            >
+                              <Paperclip size={12.5} style={{ color: 'var(--accent)' }} />
+                              <span className="max-w-[180px] truncate">{att.name}</span>
+                            </button>
+                          )
+                        })}
                       </div>
                     )}
                     {displayUserText && (
@@ -2105,8 +2145,8 @@ export function SessionView({
                               <button
                                 key={idx}
                                 type="button"
-                                onClick={() => handleOpenUserLink(seg.link!.url)}
-                                title={onOpenUrl ? t(`在右侧浏览器打开 ${seg.link.url}`, `Open ${seg.link.url} in browser panel`) : seg.link.url}
+                                onClick={() => void openExternalUrl(seg.link!.url)}
+                                title={t(`在系统浏览器打开 ${seg.link.url}`, `Open ${seg.link.url} in system browser`)}
                                 className="inline-flex items-center gap-1 rounded-[5px] px-1 py-0.2 align-baseline font-medium underline decoration-current/45 underline-offset-2 transition hover:brightness-95"
                                 style={{
                                   background: seg.link.isLocal ? 'rgba(16, 185, 129, 0.14)' : 'rgba(37, 99, 235, 0.12)',
@@ -2131,7 +2171,7 @@ export function SessionView({
                           <button
                             key={lk.url}
                             type="button"
-                            onClick={() => handleOpenUserLink(lk.url)}
+                            onClick={() => void openExternalUrl(lk.url)}
                             className="inline-flex items-center gap-1.5 rounded-[8px] border px-2 py-0.5 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
                             style={{
                               background: 'var(--bg-surface)',
@@ -2303,17 +2343,17 @@ export function SessionView({
                   <HsocialMarkdownProse
                     text={displayAssistantText}
                     onCopy={(code) => onCopyText(code, '已复制代码块')}
-                    onPreviewFile={onPreviewFile}
+                    onPreviewFile={previewFile}
                     onRunCommand={onRunCommand}
                   />
                   {previewFiles.length > 0 && onPreviewFile && (
                     <ReplyFiles
                       files={previewFiles}
                       session={session}
-                      local={executionHostId === 'local'}
+                      hostId={executionHostId}
                       settled={!entry.streaming}
                       listed={listedFiles(idx)}
-                      onOpen={onPreviewFile}
+                      onOpen={previewFile}
                     />
                   )}
                   <div
@@ -2373,6 +2413,19 @@ export function SessionView({
                   </div>
                 </div>
               )
+            }).flatMap((message, idx) => {
+              const turn = turns[idx]
+              if (turn.end !== idx) return [message]
+              const generating = pending && idx === blocks.length - 1
+              if (!turn.files.length && !generating) return [message]
+              return [message, (
+                <div key={`artifacts-${turn.start}`} className="flex flex-col items-start gap-2.5" data-select-none>
+                  {turn.files.map((file) => file.kind === 'image' || file.kind === 'svg'
+                    ? <ChatImage key={`${file.id}:${file.updatedAt}`} name={file.title} target={file.target} hostId={executionHostId} onOpen={openPreview} />
+                    : <ArtifactCard key={file.id} file={file} onOpen={() => openPreview(file.target)} />)}
+                  {generating && <ArtifactCard onOpen={() => setPreview({ sessionId: session.id, after: artifacts[0]?.updatedAt ?? 0 })} />}
+                </div>
+              )]
             })
           )}
 
@@ -2493,7 +2546,6 @@ export function SessionView({
             onChangePermissionMode={onChangePermissionMode}
             onSend={onSendPrompt}
             onCancel={onCancelPrompt}
-            onOpenUrl={onOpenUrl}
             onPreviewFile={onPreviewFile}
             onRefreshAgents={onRefreshAgents}
             onInstallAgent={onInstallAgent}
@@ -2591,10 +2643,10 @@ function InlineEmphasis({ text }: { text: string }) {
 }
 
 /** Files a reply offers: each real file once, and only files that exist. */
-function ReplyFiles({ files, session, local, settled, listed, onOpen }: {
+function ReplyFiles({ files, session, hostId, settled, listed, onOpen }: {
   files: string[]
   session: AcpSessionDetail
-  local: boolean
+  hostId: string
   settled: boolean
   listed: string[]
   onOpen: (target: string) => void
@@ -2605,23 +2657,26 @@ function ReplyFiles({ files, session, local, settled, listed, onOpen }: {
   const key = unique.map((f) => f.target).join('\n')
   const [missing, setMissing] = useState<string[]>([])
   useEffect(() => {
-    if (!local || !settled || !key) return
+    if (hostId !== 'local' || !settled || !key) return
     let live = true
     rpc<{ missing: string[] }>('files.probe', { targets: key.split('\n') }).then((res) => { if (live) setMissing(res.missing) }).catch(() => {})
     return () => { live = false }
-  }, [key, local, settled])
+  }, [key, hostId, settled])
   const shown = unique.filter((f) => !missing.includes(f.target))
   if (!shown.length) return null
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
       {shown.map(({ ref, target }) => {
         const name = target.split('/').pop() || target
+        if (isImageFile(name)) {
+          return <ChatImage key={target} name={name} target={target} hostId={hostId} onOpen={() => onOpen(ref)} />
+        }
         return (
           <button
             key={target}
             type="button"
             onClick={() => onOpen(ref)}
-            title={t('在右侧预览', 'Open in the preview')}
+            title={t('全屏预览', 'Preview full screen')}
             className="flex max-w-full cursor-pointer items-center gap-2 rounded-[10px] border px-3 py-1.5 text-left text-[12px] transition hover:bg-[var(--bg-hover)]"
             style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}
           >

@@ -15,9 +15,9 @@ export class WorkspaceTools {
   computer = new WorkspaceComputer()
   simulator = new WorkspaceSimulator()
   closed = false
-  constructor(host, reservedPorts) {
+  constructor(host, reservedPorts, browserOptions) {
     this.host = host
-    this.browser = new WorkspaceBrowser(reservedPorts)
+    this.browser = new WorkspaceBrowser(reservedPorts, browserOptions)
   }
 
   _usage(session, kind) {

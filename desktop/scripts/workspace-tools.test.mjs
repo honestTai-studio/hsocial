@@ -25,7 +25,7 @@ function setup(t) {
     getProjectSync: (id) => id === 'demo' ? project : null,
     resolveProjectDir: async () => ({ dir: home }),
   })
-  const tools = new WorkspaceTools(host)
+  const tools = new WorkspaceTools(host, [], { headlessOnly: true })
   host.workspaceTools = tools
   const session = host.createSession({ projectId: 'demo', agentId: 'codex', permissionMode: 'confirm_writes' })
   const run = { permissionMode: 'confirm_writes', abort() {} }

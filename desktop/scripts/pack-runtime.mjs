@@ -375,7 +375,8 @@ try {
     }
   `)
   const result = spawnSync(bundledNode.nodeBin, ['--import', updaterProbe, join(RUNTIME_OUT, 'bridge.js'), '--stdio'], {
-    input: '{"id":"probe","method":"updater.check"}\n', cwd: tempHome, encoding: 'utf8', timeout: 20000,
+    input: '{"id":"probe","method":"updater.check"}\n{"id":"feedback","method":"diagnostics.previewIssue","params":{"title":"Preview"}}\n',
+    cwd: tempHome, encoding: 'utf8', timeout: 20000,
     env: { ...verifyEnv, HSOCIAL_PORTAL_SERVER: 'https://test.invalid',
       HSOCIAL_TEST_SKIP_UPDATER: '1', HSOCIAL_UPDATER_PUBKEY_SPKI_B64: 'invalid' },
   })
@@ -385,6 +386,11 @@ try {
   }
   if (result.stdout.includes('hsocial-relay')) throw new Error('[pack-runtime] The packaged Bridge starts a relay server of its own')
   console.log('[pack-runtime] Verified production updater origin and Ed25519 key in packaged Bridge')
+  const feedback = result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line)).find(msg => msg.id === 'feedback')
+  if (!feedback?.ok || !feedback.result?.body?.includes(`v${rootPkg.version}`) || feedback.result.title !== '[Bug] Preview') {
+    throw new Error('[pack-runtime] Packaged feedback preview failed or returned the wrong application version')
+  }
+  console.log('[pack-runtime] Verified packaged feedback preview via stdio')
 
   for (const file of readdirSync(RUNTIME_OUT).filter((f) => f.endsWith('.js'))) {
     const txt = readFileSync(join(RUNTIME_OUT, file), 'utf8')

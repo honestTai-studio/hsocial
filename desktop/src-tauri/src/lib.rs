@@ -1,4 +1,5 @@
 mod bridge;
+mod deeplink;
 mod downloads;
 mod image_proxy;
 mod island;
@@ -39,32 +40,153 @@ async fn bridge_cancel(request_id: String, state: State<'_, BridgeClient>) -> Re
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn parse_mac_browser_processes(ps_output: &str) -> Vec<(u32, String, bool)> {
+    let mut out = Vec::new();
+    for raw_line in ps_output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let args = parts.next().unwrap_or("").trim();
+        let Some(marker_idx) = args.find(".app/Contents/MacOS/") else {
+            continue;
+        };
+        let app_bundle = &args[..marker_idx + 4];
+        // Skip nested helper bundles inside *.app/Contents/Frameworks/*.app
+        if app_bundle.contains("/Contents/Frameworks/") {
+            continue;
+        }
+        let rest = &args[marker_idx + ".app/Contents/MacOS/".len()..];
+        let isolated = rest.split_whitespace().any(|tok| {
+            tok == "--headless"
+                || tok.starts_with("--headless=")
+                || tok.starts_with("--user-data-dir=")
+        });
+        out.push((pid, app_bundle.to_string(), isolated));
+    }
+    out
+}
+
+// LaunchServices can deliver a URL to a headless or separate-profile process of the
+// same app. Only bypass normal delivery when that affects the actual default browser.
+#[cfg(any(target_os = "macos", test))]
+fn needs_profile_handoff(procs: &[(u32, String, bool)], default_app: &str) -> bool {
+    procs
+        .iter()
+        .any(|(_, bundle, isolated)| *isolated && bundle == default_app)
+}
+
+#[cfg(target_os = "macos")]
+async fn open_external_macos(url: &str) -> Result<bool, String> {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+    use objc2_foundation::{NSString, NSURL};
+
+    // Use AppKit directly. Spawning two separate script interpreters added noticeable
+    // latency to every click while any automation browser was running.
+    let default_app = NSURL::URLWithString(&NSString::from_str(url))
+        .and_then(|target| NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&target))
+        .and_then(|bundle| bundle.path())
+        .map(|path| path.to_string());
+    if let Some(app) = default_app {
+        if let Ok(ps) = tokio::process::Command::new("/bin/ps")
+            .args(["-ww", "-eo", "pid=,args="])
+            .output()
+            .await
+        {
+            let procs = parse_mac_browser_processes(&String::from_utf8_lossy(&ps.stdout));
+            if needs_profile_handoff(&procs, &app) {
+                // A new launch without --user-data-dir hands the URL to Chromium's
+                // default-profile singleton, leaving every automation tab untouched.
+                let result = tokio::process::Command::new("/usr/bin/open")
+                    .args(["-n", "-a", &app, "--args", url])
+                    .output()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if result.status.success() {
+                    if let Some(primary) = procs
+                        .iter()
+                        .find(|(_, bundle, isolated)| !*isolated && bundle == &app)
+                        .and_then(|(pid, _, _)| {
+                            NSRunningApplication::runningApplicationWithProcessIdentifier(
+                                *pid as i32,
+                            )
+                        })
+                    {
+                        primary.activateWithOptions(NSApplicationActivationOptions::empty());
+                    }
+                }
+                return Ok(result.status.success());
+            }
+        }
+    }
+    Ok(NSURL::URLWithString(&NSString::from_str(url))
+        .is_some_and(|target| NSWorkspace::sharedWorkspace().openURL(&target)))
+}
+
+#[cfg(target_os = "windows")]
+fn open_external_windows(url: &str) -> Result<bool, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    // ShellExecuteW opens the URL directly via Windows Shell without cmd.exe metacharacter
+    // parsing (so query strings with `&` are never truncated) and without flashing a console window.
+    // Chromium's default-profile ProcessSingleton routes it to the user's normal visible browser.
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+    const SW_SHOWNORMAL: i32 = 1;
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    Ok(res > 32)
+}
+
 #[tauri::command]
 async fn open_external(url: String) -> Result<bool, String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Ok(false);
     }
+    if url::Url::parse(trimmed).is_err() {
+        return Ok(false);
+    }
     #[cfg(target_os = "macos")]
-    let status = tokio::process::Command::new("open")
-        .arg(trimmed)
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let status = tokio::process::Command::new("xdg-open")
-        .arg(trimmed)
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
+    return open_external_macos(trimmed).await;
     #[cfg(target_os = "windows")]
-    let status = tokio::process::Command::new("cmd")
-        .args(["/C", "start", "", trimmed])
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(status.success())
+    return open_external_windows(trimmed);
+    #[cfg(target_os = "linux")]
+    {
+        let status = tokio::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(status.success())
+    }
 }
 
 #[tauri::command]
@@ -610,9 +732,22 @@ pub fn run() {
         })
         .ok();
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let found = deeplink::handle_incoming_batch(app, args.iter().skip(1));
+            if !found {
+                deeplink::focus_main_window(app);
+            }
+        }));
+    }
+
+    let app = builder
         .manage(downloads::Downloads::default())
         .manage(island::IslandStore::default())
+        .manage(deeplink::DeepLinkQueue::default())
         .register_asynchronous_uri_scheme_protocol("hsocial-img", move |_ctx, req, responder| {
             let client = img_client.clone();
             tauri::async_runtime::spawn(async move {
@@ -628,11 +763,22 @@ pub fn run() {
             });
             app.manage(bridge);
             island::init(app.handle());
+
+            deeplink::register_scheme_if_needed(app.handle());
+            deeplink::flush_pre_bridge_urls(app.handle());
+
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            {
+                deeplink::handle_incoming_batch(app.handle(), std::env::args().skip(1));
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             bridge_rpc,
             bridge_cancel,
+            deeplink::drain_pending_deeplinks,
+            deeplink::ack_deeplink_notice,
             open_external,
             pick_path,
             save_text_file,
@@ -661,13 +807,20 @@ pub fn run() {
         .expect("error while building hsocial Tauri application");
 
     app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
-            if let Some(bridge) = app_handle.try_state::<BridgeClient>() {
-                let b = bridge.inner().clone();
-                tauri::async_runtime::block_on(async move {
-                    b.shutdown().await;
-                });
+        match event {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            RunEvent::Opened { urls } => {
+                deeplink::handle_incoming_batch(app_handle, urls.iter().map(|u| u.as_str()));
             }
+            RunEvent::Exit => {
+                if let Some(bridge) = app_handle.try_state::<BridgeClient>() {
+                    let b = bridge.inner().clone();
+                    tauri::async_runtime::block_on(async move {
+                        b.shutdown().await;
+                    });
+                }
+            }
+            _ => {}
         }
     });
 }
@@ -681,5 +834,37 @@ mod diagnostics_tests {
         assert_eq!(unix_secs_to_iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(unix_secs_to_iso8601(1_709_164_800), "2024-02-29T00:00:00Z");
         assert_eq!(unix_secs_to_iso8601(1_776_902_405), "2026-04-23T00:00:05Z");
+    }
+
+    #[test]
+    fn mac_browser_handoff_avoids_headless_and_isolated_windows() {
+        let sample = "\
+28749 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/Users/a/.hsocial/browser-profiles/dev-123 about:blank
+28760 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=renderer
+60369 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --restart
+70001 /Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge --user-data-dir=/Users/a/.hsocial/browser-profiles/ws-default
+";
+        let parsed = parse_mac_browser_processes(sample);
+        assert!(needs_profile_handoff(
+            &parsed,
+            "/Applications/Google Chrome.app"
+        ));
+        assert!(needs_profile_handoff(
+            &parsed,
+            "/Applications/Microsoft Edge.app"
+        ));
+        assert!(!needs_profile_handoff(&parsed, "/Applications/Safari.app"));
+        assert!(!needs_profile_handoff(
+            &parsed[1..],
+            "/Applications/Google Chrome.app"
+        ));
+        assert_eq!(
+            parsed,
+            vec![
+                (28749, "/Applications/Google Chrome.app".to_string(), true),
+                (60369, "/Applications/Google Chrome.app".to_string(), false),
+                (70001, "/Applications/Microsoft Edge.app".to_string(), true),
+            ]
+        );
     }
 }

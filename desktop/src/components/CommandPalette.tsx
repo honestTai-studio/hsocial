@@ -17,6 +17,7 @@ interface CommandPaletteProps {
   onBrowser?: () => void
   onComputer?: () => void
   onSimulator?: () => void
+  onOpenMemory?: () => void
   onOpenSettings: () => void
   onOpenOnboarding?: () => void
   onSelectAgentModel: (agentId: string, modelId: string) => void
@@ -40,6 +41,7 @@ export function CommandPalette({
   onSelectTab,
   onNewSession,
   onTerminal, onBrowser, onComputer, onSimulator,
+  onOpenMemory,
   onOpenSettings,
   onOpenOnboarding,
   onSelectAgentModel,
@@ -73,6 +75,13 @@ export function CommandPalette({
         label: t('前往：个人助理', 'Go to: Assistants'),
         subtitle: t('持续记忆的个人助理与专职分身对话', 'Persistent chat with personal assistants'),
         onRun: () => onSelectTab('bots'),
+      },
+      {
+        id: 'tab:schedules',
+        kind: 'tab',
+        label: t('前往：定时任务', 'Go to: Schedules'),
+        subtitle: t('管理本机与 7×24 服务器上的定时巡检、助理与脚本任务', 'Manage scheduled AI, assistant & shell jobs across devices'),
+        onRun: () => onSelectTab('schedules'),
       },
       {
         id: 'tab:artifacts',
@@ -120,6 +129,17 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenMemory
+        ? [
+            {
+              id: 'act:memory',
+              kind: 'new' as const,
+              label: t('查看本机内存与性能监控', 'Inspect System Memory & Performance'),
+              subtitle: t('查看物理内存分布、Swap、hsocial 进程占用与实时趋势', 'Inspect physical RAM, swap, hsocial footprint & live trends'),
+              onRun: onOpenMemory,
+            },
+          ]
+        : []),
       {
         id: 'tab:settings',
         kind: 'tab',
@@ -159,7 +179,7 @@ export function CommandPalette({
     }
 
     return [...tabs, ...models]
-  }, [agents, desktops, onTerminal, onBrowser, onComputer, onSimulator, onNewSession, onOpenOnboarding, onOpenSettings, onSelectAgentModel, onSelectTab, t])
+  }, [agents, desktops, onTerminal, onBrowser, onComputer, onSimulator, onOpenMemory, onNewSession, onOpenOnboarding, onOpenSettings, onSelectAgentModel, onSelectTab, t])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

@@ -79,6 +79,76 @@ const file = (res) => {
   }
   return res
 }
+const GRANT_RANK = { readonly: 0, confirm_writes: 1, full: 2 }
+
+function projectScheduleExecutor(executor, permissionMode, grant = 'readonly') {
+  if (!executor || typeof executor !== 'object') return executor
+  const gRank = GRANT_RANK[grant] ?? 0
+  const isShell = executor.kind === 'shell_command'
+  const isFullJob = permissionMode === 'full'
+  // Full grant sees editable fields; confirm_writes only sees editable config of non-shell, non-full jobs;
+  // readonly never receives raw shell commands, prompts, or escalate prompts.
+  const allowDetails = gRank >= 2 || (gRank === 1 && !isShell && !isFullJob)
+  if (allowDetails) return executor
+  if (isShell) {
+    return {
+      kind: 'shell_command',
+      ...(executor.projectId ? { projectId: executor.projectId } : {}),
+      ...(executor.escalate ? { escalate: { onNonZeroExit: executor.escalate.onNonZeroExit !== false } } : {}),
+    }
+  }
+  if (executor.kind === 'bot_task') {
+    return pick(executor, ['kind', 'botId', 'delivery'])
+  }
+  return pick(executor, ['kind', 'projectId', 'agentId', 'agentAuto', 'modelId', 'effort', 'sessionPolicy'])
+}
+
+export function projectScheduleJobForGrant(j, grant = 'readonly') {
+  if (!j || typeof j !== 'object') return j
+  const base = pick(j, [
+    'id', 'name', 'description', 'enabled', 'tags', 'origin',
+    'trigger', 'permissionMode', 'policy', 'state',
+    'scheduleText', 'scheduleTextEn', 'running', 'createdAt', 'updatedAt',
+  ])
+  return {
+    ...base,
+    executor: projectScheduleExecutor(j.executor, j.permissionMode, grant),
+  }
+}
+
+export function projectSchedulesSnapshotForGrant(s, grant = 'readonly') {
+  if (!s || typeof s !== 'object') return s
+  const lastChange = s.lastChange && typeof s.lastChange === 'object'
+    ? {
+        ...pick(s.lastChange, ['action', 'jobId', 'sourceSessionId']),
+        ...(s.lastChange.job ? { job: projectScheduleJobForGrant(s.lastChange.job, grant) } : {}),
+      }
+    : undefined
+  return {
+    ...pick(s, ['channel', 'revision', 'hostName', 'headless', 'timezone', 'settings', 'counts']),
+    jobs: (s.jobs || []).map((j) => projectScheduleJobForGrant(j, grant)),
+    ...(lastChange ? { lastChange } : {}),
+  }
+}
+
+const scheduleRuns = (r) => r && {
+  jobId: r.jobId,
+  total: Number(r.total) || 0,
+  runs: (r.runs || []).slice(0, 100).map((x) => pick(x, [
+    'id', 'jobId', 'status', 'source', 'attempt', 'scheduledFor',
+    'startedAt', 'finishedAt', 'durationMs', 'sessionId', 'projectId', 'escalated',
+    'exitCode', 'tokens', 'artifacts', 'summary', 'error',
+  ])),
+}
+const scheduleSaveParams = (p, ctx = {}) => {
+  const src = p?.job && typeof p.job === 'object' ? p.job : p
+  const job = pick(src, ['id', 'name', 'description', 'enabled', 'tags', 'origin', 'trigger', 'executor', 'permissionMode', 'policy'])
+  return {
+    job,
+    ...(p?.sourceSessionId ? { sourceSessionId: String(p.sourceSessionId).slice(0, 64) } : {}),
+    ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}),
+  }
+}
 const confirmed = (...keys) => (params) => ({ ...pick(params, keys), confirm: true })
 
 const SLOW_MS = 180_000
@@ -101,8 +171,10 @@ const METHODS = {
   'marketplace.status': read('readonly', { params: only(), result: market }),
   'marketplace.refresh': read('confirm_writes', { params: only(), result: market }),
   'marketplace.setRegistry': write({ params: only('url', 'registryUrl'), result: market }),
+  'marketplace.setAutoUpdate': write({ params: only('enabled'), result: market }),
   // Only by catalog id: a device never points this computer at a package of its own.
   'marketplace.install': write({ params: only('id'), result: marketAction, timeoutMs: SLOW_MS, required: 'id' }),
+  'marketplace.update': write({ params: only('id', 'forceRefresh'), result: marketAction, timeoutMs: SLOW_MS, required: 'id' }),
   'marketplace.uninstall': write({ params: only('id'), result: marketAction }),
   'marketplace.togglePlatform': write({ params: only('id', 'enabled'), result: marketAction }),
 
@@ -148,8 +220,9 @@ const METHODS = {
 
   // API providers. A key can be sent in but is never sent back, only its last four characters.
   'providers.list': read('confirm_writes', { params: only() }),
-  'providers.save': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }) }),
-  'providers.connect': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models', 'env']) }), timeoutMs: 40_000 }),
+  'providers.save': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'source', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models']) }) }),
+  'providers.apply': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'source', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models', 'env']) }) }),
+  'providers.connect': write({ params: (p) => ({ agentId: p.agentId, provider: pick(p.provider, ['id', 'source', 'name', 'note', 'web', 'icon', 'base', 'key', 'keyField', 'protocol', 'models', 'env']) }), timeoutMs: 40_000 }),
   'providers.use': write({ params: only('agentId', 'id') }),
   'providers.adopt': write({ params: only('agentId') }),
   'providers.remove': write({ params: only('agentId', 'id') }),
@@ -169,6 +242,18 @@ const METHODS = {
   'memory.save': write({ params: only('id', 'text', 'projectId') }),
   'memory.remove': write({ params: only('id') }),
   'memory.enable': write({ params: only('enabled') }),
+
+  // Scheduled tasks on this computer (read allowed for readonly with stripped sensitive executor details; writes respect grant & clamp permissionMode)
+  'schedules.list': read('readonly', { params: only(), result: (r, ctx = {}) => projectSchedulesSnapshotForGrant(r, ctx.grant || 'readonly') }),
+  'schedules.runs': read('readonly', { params: only('id', 'jobId', 'limit'), result: scheduleRuns }),
+  'schedules.preview': read('readonly', { params: only('trigger', 'count') }),
+  'schedules.save': write({ grant: 'confirm_writes', params: scheduleSaveParams, result: (r, ctx = {}) => ({ job: projectScheduleJobForGrant(r?.job, ctx.grant || 'readonly') }) }),
+  'schedules.toggle': write({ grant: 'confirm_writes', params: (p, ctx = {}) => ({ ...pick(p, ['id', 'enabled']), ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}) }), result: (r, ctx = {}) => ({ job: projectScheduleJobForGrant(r?.job, ctx.grant || 'readonly') }) }),
+  'schedules.delete': write({ grant: 'confirm_writes', params: (p, ctx = {}) => ({ ...pick(p, ['id']), ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}) }), result: (r) => ({ ok: Boolean(r?.ok) }) }),
+  'schedules.trigger': write({ grant: 'confirm_writes', params: (p, ctx = {}) => ({ id: p.id, ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}) }) }),
+  'schedules.cancelRun': write({ grant: 'confirm_writes', params: (p, ctx = {}) => ({ id: p.id, ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}) }) }),
+  'schedules.resetBreaker': write({ grant: 'confirm_writes', params: (p, ctx = {}) => ({ ...pick(p, ['id', 'enable']), ...(ctx.grant ? { maxPermissionCeiling: ctx.grant } : {}) }), result: (r, ctx = {}) => ({ job: projectScheduleJobForGrant(r?.job, ctx.grant || 'readonly') }) }),
+  'schedules.setSettings': write({ params: only('maxConcurrent', 'pausedAll') }),
 
   // Projects and source files
   'projects.list': read('full', { params: only(), result: (r) => ({ projects: (r.projects || []).map(project) }) }),
@@ -201,11 +286,11 @@ const METHODS = {
 
 export const manageSpec = (method) => (Object.hasOwn(METHODS, method) ? METHODS[method] : null)
 
-export async function runManage(spec, method, params, dispatch) {
+export async function runManage(spec, method, params, dispatch, context = {}) {
   if (spec.required && !String(params[spec.required] || '').trim()) {
     throw Object.assign(new Error('缺少操作目标'), { code: 'invalid_params' })
   }
   const { permissionCeiling: _c, expectedHostId: _h, viaDeviceId: _v, ...rest } = params
-  const result = await dispatch(method, spec.params ? spec.params(rest) : rest)
-  return spec.result ? spec.result(result) : result
+  const result = await dispatch(method, spec.params ? spec.params(rest, context) : rest)
+  return spec.result ? spec.result(result, context) : result
 }

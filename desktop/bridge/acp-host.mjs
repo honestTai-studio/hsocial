@@ -1570,6 +1570,10 @@ export function sanitizeSessionForClient(session) {
       : {}),
     parentSessionId: session.parentSessionId || null,
     delegateRole: session.delegateRole || null,
+    ...(typeof session.origin === 'string' && session.origin ? { origin: session.origin } : {}),
+    ...(typeof session.scheduleId === 'string' && session.scheduleId ? { scheduleId: session.scheduleId } : {}),
+    ...(typeof session.scheduleName === 'string' && session.scheduleName ? { scheduleName: scrubInternalToolDetails(session.scheduleName) } : {}),
+    ...(typeof session.scheduleRunId === 'string' && session.scheduleRunId ? { scheduleRunId: session.scheduleRunId } : {}),
     ...(Array.isArray(session.mcpServerIds) ? { mcpServerIds: [...session.mcpServerIds] } : {}),
     ...(session.projectId ? { projectId: String(session.projectId), projectName: String(session.projectName || ''), projectPath: String(session.projectPath || '') } : {}),
     ...(session.pinned === true ? { pinned: true } : {}),
@@ -1629,9 +1633,10 @@ export function buildHsocialSystemPreamble(
       ...(showXcode ? ['- **iOS/Xcode**：优先用官方 `xcode` 工具（未挂载时用 `xcodebuild`/`simctl`）：`XcodeOpenWorkspace` → `DeviceInteractionStartWorkspaceSession` → `DeviceInteractionInstallAndRun` → `DeviceInteractionSynthesize`（坐标取 `hitPoint`）→ `DeviceInteractionEndSession`，勿用 `computer` 操作 Simulator.app。'] : []),
     ] : []),
     '工作台准则：',
-    '- **交付与步骤**：交付文件（PPTX/Excel/Word/PDF/HTML）保存到 `exports/` 并在回复用行内代码标出 `exports/文件名`（勿放凭证或中间文件）；三步以上任务用自带待办工具或 `workbench_agents.update_steps` 实时汇报进度。',
+    '- **交付与步骤**：交付文件（图片/PPTX/Excel/Word/PDF/HTML）保存到 `exports/` 并在回复用行内代码标出 `exports/文件名`（图片会直接显示，勿放凭证或中间文件）；三步以上任务用自带待办工具或 `workbench_agents.update_steps` 实时汇报进度。',
     ...(permissionMode === 'readonly' ? [] : [ARTIFACT_RULES]),
     '- **多智能体与附件**：跨代理/跨设备派发调用 `workbench_agents`（先 `list_targets`/`list_agents`/`list_workspace`，再用 `start_session`/`get_session`/`send_message`，设备离线禁换机代跑）；跨设备传附件先 `list_attachments`/`send_attachment` 再传 `attachment_ids`，勿泄露本机路径。',
+    '- **定时任务**：当用户要求创建、查看、修改、开关或删除定时任务时，**直接调用** `workbench_agents.schedule`（支持本机或已配对的 7×24 Linux 服务器），不要只给命令或让用户手工配 crontab；创建完成后会立即同步显示在左侧「定时」可视化面板中。',
     '- **技能与安全**：按已挂载工具与 `list_skills`/`read_skill` 执行，缺失工具说明配置不虚构；发布/修改账号前先确认；严禁输出任何明文 Cookie、Token、API Key、密码或私钥；使用清晰 Markdown 排版。',
     ...(socialPackEnabled && platformDesc
       ? [
@@ -2674,7 +2679,7 @@ export class AcpHost {
       return { ok: true }
     }
 
-    if (tool === 'memory' || tool === 'connect_provider') {
+    if (tool === 'memory' || tool === 'connect_provider' || tool === 'schedule') {
       if (!callerSession || callerSession._ephemeral || peerDeviceId || !callerActiveRun || callerActiveRun.cancelled) throw new Error('仅本机运行中的会话可使用此工具')
       const live = () => {
         this._assertAuthorized()
@@ -2686,6 +2691,9 @@ export class AcpHost {
         const decision = await this._promptUserPermission(callerSession, label, { onceOnly: true, explicitOnly: true, signal: reqSignal })
         live()
         if (!['allow_once', 'allow_always'].includes(decision)) throw new Error('用户没有同意')
+      }
+      if (tool === 'schedule') {
+        return this._scheduleTool(args, callerSession, { live, approve, effectiveCallerPerm })
       }
       return tool === 'memory' ? this._memoryTool(args, callerSession, { live, approve, free: effectiveCallerPerm === 'full' })
         : this._connectProviderTool(args, callerSession, { live, approve, signal: reqSignal })
@@ -2699,9 +2707,16 @@ export class AcpHost {
             this.activeRuns.get(callerSessionId) !== callerActiveRun) throw new Error('任务已结束')
       }
       check()
+      // Generation belongs to this run only. Reopening a finished conversation must never
+      // restore a spinner, even if the agent stopped between the guide and the publish.
+      if (args.action === 'guide' || args.action === 'begin') {
+        callerActiveRun.artifactPending = true
+        this._broadcastSession(callerSession, true, true)
+      }
       return artifactCall(args, {
         session: callerSession, manager: this.workbenchManager, check,
         save: () => {
+          delete callerActiveRun.artifactPending
           this.store.upsertSession(callerSession)
           this._broadcastSession(callerSession, true, true)
         },
@@ -3258,6 +3273,213 @@ export class AcpHost {
     this.peerMesh = mesh || null
   }
 
+  attachScheduler(scheduler) {
+    this.scheduler = scheduler || null
+  }
+
+  async _scheduleTool(args, session, { live, approve, effectiveCallerPerm }) {
+    const action = String(args.action || '').trim()
+    const rawHost = typeof args.host === 'string' ? args.host.trim() : ''
+    const isRemote = rawHost && !['local', 'self'].includes(rawHost.toLowerCase())
+    let peer = null
+    if (isRemote) {
+      if (!this.peerMesh) throw new Error('当前运行时未启用多设备互联，无法管理远端定时任务')
+      peer = this.peerMesh.resolvePeer(rawHost)
+      if (!peer) throw new Error(`未找到已配对的目标设备「${rawHost}」，请先调用 list_targets 查看`)
+    } else if (!this.scheduler) {
+      throw new Error('当前节点未启用定时任务服务')
+    }
+    const peerMeta = peer ? this.peerMesh.status().peers.find((p) => p.hostId === peer.hostId) : null
+    const place = peer ? (peerMeta?.name || rawHost) : '本机'
+    const callTarget = async (method, params = {}) => {
+      if (peer) {
+        return this.peerMesh.callPeer(peer.hostId, method, { ...params, expectedHostId: peer.hostId }, 25_000)
+      }
+      if (method === 'schedules.list') return this.scheduler.getSnapshot()
+      if (method === 'schedules.runs') return this.scheduler.listRuns(params.id, { limit: params.limit })
+      if (method === 'schedules.preview') return this.scheduler.preview(params.trigger, params.count)
+      if (method === 'schedules.save') return { job: await this.scheduler.saveJob(params.job, { maxPermissionCeiling: params.maxPermissionCeiling, sourceSessionId: session?.id || null }) }
+      if (method === 'schedules.toggle') return { job: await this.scheduler.toggleJob(params.id, params.enabled) }
+      if (method === 'schedules.delete') return { ok: await this.scheduler.deleteJob(params.id) }
+      if (method === 'schedules.trigger') return this.scheduler.triggerNow(params.id, { maxPermissionCeiling: params.maxPermissionCeiling })
+      if (method === 'schedules.resetBreaker') return { job: await this.scheduler.resetBreaker(params.id, { enable: true }) }
+      throw new Error(`不支持的定时操作：${method}`)
+    }
+
+    if (action === 'list') {
+      const snap = await callTarget('schedules.list')
+      return {
+        host: peer ? peer.hostId : 'local',
+        host_name: place,
+        timezone: snap.timezone,
+        paused_all: Boolean(snap.settings?.pausedAll),
+        counts: snap.counts,
+        jobs: (snap.jobs || []).map((j) => ({
+          id: j.id,
+          name: j.name,
+          enabled: j.enabled,
+          schedule: j.scheduleText,
+          timezone: j.trigger?.timezone,
+          executor_kind: j.executor?.kind,
+          permission_mode: j.permissionMode,
+          next_run_at: j.state?.nextRunAt,
+          last_status: j.state?.lastStatus,
+          circuit_tripped: Boolean(j.state?.circuitTripped),
+        })),
+      }
+    }
+    if (action === 'runs') {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('查看运行记录需要提供 id')
+      return callTarget('schedules.runs', { id, limit: args.limit ?? 15 })
+    }
+    // Build trigger & executor supporting both structured objects and concise shorthands
+    const buildTrigger = () => {
+      if (args.trigger && typeof args.trigger === 'object') {
+        return { ...(args.timezone ? { timezone: args.timezone } : {}), ...args.trigger }
+      }
+      if (typeof args.cron === 'string' && args.cron.trim()) {
+        return { kind: 'cron', expr: args.cron.trim(), ...(args.timezone ? { timezone: args.timezone } : {}) }
+      }
+      if (typeof args.time === 'string' && /^([01]?\d|2[0-3]):([0-5]\d)$/.test(args.time.trim())) {
+        const [h, m] = args.time.trim().split(':').map(Number)
+        const dow = Array.isArray(args.days) && args.days.length > 0 && args.days.length < 7
+          ? [...new Set(args.days.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort((a, b) => a - b).join(',')
+          : '*'
+        return { kind: 'cron', expr: `${m} ${h} * * ${dow}`, ...(args.timezone ? { timezone: args.timezone } : {}) }
+      }
+      if (Number.isFinite(Number(args.every_minutes)) && Number(args.every_minutes) >= 1) {
+        return {
+          kind: 'interval',
+          everyMinutes: Math.floor(Number(args.every_minutes)),
+          ...(args.timezone ? { timezone: args.timezone } : {}),
+          ...(args.active_window && typeof args.active_window === 'object' ? { activeWindow: args.active_window } : {}),
+        }
+      }
+      if (typeof args.run_at === 'string' && args.run_at.trim()) {
+        return { kind: 'once', runAt: args.run_at.trim(), ...(args.timezone ? { timezone: args.timezone } : {}) }
+      }
+      return undefined
+    }
+    const buildExecutor = () => {
+      if (args.executor && typeof args.executor === 'object') return { ...args.executor }
+      if (typeof args.command === 'string' && args.command.trim()) {
+        return {
+          kind: 'shell_command',
+          command: args.command.trim(),
+          projectId: args.project_id ?? (!peer ? session.projectId ?? null : null),
+          ...(typeof args.escalate_prompt === 'string' && args.escalate_prompt.trim()
+            ? {
+                escalate: {
+                  onNonZeroExit: true,
+                  ...(typeof args.escalate_regex === 'string' && args.escalate_regex.trim() ? { matchRegex: args.escalate_regex.trim() } : {}),
+                  agentPrompt: args.escalate_prompt.trim(),
+                  agentId: args.agent || null,
+                  permissionMode: 'readonly',
+                },
+              }
+            : {}),
+        }
+      }
+      if (typeof args.bot_id === 'string' && args.bot_id.trim() && typeof args.prompt === 'string' && args.prompt.trim()) {
+        return { kind: 'bot_task', botId: args.bot_id.trim(), prompt: args.prompt.trim(), delivery: 'isolated_job' }
+      }
+      if (typeof args.prompt === 'string' && args.prompt.trim()) {
+        return {
+          kind: 'agent_session',
+          prompt: args.prompt.trim(),
+          projectId: args.project_id ?? (!peer ? session.projectId ?? null : null),
+          agentId: args.agent || null,
+          agentAuto: !args.agent,
+          modelId: args.model || '',
+          sessionPolicy: args.session_policy === 'reuse_dedicated' ? 'reuse_dedicated' : 'isolated',
+        }
+      }
+      return undefined
+    }
+
+    if (action === 'preview') {
+      const trig = buildTrigger()
+      if (!trig) throw new Error('preview 需要提供 trigger 或 cron/time/every_minutes/run_at')
+      return callTarget('schedules.preview', { trigger: trig, count: args.count ?? 5 })
+    }
+
+    // Mutations are forbidden in readonly sessions.
+    // Creating/updating/toggling safe schedules succeeds directly when the user asks the agent;
+    // in confirm_writes mode, elevated/destructive ops (delete, shell_command, full) still ask confirmation.
+    live()
+    const isFull = effectiveCallerPerm === 'full'
+    if (action === 'create' || action === 'update') {
+      const builtTrigger = buildTrigger()
+      const builtExecutor = buildExecutor()
+      const fallbackName =
+        builtExecutor?.kind === 'shell_command'
+          ? `巡检：${String(builtExecutor.command).slice(0, 20)}`
+          : builtExecutor?.prompt
+            ? String(builtExecutor.prompt).replace(/\s+/g, ' ').trim().slice(0, 24)
+            : undefined
+      const jobInput = {
+        ...(action === 'update' && args.id ? { id: String(args.id).trim() } : {}),
+        ...(args.name !== undefined ? { name: args.name } : action === 'create' && fallbackName ? { name: fallbackName } : {}),
+        ...(args.description !== undefined ? { description: args.description } : {}),
+        ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+        ...(builtTrigger !== undefined ? { trigger: builtTrigger } : {}),
+        ...(builtExecutor !== undefined ? { executor: builtExecutor } : {}),
+        ...(args.permission_mode !== undefined ? { permissionMode: args.permission_mode } : {}),
+        ...(args.policy !== undefined ? { policy: args.policy } : {}),
+        origin: 'mcp',
+      }
+      if (action === 'create' && jobInput.executor?.kind === 'agent_session' && !jobInput.executor.projectId && !peer && session.projectId) {
+        jobInput.executor = { ...jobInput.executor, projectId: session.projectId }
+      }
+      const perm = jobInput.permissionMode || (jobInput.executor?.kind === 'bot_task' ? 'confirm_writes' : 'readonly')
+      const clampedPerm = tighterPermissionMode(perm, effectiveCallerPerm)
+      jobInput.permissionMode = clampedPerm
+      const needsConfirm = !isFull && (jobInput.executor?.kind === 'shell_command' || clampedPerm === 'full')
+      if (needsConfirm) {
+        const previewRes = jobInput.trigger ? await callTarget('schedules.preview', { trigger: jobInput.trigger, count: 1 }).catch(() => null) : null
+        const whenDesc = previewRes?.scheduleText || JSON.stringify(jobInput.trigger || {})
+        const detail = jobInput.executor?.command
+          ? `命令: ${String(jobInput.executor.command).slice(0, 80)}`
+          : jobInput.executor?.prompt
+            ? `指令: ${String(jobInput.executor.prompt).slice(0, 80)}`
+            : ''
+        await approve(
+          `${action === 'create' ? '新建' : '更新'}「${place}」定时任务「${jobInput.name || jobInput.id || '未命名'}」· ${whenDesc} · ${jobInput.executor?.kind || ''} · 权限 ${clampedPerm}${detail ? ` · ${detail}` : ''}`,
+        )
+      }
+      const saved = await callTarget('schedules.save', { job: jobInput, maxPermissionCeiling: effectiveCallerPerm })
+      return {
+        ...saved,
+        host: peer ? peer.hostId : 'local',
+        host_name: place,
+        note: '定时任务已保存并立即同步到工作台左侧「定时」可视化面板中。',
+      }
+    }
+    if (action === 'toggle') {
+      const id = String(args.id || '').trim()
+      if (!id || typeof args.enabled !== 'boolean') throw new Error('toggle 需要提供 id 与 enabled (boolean)')
+      return callTarget('schedules.toggle', { id, enabled: args.enabled })
+    }
+    if (action === 'delete') {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('delete 需要提供 id')
+      if (!isFull) await approve(`删除「${place}」定时任务 ${id}`)
+      return callTarget('schedules.delete', { id })
+    }
+    if (action === 'trigger') {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('trigger 需要提供 id')
+      return callTarget('schedules.trigger', { id, maxPermissionCeiling: effectiveCallerPerm })
+    }
+    if (action === 'reset_breaker') {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('reset_breaker 需要提供 id')
+      return callTarget('schedules.resetBreaker', { id, enable: true })
+    }
+    throw new Error(`不支持的 schedule action：${action}`)
+  }
+
   attachWorkbench(workbenchManager) {
     this.workbenchManager = workbenchManager || null
   }
@@ -3472,6 +3694,32 @@ export class AcpHost {
     return this.agentManager?.applyPrefs ? { ...catalog, agents: catalog.agents.map((a) => this.agentManager.applyPrefs(a)) } : catalog
   }
 
+  /**
+   * Non-blocking snapshot of installed agents for diagnostics / bug previews.
+   * Uses the cached catalog when ready, or performs synchronous binary existence checks (<2ms)
+   * so diagnostics never stall behind slow ACP/CLI model probes.
+   */
+  listInstalledAgentsFast() {
+    const versionCache = this.agentManager?.versionCache
+    if (this.cachedCatalog?.agents) {
+      return this.cachedCatalog.agents.map((a) => ({
+        id: a.id,
+        name: a.name,
+        installed: Boolean(a.installed),
+        installedVersion: a.installedVersion || versionCache?.get?.(a.id)?.version || null,
+      }))
+    }
+    return AGENT_SPECS.map((spec) => {
+      const { binary } = resolveAgentBinary(spec.id, spec.binaryNames)
+      return {
+        id: spec.id,
+        name: spec.name,
+        installed: Boolean(binary),
+        installedVersion: binary ? versionCache?.get?.(spec.id)?.version || null : null,
+      }
+    })
+  }
+
   /** The binary of an installed agent, or null. */
   agentBinary(agentId) {
     const spec = AGENT_SPECS.find((s) => s.id === agentId)
@@ -3666,7 +3914,7 @@ export class AcpHost {
     }
   }
 
-  createSession({ title, agentId, modelId, effort, fastMode = undefined, permissionMode = 'readonly', agentPermissionMode = null, parentSessionId = null, delegateRole = null, projectId = null, mcpServerIds = null } = {}) {
+  createSession({ title, agentId, modelId, effort, fastMode = undefined, permissionMode = 'readonly', agentPermissionMode = null, parentSessionId = null, delegateRole = null, projectId = null, mcpServerIds = null, origin = null, scheduleId = null, scheduleName = null, scheduleRunId = null } = {}) {
     const now = new Date().toISOString()
     const cleanTitle = scrubInternalToolDetails(title || '新工作会话').trim().slice(0, 80) || '新工作会话'
     const cleanParentId = typeof parentSessionId === 'string' && parentSessionId.trim() ? parentSessionId.trim() : null
@@ -3696,6 +3944,10 @@ export class AcpHost {
       agentPermissionMode: resolvedNativePerm.id,
       parentSessionId: cleanParentId,
       delegateRole: cleanRole,
+      ...(typeof origin === 'string' && ['user', 'schedule', 'bot', 'delegate'].includes(origin) ? { origin } : {}),
+      ...(typeof scheduleId === 'string' && scheduleId.trim() ? { scheduleId: scheduleId.trim().slice(0, 64) } : {}),
+      ...(typeof scheduleName === 'string' && scheduleName.trim() ? { scheduleName: scrubInternalToolDetails(scheduleName).trim().slice(0, 80) } : {}),
+      ...(typeof scheduleRunId === 'string' && scheduleRunId.trim() ? { scheduleRunId: scheduleRunId.trim().slice(0, 64) } : {}),
       ...(selected ? { mcpServerIds: selected } : {}),
       ...(projMeta ? { projectId: projMeta.id, projectName: projMeta.name, projectPath: projMeta.path } : {}),
       remoteSessionId: null,
@@ -4007,6 +4259,8 @@ export class AcpHost {
   enrichSessionForClient(session) {
     if (!session) return null
     const clean = sanitizeSessionForClient(session)
+    const run = this.activeRuns.get(session.id)
+    if (run?.artifactPending && !run.cancelled) clean.artifactPending = true
     const contextMeta = this.buildContextMeta(session)
     return contextMeta ? { ...clean, contextMeta } : clean
   }

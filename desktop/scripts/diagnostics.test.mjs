@@ -6,8 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { appendCrashLine } from '../bridge/crash-guard.mjs'
 import { DiagnosticsManager, sanitizeDiagnosticText } from '../bridge/diagnostics.mjs'
+import { AcpHost } from '../bridge/acp-host.mjs'
 
 function makeTempHome() {
   return mkdtempSync(join(tmpdir(), 'hsocial-diag-test-'))
@@ -245,6 +248,81 @@ test('DiagnosticsManager builds redacted preview & handles URL truncation and gh
   }
 })
 
+test('Repeated feedback opens share the GitHub probe, and previews never wait for it', async (t) => {
+  const home = makeTempHome()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const pending = Promise.withResolvers()
+  const probe = t.mock.fn(() => pending.promise)
+  const mgr = new DiagnosticsManager({ homeDir: home, execFileImpl: probe })
+  const first = mgr.getGhStatus()
+  const second = mgr.getGhStatus()
+  const preview = await mgr.buildIssuePreview({ title: '即时预览' })
+  assert.equal(preview.title, '[Bug] 即时预览')
+  pending.resolve({ stdout: 'Logged in to github.com account demo' })
+  await Promise.all([first, second])
+  assert.equal((await mgr.getGhStatus()).account, 'demo')
+  assert.equal(probe.mock.callCount(), 1)
+})
+
+test('Cached feedback follows crash file appends, removal and attachment opt-out', async (t) => {
+  const home = makeTempHome()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const mgr = new DiagnosticsManager({ homeDir: home })
+  const append = (message) => appendCrashLine(mgr.bridgeFile, JSON.stringify({ at: new Date().toISOString(), message }))
+  append('First /Users/demo/file')
+  const page = await mgr.listCrashLogs()
+  const selected = await mgr.buildIssuePreview({ crashIds: [page.items[0].id] })
+  assert.equal(selected.attachedCrashCount, 1, 'generated IDs for records without IDs survive preview edits')
+  assert.ok(selected.body.includes('First <HOME>/file'))
+  append('Second')
+  assert.equal((await mgr.buildIssuePreview()).attachedCrashCount, 2)
+  assert.equal((await mgr.buildIssuePreview({ includeCrashes: false })).attachedCrashCount, 0)
+  rmSync(mgr.bridgeFile)
+  assert.equal((await mgr.buildIssuePreview()).attachedCrashCount, 0)
+})
+
+test('Issue links open in the click handler even with a pending clipboard, and native failure is reported', async (t) => {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('../src/lib/api.ts', import.meta.url))],
+    bundle: true, write: false, format: 'esm', jsx: 'automatic',
+  })
+  const { openIssueDraft, openExternalUrl, EXTERNAL_OPEN_FAILED } = await import(
+    `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`
+  )
+  const pending = Promise.withResolvers()
+  const invoke = t.mock.fn(async () => false)
+  const failed = t.mock.fn()
+  const win = Object.assign(new EventTarget(), { __TAURI_INTERNALS__: { invoke } })
+  win.addEventListener(EXTERNAL_OPEN_FAILED, failed)
+  for (const [key, value] of Object.entries({ window: win, navigator: { clipboard: { writeText: () => pending.promise } } })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key])
+  }
+  const url = 'https://example.com/new?a=1&b=2#section'
+  const draft = openIssueDraft(url, 'preview')
+  assert.equal(invoke.mock.callCount(), 1)
+  assert.deepEqual(invoke.mock.calls[0].arguments.slice(0, 2), ['open_external', { url }])
+  assert.equal(await draft.opened, false)
+  assert.equal(failed.mock.callCount(), 1)
+  pending.reject(new Error('clipboard unavailable'))
+  assert.equal(await draft.copied, false)
+  assert.equal(await openExternalUrl('javascript:alert(1)'), false)
+  assert.equal(invoke.mock.callCount(), 1)
+})
+
+test('Feedback handles long Unicode descriptions without breaking the GitHub link or truncating the copy', async (t) => {
+  const home = makeTempHome()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const mgr = new DiagnosticsManager({ homeDir: home })
+  const description = '复'.repeat(4799) + '🪲'
+  const preview = await mgr.buildIssuePreview({ title: '反馈', description })
+  assert.ok(preview.body.includes(description))
+  assert.ok(preview.webUrl.length <= 7500)
+  assert.ok(preview.truncatedForUrl)
+  assert.doesNotMatch(new URL(preview.webUrl).searchParams.get('body'), /�/)
+})
+
 test('DiagnosticsManager.submitViaGh requires confirm=true and falls back if repo labels are absent', async () => {
   const home = makeTempHome()
   try {
@@ -278,5 +356,37 @@ test('DiagnosticsManager.submitViaGh requires confirm=true and falls back if rep
     assert.ok(!calls[1].args.join(' ').includes('/Users/alice'), 'title arg must be redacted')
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('AcpHost.listInstalledAgentsFast returns immediately without blocking on a pending catalogPromise', async () => {
+  const host = new AcpHost({
+    store: { load: () => ({}), save: () => {}, saveNow: () => {} },
+    emitEvent: () => {},
+  })
+  try {
+    // Simulate a slow CLI/ACP model probe in progress
+    host.catalogPromise = new Promise(() => {})
+    const t0 = Date.now()
+    const fast = host.listInstalledAgentsFast()
+    const elapsedMs = Date.now() - t0
+    assert.ok(Array.isArray(fast) && fast.length > 0, 'returns agent snapshot')
+    assert.ok(elapsedMs < 200, `expected non-blocking fast lookup, took ${elapsedMs}ms`)
+    for (const ag of fast) {
+      assert.equal(typeof ag.id, 'string')
+      assert.equal(typeof ag.name, 'string')
+      assert.equal(typeof ag.installed, 'boolean')
+    }
+
+    // When cachedCatalog is populated, returns it with cached installedVersion
+    host.cachedCatalog = {
+      agents: [{ id: 'codex', name: 'Codex', installed: true }],
+      defaultAgent: 'codex',
+    }
+    host.agentManager = { versionCache: new Map([['codex', { version: '0.123.0' }]]) }
+    const cached = host.listInstalledAgentsFast()
+    assert.deepEqual(cached, [{ id: 'codex', name: 'Codex', installed: true, installedVersion: '0.123.0' }])
+  } finally {
+    await host.dispose()
   }
 })

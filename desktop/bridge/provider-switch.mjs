@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile } from 'node:fs/promises'
+import { lstat, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parse as parseToml } from 'smol-toml'
@@ -13,8 +13,16 @@ import { hsocialHome } from '../../dist/core/paths.js'
 
 const OFFICIAL = 'official'
 const SLOT = 'hsocial'
-const fail = (message) => { throw Object.assign(new Error(message), { code: 'PROVIDER_CONFIG' }) }
+const fail = (message, code = 'PROVIDER_CONFIG') => { throw Object.assign(new Error(message), { code }) }
+const CONTROL_CHARS = /[\r\n\x00-\x1f\x7f]/
 const str = (v, max = 2000) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+const strictStr = (v, max, label) => {
+  if (typeof v !== 'string') return ''
+  const trimmed = v.trim()
+  if (trimmed.length > max) fail(`${label}长度超出上限（最多 ${max} 字符）`)
+  return trimmed
+}
+const maskKeyTail = (key) => (typeof key === 'string' && key.length >= 8 ? key.slice(-4) : '')
 const q = (v) => JSON.stringify(String(v))
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 
@@ -197,10 +205,22 @@ const ADAPTERS = {
     write([env, settings], item, prev) {
       const kept = (env || '').split('\n').filter((l) => !this.vars.some((k) => new RegExp(`^\\s*(?:export\\s+)?${k}\\s*=`).test(l)))
       const values = item ? [item.base, item.key, item.models] : []
+      for (const v of values) {
+        if (v && (CONTROL_CHARS.test(v) || /\s/.test(v) || /["'`$\\]/.test(v))) {
+          fail('Gemini 配置值包含不支持的换行、空格或特殊字符，没有改动')
+        }
+      }
       const add = this.vars.flatMap((k, i) => (values[i] ? [`${k}=${values[i]}`] : []))
+      const nextEnv = `${[kept.join('\n').trimEnd(), ...add].filter(Boolean).join('\n')}\n`
+      if (item) {
+        const readBack = this.read([nextEnv])
+        if (!readBack || readBack.base !== (item.base || '') || readBack.key !== (item.key || '') || readBack.models !== (item.models || '')) {
+          fail('Gemini .env 回读校验不一致，没有改动')
+        }
+      }
       const s = json(settings)
       put(s, ['security', 'auth', 'selectedType'], item ? 'gemini-api-key' : prev?.auth || undefined)
-      return [`${[kept.join('\n').trimEnd(), ...add].filter(Boolean).join('\n')}\n`, out(s)]
+      return [nextEnv, out(s)]
     },
   },
 
@@ -252,7 +272,12 @@ const same = (a, b) => norm(a.base) === norm(b.base) && a.key === b.key && (a.ex
 /** The card in use. Two cards may share an address and key, so the one switched to last wins. */
 const inUse = (slot, live) => live && (slot.items.find((x) => x.id === slot.current && same(x, live)) || slot.items.find((x) => same(x, live)))
 const hostOf = (base) => { try { return new URL(base).host } catch { return '' } }
-const publicItem = ({ key, extra, ...item }) => ({ ...item, keyTail: key ? key.slice(-4) : '', custom: Boolean(extra?.ref || extra?.table || extra?.apiKeyHelper) })
+const publicItem = ({ key, extra, ...item }) => ({
+  ...item,
+  base: typeof item.base === 'string' ? item.base.replace(/[?#].*$/, '') : '',
+  keyTail: maskKeyTail(key),
+  custom: Boolean(extra?.ref || extra?.table || extra?.apiKeyHelper),
+})
 
 /** Where a provider may list its models: [address the CLI needs, path]. */
 function modelAddresses(base, protocol) {
@@ -275,20 +300,25 @@ export function pickModel(agentId, models) {
 const modelEnv = (env) => Object.fromEntries(Object.entries(isObj(env) ? env : {}).filter(([k, v]) => CLAUDE_KEYS.test(k) && k.endsWith('_MODEL') && typeof v === 'string' && v.length <= 160))
 
 function clean(agentId, input, old) {
-  const source = old?.source || (['manual', 'adopted', 'cc-switch'].includes(input.source) ? input.source : 'manual')
+  const validSource = ['manual', 'adopted', 'cc-switch', 'deeplink'].includes(input.source) ? input.source : ''
+  const source = (input.forceSource && validSource) ? validSource : (old?.source || validSource || 'manual')
+  const nextBase = norm(input.base)
+  const explicitKey = str(input.key)
+  const canReuseOldKey = Boolean(old?.key && norm(old.base) === nextBase)
+  if (old && !explicitKey && old.key && !canReuseOldKey) fail('改了地址后，请重新填写 API Key')
   const item = {
     id: old?.id || randomUUID().slice(0, 8),
     source,
     name: str(input.name, 60) || fail('请填写供应商名称'),
     note: str(input.note, 120), web: str(input.web, 300), icon: str(input.icon, 40),
-    base: norm(input.base), key: str(input.key) || old?.key || '',
+    base: nextBase, key: explicitKey || (canReuseOldKey ? old.key : ''),
     models: agentId === 'claude-code'
       ? Object.fromEntries(Object.keys(CLAUDE_MODELS).map((r) => [r, str(input.models?.[r], 160)]))
       : str(input.models, 160),
   }
   if (agentId === 'kimi') item.protocol = input.protocol === 'anthropic' ? 'anthropic' : 'openai'
   if (agentId === 'claude-code' && (input.keyField || old?.keyField) === 'ANTHROPIC_API_KEY') item.keyField = 'ANTHROPIC_API_KEY'
-  if (item.web && !/^https?:\/\//.test(item.web)) item.web = ''
+  if (item.web && !/^https?:\/\//i.test(item.web)) item.web = ''
   // Settings the user added by hand stay with the card for as long as they still apply.
   if (old?.extra && norm(old.base) === item.base) {
     const sameKey = old.key === item.key
@@ -301,10 +331,16 @@ function clean(agentId, input, old) {
   if (!old && agentId === 'claude-code' && Object.keys(modelEnv(input.env)).length) item.extra = { env: modelEnv(input.env) }
   const external = item.extra && (item.extra.ref || item.extra.table || item.extra.apiKeyHelper || Object.keys(item.extra.env || {}).some((k) => k.startsWith('CLAUDE_CODE_USE_')))
   if (!external) {
-    if (!/^https?:\/\/[^\s/]+/.test(item.base)) fail('请求地址要以 http:// 或 https:// 开头')
+    if (!/^https?:\/\/[^\s/]+/i.test(item.base)) fail('请求地址要以 http:// 或 https:// 开头')
     if (!item.key) fail('请填写 API Key')
   }
-  if (/\s/.test(item.key + item.base)) fail('API Key 或地址里有空格或换行')
+  if (/[\s\x00-\x1f\x7f]/.test(item.key + item.base)) fail('API Key 或地址里有空格、换行或非法控制字符')
+  const modelValues = isObj(item.models) ? Object.values(item.models) : [item.models]
+  if (modelValues.some((m) => CONTROL_CHARS.test(String(m || '')))) fail('模型名包含非法换行或控制字符')
+  if (agentId === 'gemini' && modelValues.some((m) => /[\s"'`$\\]/.test(String(m || '')))) fail('Gemini 模型名包含不支持的空格或特殊字符')
+  if (CONTROL_CHARS.test(item.name) || CONTROL_CHARS.test(item.note) || CONTROL_CHARS.test(item.web) || CONTROL_CHARS.test(item.icon)) {
+    fail('供应商名称或备注包含非法换行或控制字符')
+  }
   if (agentId !== 'claude-code' && !item.models) fail('请填写模型')
   return item
 }
@@ -313,6 +349,7 @@ export class ProviderSwitch {
   constructor({ dir = join(hsocialHome(), 'providers'), onSwitched = async () => {}, fetchImpl = fetch, ccSwitchDb = join(homedir(), '.cc-switch', 'cc-switch.db') } = {}) {
     Object.assign(this, { dir, onSwitched, fetchImpl, ccSwitchDb })
     this.storeFile = join(dir, 'providers.json')
+    this._staged = new Map()
   }
 
   async _store() {
@@ -331,9 +368,20 @@ export class ProviderSwitch {
   _tx(work) {
     return withFileTransaction(join(this.dir, '.lock'), async () => {
       const store = await this._store()
-      const result = await work(store)
-      await writeFileAtomic(this.storeFile, out(store))
-      return result
+      const rollbacks = []
+      const registerRollback = (fn) => { if (typeof fn === 'function') rollbacks.push(fn) }
+      try {
+        const result = await work(store, registerRollback)
+        await writeFileAtomic(this.storeFile, out(store))
+        return result
+      } catch (err) {
+        let rollbackFailed = false
+        for (const fn of rollbacks.reverse()) {
+          try { await fn() } catch { rollbackFailed = true }
+        }
+        if (rollbackFailed && err && typeof err === 'object') err.rollbackFailed = true
+        throw err
+      }
     })
   }
 
@@ -345,24 +393,44 @@ export class ProviderSwitch {
     }))
   }
 
-  async _apply(agentId, slot, item) {
+  async _apply(agentId, slot, item, { extraKnown = [], registerRollback = null } = {}) {
     const ad = adapter(agentId), files = ad.files(), texts = await this._texts(agentId)
     const live = ad.read(texts)
-    if (live) this._adopt(slot, live)
+    if (live) this._adopt(slot, live, extraKnown)
     else slot.prev = ad.keep?.(texts) || {}
     const next = ad.write(texts, item, slot.prev)
     await ensureDir(join(this.dir, 'backup'))
-    for (const [i, file] of files.entries()) {
-      if (next[i] === texts[i] || (texts[i] === null && ['', '{}'].includes(next[i].trim()))) continue
-      // The file as it was before hsocial first touched it.
-      if (texts[i] !== null) await writeFileAtomic(join(this.dir, 'backup', `${agentId}-${basename(file)}`), texts[i], { overwrite: false }).catch((err) => { if (err.code !== 'EEXIST') throw err })
-      await writeFileAtomic(file, next[i])
+    const written = []
+    const restoreWritten = async () => {
+      let failed = null
+      for (const [file, prevText] of written.splice(0).reverse()) {
+        try {
+          if (prevText === null) await rm(file, { force: true })
+          else await writeFileAtomic(file, prevText)
+        } catch (restoreErr) {
+          failed = restoreErr
+        }
+      }
+      if (failed) throw failed
     }
+    try {
+      for (const [i, file] of files.entries()) {
+        if (next[i] === texts[i] || (texts[i] === null && ['', '{}'].includes(next[i].trim()))) continue
+        // The file as it was before hsocial first touched it.
+        if (texts[i] !== null) await writeFileAtomic(join(this.dir, 'backup', `${agentId}-${basename(file)}`), texts[i], { overwrite: false }).catch((err) => { if (err.code !== 'EEXIST') throw err })
+        await writeFileAtomic(file, next[i])
+        written.push([file, texts[i]])
+      }
+    } catch (err) {
+      try { await restoreWritten() } catch { if (err && typeof err === 'object') err.rollbackFailed = true }
+      throw err
+    }
+    if (written.length && registerRollback) registerRollback(restoreWritten)
   }
 
   /** Keeps a configuration made elsewhere as a card, so switching away never loses it. */
-  _adopt(slot, live) {
-    const found = slot.items.find((x) => same(x, live))
+  _adopt(slot, live, extraKnown = []) {
+    const found = slot.items.find((x) => same(x, live)) || extraKnown.find((x) => same(x, live))
     if (found) return found
     const item = { id: randomUUID().slice(0, 8), source: 'adopted', note: '', web: '', icon: '', ...live, name: live.name || hostOf(live.base) || '当前配置' }
     slot.items.push(item)
@@ -378,7 +446,7 @@ export class ProviderSwitch {
         file,
         current,
         unsaved: live && !current ? live.name || hostOf(live.base) || '当前配置' : null,
-        unsavedTail: live && !current && live.key ? live.key.slice(-4) : '',
+        unsavedTail: live && !current ? maskKeyTail(live.key) : '',
         unsavedBase: live && !current && live.base ? live.base.replace(/[?#].*$/, '') : '',
         items: slot.items.map(publicItem),
       }
@@ -399,30 +467,58 @@ export class ProviderSwitch {
     return Boolean(adapter(agentId).read(await this._texts(agentId)))
   }
 
-  async save(agentId, input = {}) {
+  async _saveCard(agentId, input = {}, { applyIfActive = true, rejectIfActive = false, onPersisted = null } = {}) {
     let applied = false
-    await this._tx(async (store) => {
+    let savedId = ''
+    await this._tx(async (store, registerRollback) => {
       const slot = this._slot(store, agentId)
       const at = slot.items.findIndex((x) => x.id === input.id)
       if (input.id && at < 0) fail('这个供应商已经被删除')
       const old = slot.items[at], item = clean(agentId, input, old)
+      savedId = item.id
       const live = old && adapter(agentId).read(await this._texts(agentId))
-      if (old && inUse(slot, live) === old) {
+      const isActive = Boolean(old && inUse(slot, live) === old)
+      if (isActive && rejectIfActive) {
+        fail('该卡片当前正在使用中，为避免改动运行中的 CLI 配置，请取消覆盖另存为新卡片或直接启用', 'ACTIVE_CARD_SAVE_ONLY')
+      }
+      if (isActive && applyIfActive) {
         slot.items[at] = item
-        await this._apply(agentId, { ...slot, items: [...slot.items, old] }, item)
+        await this._apply(agentId, slot, item, { extraKnown: [old], registerRollback })
         applied = true
       } else if (old) slot.items[at] = item
       else slot.items.push(item)
     })
+    onPersisted?.()
     if (applied) await this.onSwitched(agentId)
+    return { state: await this.list(), savedId, applied }
+  }
+
+  async save(agentId, input = {}) {
+    return (await this._saveCard(agentId, input, { applyIfActive: true })).state
+  }
+
+  /** Atomically saves/updates a provider card and activates it in one file transaction with an explicit ID. */
+  async saveAndUse(agentId, input = {}, { onPersisted = null } = {}) {
+    await this._tx(async (store, registerRollback) => {
+      const slot = this._slot(store, agentId)
+      const at = slot.items.findIndex((x) => x.id === input.id)
+      if (input.id && at < 0) fail('这个供应商已经被删除')
+      const old = slot.items[at], item = clean(agentId, input, old)
+      if (old) slot.items[at] = item
+      else slot.items.push(item)
+      await this._apply(agentId, slot, item, { extraKnown: old ? [old] : [], registerRollback })
+      slot.current = item.id
+    })
+    onPersisted?.()
+    await this.onSwitched(agentId)
     return this.list()
   }
 
   async use(agentId, id) {
-    await this._tx(async (store) => {
+    await this._tx(async (store, registerRollback) => {
       const slot = this._slot(store, agentId)
       const item = id === OFFICIAL ? null : slot.items.find((x) => x.id === id) || fail('这个供应商已经被删除')
-      await this._apply(agentId, slot, item)
+      await this._apply(agentId, slot, item, { registerRollback })
       slot.current = item?.id
     })
     await this.onSwitched(agentId)
@@ -478,7 +574,15 @@ export class ProviderSwitch {
         const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : null
         // A website answers any address with a page. That is not an API.
         if (!list) return { status: 'reachable', code: res.status, ms, models: [] }
-        return { status: 'ok', ms, models: [...new Set(list.map((m) => str(m?.id || m?.name, 160).replace(/^models\//, '')).filter(Boolean))].slice(0, 500) }
+        return {
+          status: 'ok',
+          ms,
+          models: [...new Set(
+            list
+              .map((m) => str(m?.id || m?.name, 160).replace(/^models\//, ''))
+              .filter((id) => Boolean(id) && !CONTROL_CHARS.test(id) && !/\s/.test(id)),
+          )].slice(0, 500),
+        }
       } catch {
         return { status: 'unreachable', ms: Date.now() - started, models: [] }
       }
@@ -498,15 +602,12 @@ export class ProviderSwitch {
   async connect(agentId, input = {}) {
     const found = await this.test(agentId, input)
     const name = str(input.name, 60) || hostOf(found.base || norm(input.base)).replace(/^(api|www)\./, '') || '中转'
-    if (found.status === 'auth') fail(`${name} 不接受这个 Key，请检查是否复制完整`)
-    if (found.status === 'unreachable' || found.status === 'error') fail(`连不上 ${name}，请检查地址`)
+    if (found.status === 'auth') fail(`${name} 不接受这个 Key，请检查是否复制完整`, 'PROBE_AUTH_FAILED')
+    if (found.status === 'unreachable' || found.status === 'error') fail(`连不上 ${name}，请检查地址`, 'PROBE_UNREACHABLE')
     const mapped = agentId === 'claude-code', given = mapped ? Object.values(input.models ?? {}).some((m) => str(m)) : str(input.models)
     const models = given ? input.models : mapped ? {} : pickModel(agentId, found.models)
-    if (!mapped && !models) fail(`${name} 没有提供模型列表，请填写模型名`)
-    const before = new Set((await this._store()).agents[agentId]?.items?.map((x) => x.id))
-    const state = await this.save(agentId, { ...input, name, base: found.base || input.base, models })
-    const id = input.id || state.agents[agentId].items.find((x) => !before.has(x.id))?.id
-    return this.use(agentId, id)
+    if (!mapped && !models) fail(`${name} 没有提供模型列表，请填写模型名`, 'PROBE_NO_MODELS')
+    return this.saveAndUse(agentId, { ...input, name, base: found.base || input.base, models })
   }
 
   /** The card with its key, for sending it to another device of the user. Never returned over RPC. */
@@ -548,7 +649,7 @@ export class ProviderSwitch {
         agentId,
         name: str(row.name, 60) || (live ? hostOf(live.base) : '') || '未命名配置',
         base: live ? live.base.replace(/[?#].*$/, '') : '',
-        keyTail: live?.key ? live.key.slice(-4) : '',
+        keyTail: maskKeyTail(live?.key),
         models: live?.models || (agentId === 'claude-code' ? {} : ''),
         note: str(row.notes, 120),
         compatible,
@@ -581,6 +682,532 @@ export class ProviderSwitch {
     })
     return { added, skipped, agentsAdded: [...agentsAdded], ...(await this.list()) }
   }
+
+  _deleteStaged(id) {
+    const entry = this._staged.get(id)
+    if (entry?.timer) clearTimeout(entry.timer)
+    this._staged.delete(id)
+  }
+
+  _pruneStaged(now = Date.now()) {
+    for (const [id, entry] of this._staged) {
+      if (entry.state !== 'committing' && now - entry.createdAt > STAGED_TTL_MS) {
+        this._deleteStaged(id)
+      }
+    }
+    while (this._staged.size > STAGED_MAX) {
+      let victim = null
+      for (const [id, entry] of this._staged) {
+        if (entry.state !== 'committing') { victim = id; break }
+      }
+      if (!victim) break
+      this._deleteStaged(victim)
+    }
+  }
+
+  _getStaged(ticketId, { allowCommitting = false } = {}) {
+    this._pruneStaged()
+    const key = str(ticketId, 80)
+    const entry = key ? this._staged.get(key) : null
+    if (!entry || entry.state === 'consumed') fail('导入链接已过期或已取消，请重新点击导入')
+    if (!allowCommitting && entry.state === 'committing') fail('该导入请求正在执行中，请勿重复提交', 'COMMIT_IN_PROGRESS')
+    if (entry.state === 'uncertain') fail('上一次远端导入结果未确认，为避免重复写入，请先检查目标设备列表后重新发起导入', 'COMMIT_UNCERTAIN')
+    return { key, entry }
+  }
+
+  _resolveStaged(ticketId, overrides = {}) {
+    const { key: id, entry } = this._getStaged(ticketId)
+    const { parsed } = entry
+    const agentId = str(overrides.agentId, 40) || parsed.agentId
+    adapter(agentId)
+
+    const primaryUrl = new URL(parsed.base)
+    const alternateUrls = parsed.alternateEndpoints.map((u) => new URL(u))
+    const rawBase = strictStr(overrides.base, 2000, '请求地址')
+    const base = rawBase ? safeHttpUrl(rawBase, '请求地址', { stripTrailingSlash: true, forbidQueryHash: true }) : parsed.base
+    const candidateUrl = new URL(base)
+    if (primaryUrl.protocol === 'https:' && candidateUrl.protocol !== 'https:') {
+      fail('禁止将 HTTPS 导入地址降级为明文 HTTP', 'INSECURE_DOWNGRADE')
+    }
+    const isPrimaryOrigin = candidateUrl.origin === primaryUrl.origin
+    const matchesAltOrigin = alternateUrls.some((alt) => alt.origin === candidateUrl.origin)
+    if (!isPrimaryOrigin && !matchesAltOrigin) {
+      fail('为防止密钥泄露，不能将导入链接中的 API Key 发送到其他域名', 'ORIGIN_MISMATCH')
+    }
+    if (!isPrimaryOrigin && overrides.confirmAlternateOrigin !== true) {
+      fail(`该备用线路指向不同域名（${candidateUrl.origin}），请先确认后再继续`, 'CROSS_ORIGIN_CONFIRM_REQUIRED')
+    }
+
+    const name = str(overrides.name, 60) || parsed.name
+    const note = overrides.note !== undefined ? str(overrides.note, 120) : parsed.note
+    const rawWeb = overrides.web !== undefined ? strictStr(overrides.web, 300, '官网地址') : parsed.web
+    const web = rawWeb ? safeHttpUrl(rawWeb, '官网地址', { stripQueryHash: true }) : ''
+    const icon = parsed.icon
+    const protocol = agentId === 'kimi'
+      ? (str(overrides.protocol, 20) || parsed.protocol || 'openai') === 'anthropic' ? 'anthropic' : 'openai'
+      : undefined
+    const keyField = agentId === 'claude-code'
+      ? (str(overrides.keyField, 40) || parsed.keyField) === 'ANTHROPIC_API_KEY' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'
+      : undefined
+
+    let models
+    if (agentId === 'claude-code') {
+      const src = overrides.models !== undefined ? overrides.models : parsed.models
+      if (isObj(src)) {
+        models = Object.fromEntries(Object.keys(CLAUDE_MODELS).map((r) => [r, strictStr(src[r], 160, `${r} 模型`)]))
+      } else {
+        const single = strictStr(src, 160, '模型')
+        models = { sonnet: single, opus: single, haiku: single }
+      }
+    } else {
+      const src = overrides.models !== undefined ? overrides.models : parsed.models
+      models = isObj(src)
+        ? strictStr(src.sonnet || src.opus || src.haiku, 160, '模型')
+        : strictStr(src, 160, '模型')
+    }
+
+    const replaceId = agentId === parsed.agentId ? (str(overrides.replaceId, 60) || undefined) : undefined
+    const provider = {
+      ...(replaceId ? { id: replaceId } : {}),
+      source: 'deeplink',
+      forceSource: true,
+      name,
+      note,
+      web,
+      icon,
+      base,
+      key: parsed.key,
+      models,
+      ...(protocol ? { protocol } : {}),
+      ...(keyField ? { keyField } : {}),
+    }
+    return { ticketId: id, entry, agentId, provider, parsed }
+  }
+
+  /** Parses and stages a deep link in memory (never disk) and returns a redacted preview only. */
+  async stageDeepLink(rawUrl, { allowCompatSchemes = false } = {}) {
+    const parsed = parseProviderDeepLink(rawUrl, { allowCompatSchemes })
+    const store = await this._store()
+    const slot = this._slot(store, parsed.agentId)
+    let live = null
+    try { live = adapter(parsed.agentId).read(await this._texts(parsed.agentId)) } catch {}
+    const activeCard = live ? inUse(slot, live) : null
+    const candidate = { base: parsed.base, key: parsed.key }
+    const duplicate = slot.items.find((x) => same(x, candidate))
+    const targetHost = hostOf(parsed.base)
+    const existingByHost = !duplicate && targetHost
+      ? slot.items.find((x) => hostOf(x.base) === targetHost)
+      : null
+
+    // Enforce cap synchronously right before insert so concurrent stage calls never exceed STAGED_MAX.
+    this._pruneStaged()
+    while (this._staged.size >= STAGED_MAX) {
+      let victim = null
+      for (const [id, entry] of this._staged) {
+        if (entry.state !== 'committing') { victim = id; break }
+      }
+      if (!victim) fail('当前待确认的导入请求过多，请先完成或取消已有请求')
+      this._deleteStaged(victim)
+    }
+
+    const ticketId = randomUUID()
+    const timer = setTimeout(() => {
+      const current = this._staged.get(ticketId)
+      if (current && current.state !== 'committing') this._deleteStaged(ticketId)
+    }, STAGED_TTL_MS)
+    if (typeof timer.unref === 'function') timer.unref()
+
+    this._staged.set(ticketId, { parsed, createdAt: Date.now(), state: 'staged', timer })
+    const primaryUrl = new URL(parsed.base)
+    return {
+      ticketId,
+      scheme: parsed.scheme,
+      agentId: parsed.agentId,
+      name: parsed.name,
+      base: parsed.base,
+      alternateEndpoints: parsed.alternateEndpoints,
+      keyTail: maskKeyTail(parsed.key),
+      keyField: parsed.keyField,
+      protocol: parsed.protocol,
+      models: parsed.models,
+      web: parsed.web,
+      note: parsed.note,
+      icon: parsed.icon,
+      sourceHost: targetHost,
+      sourceOrigin: primaryUrl.origin,
+      file: adapter(parsed.agentId).files()[0].replace(homedir(), '~'),
+      duplicate: duplicate ? { id: duplicate.id, name: duplicate.name, active: activeCard === duplicate } : null,
+      existingByHost: existingByHost ? { id: existingByHost.id, name: existingByHost.name, keyTail: maskKeyTail(existingByHost.key), active: activeCard === existingByHost } : null,
+      ignoredFields: parsed.ignoredFields,
+    }
+  }
+
+  /** Tests connectivity for a staged deep link without exposing or forwarding its key to another origin. */
+  async testStagedDeepLink(ticketId, overrides = {}) {
+    const { agentId, provider } = this._resolveStaged(ticketId, overrides)
+    return this.test(agentId, { base: provider.base, key: provider.key, protocol: provider.protocol })
+  }
+
+  /** Atomically acquires exclusive commit ownership of a staged ticket for encrypted peer forwarding. */
+  beginStagedPeerCommit(ticketId, overrides = {}) {
+    const { ticketId: id, entry, agentId, provider } = this._resolveStaged(ticketId, overrides)
+    entry.state = 'committing'
+    const { id: _ignoreLocalId, forceSource: _ignoreForce, ...peerProvider } = provider
+    return { ticketId: id, agentId, provider: peerProvider }
+  }
+
+  finishStagedPeerCommit(ticketId, outcome) {
+    const entry = this._staged.get(str(ticketId, 80))
+    if (!entry) return
+    if (outcome === 'consumed') {
+      entry.state = 'consumed'
+      this._deleteStaged(str(ticketId, 80))
+    } else if (outcome === 'uncertain') {
+      entry.state = 'uncertain'
+    } else {
+      entry.state = 'staged'
+    }
+  }
+
+  /** Resolves a staged deep link payload for read-only connectivity testing on a paired peer. */
+  resolveStagedForPeer(ticketId, overrides = {}) {
+    const { agentId, provider } = this._resolveStaged(ticketId, overrides)
+    const { id: _ignoreLocalId, forceSource: _ignoreForce, ...peerProvider } = provider
+    return { agentId, provider: peerProvider }
+  }
+
+  /**
+   * Commits a staged deep link locally with exclusive ticket locking:
+   * - `save`: saves card ONLY, refuses to overwrite an active card so running CLI config is never touched.
+   * - `apply`: atomically saves & activates in a single file transaction without network probe.
+   * - `connect`: probes `/models` (requiring `status === 'ok'`), then atomically saves & activates.
+   */
+  async commitStagedDeepLink(ticketId, overrides = {}) {
+    const { ticketId: id, entry, agentId, provider } = this._resolveStaged(ticketId, overrides)
+    const mode = overrides.mode === 'save' || overrides.mode === 'apply' ? overrides.mode : 'connect'
+    entry.state = 'committing'
+    let persisted = false
+    const markConsumed = () => {
+      persisted = true
+      entry.state = 'consumed'
+      this._deleteStaged(id)
+    }
+    try {
+      let state
+      if (mode === 'save') {
+        const res = await this._saveCard(agentId, provider, { applyIfActive: false, rejectIfActive: true, onPersisted: markConsumed })
+        state = res.state
+      } else if (mode === 'apply') {
+        state = await this.saveAndUse(agentId, provider, { onPersisted: markConsumed })
+      } else {
+        const found = await this.test(agentId, { base: provider.base, key: provider.key, protocol: provider.protocol })
+        const name = provider.name || hostOf(found.base || provider.base).replace(/^(api|www)\./, '') || '中转'
+        if (found.status === 'auth') fail(`${name} 不接受这个 Key，请检查是否复制完整`, 'PROBE_AUTH_FAILED')
+        if (found.status === 'unreachable' || found.status === 'error') fail(`连不上 ${name}，请检查地址或代理`, 'PROBE_UNREACHABLE')
+        if (found.status !== 'ok') {
+          fail(`${name} 未返回标准模型列表（HTTP ${found.code ?? '未知'}）；如确认该服务可用，可点击「跳过检测直接启用」`, 'PROBE_NO_MODELS')
+        }
+        const mapped = agentId === 'claude-code'
+        const given = mapped ? Object.values(provider.models ?? {}).some((m) => str(m)) : str(provider.models)
+        const models = given ? provider.models : mapped ? {} : pickModel(agentId, found.models)
+        if (!mapped && !models) fail(`${name} 返回的模型列表为空，请手动填写模型名`, 'PROBE_NO_MODELS')
+        state = await this.saveAndUse(agentId, { ...provider, name, base: found.base || provider.base, models }, { onPersisted: markConsumed })
+      }
+      if (!persisted) markConsumed()
+      return { state, agentId, applied: mode !== 'save' }
+    } catch (err) {
+      if (!persisted && this._staged.get(id) === entry) {
+        entry.state = err?.rollbackFailed ? 'uncertain' : 'staged'
+      }
+      throw err
+    }
+  }
+
+  discardStagedDeepLink(ticketId) {
+    const key = str(ticketId, 80)
+    const entry = key ? this._staged.get(key) : null
+    if (entry?.state === 'committing') fail('该导入请求正在执行中，无法取消', 'COMMIT_IN_PROGRESS')
+    if (key) this._deleteStaged(key)
+    return { ok: true }
+  }
+}
+
+const STAGED_TTL_MS = 15 * 60_000
+const STAGED_MAX = 20
+const MAX_DEEPLINK_LEN = 32_768
+const MAX_DEEPLINK_CONFIG_LEN = 65_536
+const CONTROL_OR_SPACE = /[\s\x00-\x1f\x7f]/
+const SAFE_ICON = /^[a-z0-9_-]{1,40}$/
+const DEEPLINK_APPS = new Map([
+  ['claude', 'claude-code'],
+  ['claude-code', 'claude-code'],
+  ['claudecode', 'claude-code'],
+  ['codex', 'codex'],
+  ['openai', 'codex'],
+  ['gemini', 'gemini'],
+  ['gemini-cli', 'gemini'],
+  ['kimi', 'kimi'],
+  ['kimi-code', 'kimi'],
+  ['qwen', 'qwen'],
+  ['qwen-code', 'qwen'],
+  ['opencode', 'opencode'],
+])
+
+function safeHttpUrl(raw, label, { stripTrailingSlash = false, stripQueryHash = false, forbidQueryHash = false } = {}) {
+  const value = strictStr(raw, 2000, label)
+  if (!value || CONTROL_OR_SPACE.test(value)) fail(`${label}格式无效`)
+  let parsed
+  try { parsed = new URL(value) } catch { fail(`${label}不是有效的 URL`) }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') fail(`${label}仅支持 http:// 或 https://`)
+  if (parsed.username || parsed.password) fail(`${label}不能包含用户名或密码`)
+  if (forbidQueryHash && (parsed.search || parsed.hash)) fail(`${label}不能包含查询参数或锚点`)
+  let result = stripQueryHash ? `${parsed.origin}${parsed.pathname}` : parsed.href
+  if (stripTrailingSlash) result = result.replace(/\/+$/, '')
+  return result
+}
+
+function decodeBase64Utf8(raw) {
+  const cleaned = String(raw || '').replace(/\s+/g, '')
+  if (!cleaned || cleaned.length > MAX_DEEPLINK_CONFIG_LEN) return null
+  const normalized = cleaned.replace(/-/g, '+').replace(/_/g, '/')
+  const pad = normalized.length % 4
+  const padded = pad ? `${normalized}${'='.repeat(4 - pad)}` : normalized
+  if (!/^[A-Za-z0-9+/]+=*$/.test(padded)) return null
+  return Buffer.from(padded, 'base64').toString('utf8')
+}
+
+function extractSafeDeepLinkConfig(agentId, rawConfig, configFormat, ignoredFields) {
+  const empty = { base: '', key: '', keyField: '', protocol: '', model: '', sonnet: '', opus: '', haiku: '' }
+  if (!rawConfig) return empty
+  const decoded = decodeBase64Utf8(rawConfig)
+  if (decoded === null) {
+    ignoredFields.push('config（解码失败已忽略）')
+    return empty
+  }
+  const rawStr = (v) => (typeof v === 'string' ? v.trim() : '')
+  const format = str(configFormat, 16).toLowerCase()
+  try {
+    if (agentId === 'codex') {
+      let tomlObj = null
+      let jsonObj = null
+      if (format === 'toml') {
+        tomlObj = parseToml(decoded)
+      } else {
+        jsonObj = JSON.parse(decoded)
+        if (!isObj(jsonObj)) throw new Error('not object')
+        if (typeof jsonObj.config === 'string' && jsonObj.config.trim()) {
+          tomlObj = parseToml(jsonObj.config)
+        }
+      }
+      if (isObj(tomlObj)) {
+        const providerId = str(tomlObj.model_provider, 80)
+        const prov = providerId && isObj(tomlObj.model_providers?.[providerId]) ? tomlObj.model_providers[providerId] : null
+        if (isObj(tomlObj.mcp_servers) && Object.keys(tomlObj.mcp_servers).length) ignoredFields.push('mcp_servers')
+        if (isObj(prov?.http_headers) && Object.keys(prov.http_headers).length) ignoredFields.push('http_headers')
+        return {
+          ...empty,
+          base: rawStr(prov?.base_url),
+          key: rawStr(prov?.experimental_bearer_token) || rawStr(jsonObj?.auth?.OPENAI_API_KEY),
+          model: rawStr(tomlObj.model),
+        }
+      }
+      return { ...empty, key: rawStr(jsonObj?.auth?.OPENAI_API_KEY) }
+    }
+
+    const obj = JSON.parse(decoded)
+    if (!isObj(obj)) throw new Error('not object')
+    if (agentId === 'claude-code') {
+      if (obj.apiKeyHelper) ignoredFields.push('apiKeyHelper')
+      if (obj.hooks) ignoredFields.push('hooks')
+      if (obj.permissions) ignoredFields.push('permissions')
+      const env = isObj(obj.env) ? obj.env : {}
+      if (Object.keys(env).some((k) => k.startsWith('CLAUDE_CODE_USE_'))) ignoredFields.push('CLAUDE_CODE_USE_*')
+      const authToken = rawStr(env.ANTHROPIC_AUTH_TOKEN)
+      const apiKey = rawStr(env.ANTHROPIC_API_KEY)
+      return {
+        ...empty,
+        base: rawStr(env.ANTHROPIC_BASE_URL),
+        key: authToken || apiKey,
+        keyField: !authToken && apiKey ? 'ANTHROPIC_API_KEY' : '',
+        sonnet: rawStr(env.ANTHROPIC_DEFAULT_SONNET_MODEL),
+        opus: rawStr(env.ANTHROPIC_DEFAULT_OPUS_MODEL),
+        haiku: rawStr(env.ANTHROPIC_DEFAULT_HAIKU_MODEL),
+        model: rawStr(env.ANTHROPIC_MODEL || (typeof obj.model === 'string' ? obj.model : '')),
+      }
+    }
+    if (agentId === 'gemini') {
+      const env = isObj(obj.env) ? obj.env : {}
+      return {
+        ...empty,
+        base: rawStr(env.GOOGLE_GEMINI_BASE_URL),
+        key: rawStr(env.GEMINI_API_KEY),
+        model: rawStr(env.GEMINI_MODEL),
+      }
+    }
+    if (agentId === 'kimi') {
+      const firstModel = isObj(obj.models) ? Object.values(obj.models).find((m) => isObj(m) && rawStr(m.model)) : null
+      return {
+        ...empty,
+        base: rawStr(obj.provider?.base_url),
+        key: rawStr(obj.provider?.api_key),
+        protocol: str(obj.provider?.type, 20).toLowerCase(),
+        model: rawStr(firstModel?.model),
+      }
+    }
+    if (agentId === 'qwen') {
+      return {
+        ...empty,
+        base: rawStr(obj.baseUrl || obj.options?.baseURL),
+        key: rawStr(obj.apiKey || obj.options?.apiKey),
+        model: rawStr(obj.model),
+      }
+    }
+    if (agentId === 'opencode') {
+      const firstKey = isObj(obj.models) ? Object.keys(obj.models)[0] || '' : ''
+      return {
+        ...empty,
+        base: rawStr(obj.options?.baseURL),
+        key: rawStr(obj.options?.apiKey),
+        model: rawStr(firstKey),
+      }
+    }
+    return empty
+  } catch {
+    ignoredFields.push('config（格式无法解析已忽略）')
+    return empty
+  }
+}
+
+/**
+ * Parses an hsocial://v1/import (or compatible ccswitch:// / hrouter:// when pasted manually)
+ * provider deep link into a strictly validated, allowlisted provider draft.
+ * Never evaluates scripts, never fetches remote URLs, and never imports command-executing fields.
+ */
+export function parseProviderDeepLink(rawUrl, { allowCompatSchemes = false } = {}) {
+  if (typeof rawUrl !== 'string') fail('导入链接无效')
+  const trimmed = rawUrl.trim()
+  if (!trimmed || trimmed.length > MAX_DEEPLINK_LEN) fail('导入链接为空或长度超出限制')
+
+  let url
+  try { url = new URL(trimmed) } catch { fail('导入链接不是有效的 URL') }
+
+  const scheme = url.protocol.replace(/:$/, '').toLowerCase()
+  const allowedSchemes = allowCompatSchemes ? ['hsocial', 'ccswitch', 'hrouter'] : ['hsocial']
+  if (!allowedSchemes.includes(scheme)) {
+    fail(allowCompatSchemes ? `不支持的链接协议：${scheme}://` : `仅支持 hsocial:// 协议链接`)
+  }
+
+  const host = url.hostname.toLowerCase()
+  const path = url.pathname.replace(/\/+$/, '') || '/'
+  const isV1Import = host === 'v1' && path === '/import'
+  const isShortImport = host === 'import' && path === '/'
+  if (!isV1Import && !isShortImport) {
+    fail('不支持的导入路径，请使用 hsocial://v1/import?...')
+  }
+
+  const params = url.searchParams
+  for (const keyName of ['resource', 'app', 'endpoint', 'baseUrl', 'base', 'apiKey', 'key']) {
+    if (params.getAll(keyName).length > 1) fail(`导入链接包含重复参数：${keyName}`)
+  }
+
+  const resource = str(params.get('resource') || (isShortImport ? 'provider' : ''), 40).toLowerCase()
+  if (resource !== 'provider') {
+    fail(`当前仅支持导入供应商（resource=provider），不支持 ${resource || '空资源类型'}`)
+  }
+
+  const rawApp = str(params.get('app'), 40).toLowerCase()
+  const agentId = DEEPLINK_APPS.get(rawApp)
+  if (!agentId) {
+    fail(`不支持的目标智能体「${rawApp || '未指定'}」，目前支持 claude、codex、gemini、kimi、qwen、opencode`)
+  }
+
+  const apiFormat = str(params.get('apiFormat') || params.get('api_format'), 40).toLowerCase()
+  if (agentId === 'claude-code' && apiFormat && apiFormat !== 'anthropic') {
+    fail(`Claude Code 仅支持 Anthropic 格式接口，不支持 ${apiFormat}`)
+  }
+  if (agentId === 'codex' && (apiFormat === 'openai_chat' || apiFormat === 'anthropic')) {
+    fail(`Codex 仅支持 OpenAI Responses 接口，不支持 ${apiFormat}`)
+  }
+
+  const ignoredFields = []
+  if (params.get('usageScript') || params.get('usageEnabled')) ignoredFields.push('usageScript（安全策略：不执行外部脚本）')
+  if (params.get('configUrl')) ignoredFields.push('configUrl（安全策略：不拉取远程配置）')
+
+  const cfg = extractSafeDeepLinkConfig(agentId, params.get('config'), params.get('configFormat'), ignoredFields)
+
+  const rawEndpointList = strictStr(params.get('endpoint') || params.get('baseUrl') || params.get('base') || cfg.base, 4000, '请求地址')
+  const endpoints = []
+  let primaryProto = ''
+  for (const part of rawEndpointList.split(',')) {
+    const cleaned = part.trim()
+    if (!cleaned) continue
+    const valid = safeHttpUrl(cleaned, '请求地址', { stripTrailingSlash: true, forbidQueryHash: true })
+    const proto = new URL(valid).protocol
+    if (!primaryProto) {
+      primaryProto = proto
+    } else if (primaryProto === 'https:' && proto !== 'https:') {
+      ignoredFields.push('明文 HTTP 备用线路（禁止从 HTTPS 降级）')
+      continue
+    }
+    if (!endpoints.includes(valid)) endpoints.push(valid)
+  }
+  if (!endpoints.length) fail('导入链接缺少有效的请求地址（endpoint）')
+
+  const base = endpoints[0]
+  const alternateEndpoints = endpoints.slice(1, 6)
+
+  const key = strictStr(params.get('apiKey') || params.get('key') || cfg.key, 2000, 'API Key')
+  if (!key) fail('导入链接缺少 API Key（apiKey）')
+  if (CONTROL_OR_SPACE.test(key)) fail('导入链接中的 API Key 包含非法空白或控制字符')
+
+  const rawHomepage = strictStr(params.get('homepage') || params.get('web'), 300, '官网地址')
+  const web = rawHomepage ? safeHttpUrl(rawHomepage, '官网地址', { stripQueryHash: true }) : ''
+  const name = str(params.get('name'), 60) || hostOf(base).replace(/^(api|www)\./, '') || '导入供应商'
+  const note = str(params.get('notes') || params.get('note'), 120)
+  if (CONTROL_CHARS.test(name) || CONTROL_CHARS.test(note)) fail('导入链接中的名称或备注包含非法换行或控制字符')
+  const rawIcon = str(params.get('icon'), 40).toLowerCase()
+  const icon = SAFE_ICON.test(rawIcon) ? rawIcon : ''
+
+  let models
+  if (agentId === 'claude-code') {
+    const sonnet = strictStr(params.get('sonnetModel') || cfg.sonnet, 160, 'Sonnet 模型')
+    const opus = strictStr(params.get('opusModel') || cfg.opus, 160, 'Opus 模型')
+    const haiku = strictStr(params.get('haikuModel') || cfg.haiku, 160, 'Haiku 模型')
+    const fallbackModel = strictStr(params.get('model') || cfg.model, 160, '模型')
+    for (const m of [sonnet, opus, haiku, fallbackModel]) {
+      if (CONTROL_CHARS.test(m)) fail('导入链接中的模型名包含非法换行或控制字符')
+    }
+    models = (!sonnet && !opus && !haiku && fallbackModel)
+      ? { sonnet: fallbackModel, opus: fallbackModel, haiku: fallbackModel }
+      : { sonnet, opus, haiku }
+  } else {
+    models = strictStr(params.get('model') || cfg.model, 160, '模型')
+    if (CONTROL_CHARS.test(models)) fail('导入链接中的模型名包含非法换行或控制字符')
+    if (agentId === 'gemini' && /[\s"'`$\\]/.test(models)) fail('Gemini 模型名包含不支持的空格或特殊字符')
+  }
+
+  const rawProtocol = (str(params.get('protocol'), 20).toLowerCase() || apiFormat || cfg.protocol)
+  const protocol = agentId === 'kimi' ? (rawProtocol === 'anthropic' ? 'anthropic' : 'openai') : undefined
+  const rawKeyField = str(params.get('keyField') || cfg.keyField, 40)
+  const keyField = agentId === 'claude-code'
+    ? (rawKeyField === 'ANTHROPIC_API_KEY' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN')
+    : undefined
+
+  return {
+    scheme,
+    agentId,
+    name,
+    base,
+    alternateEndpoints,
+    key,
+    keyField,
+    protocol,
+    models,
+    web,
+    note,
+    icon,
+    ignoredFields: [...new Set(ignoredFields)],
+  }
 }
 
 function ccSwitchItem(agentId, row) {
@@ -604,6 +1231,7 @@ function ccSwitchItem(agentId, row) {
 const RPC = {
   'providers.list': (s) => s.list(),
   'providers.save': (s, p) => s.save(p.agentId, p.provider),
+  'providers.apply': (s, p) => s.saveAndUse(p.agentId, p.provider),
   'providers.connect': (s, p) => s.connect(p.agentId, p.provider),
   'providers.use': (s, p) => s.use(p.agentId, p.id),
   'providers.adopt': (s, p) => s.adopt(p.agentId),

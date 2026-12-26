@@ -963,6 +963,9 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
 }
+#mkt-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+}
 .mkt-card {
   background: #ffffff;
   border: 1px solid var(--line);

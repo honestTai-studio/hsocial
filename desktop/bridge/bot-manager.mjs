@@ -353,6 +353,7 @@ export class BotManager {
     acpHost,
     peerMesh = null,
     workbenchManager = null,
+    scheduler = null,
     localHostName = () => '本机',
     localPlatform = process.platform,
     localHeadless = false,
@@ -370,6 +371,7 @@ export class BotManager {
     this.acpHost = acpHost
     this.peerMesh = peerMesh
     this.workbenchManager = workbenchManager
+    this.scheduler = scheduler
     this.localHostName = typeof localHostName === 'function' ? localHostName : () => String(localHostName || '本机')
     this.localPlatform = localPlatform
     this.localHeadless = Boolean(localHeadless)
@@ -488,8 +490,11 @@ export class BotManager {
     if (dirty) {
       await this._persist()
     }
+    if (this.scheduler) {
+      await this.scheduler.migrateLegacyBotRoutines(this.bots).catch(() => {})
+    }
     this._emitUpdated()
-    if (this.autonomous) {
+    if (this.autonomous && !this.scheduler) {
       this._routineTimer = setInterval(() => void this.runDueRoutines(), ROUTINE_CHECK_MS)
       this._routineTimer.unref?.()
     }
@@ -589,6 +594,10 @@ export class BotManager {
     const schedule = parseSchedule(when)
     const [name, text] = [cleanStr(title, 40), cleanMultiline(prompt, 2000)]
     if (!schedule || !name || !text || nextRun(schedule) === null) throw Object.assign(new Error('定时的时间或内容无效'), { code: 'USAGE' })
+    if (this.scheduler) {
+      const routine = await this.scheduler.upsertBotRoutine(bot, { title: name, prompt: text, schedule })
+      return this._routinesChanged(bot, routine)
+    }
     const old = bot.routines.find((r) => r.title === name)
     if (!old && bot.routines.length >= MAX_ROUTINES) throw Object.assign(new Error(`最多 ${MAX_ROUTINES} 个定时`), { code: 'USAGE' })
     const routine = { id: old?.id ?? `rt_${randomUUID().slice(0, 8)}`, title: name, prompt: text, schedule, enabled: true, nextAt: nextRun(schedule), lastAt: old?.lastAt ?? null }
@@ -598,6 +607,11 @@ export class BotManager {
 
   async toggleRoutine(botId, id, enabled) {
     const bot = this.getBot(botId)
+    if (!bot) throw Object.assign(new Error('没有找到这个定时'), { code: 'NOT_FOUND' })
+    if (this.scheduler) {
+      const routine = await this.scheduler.toggleBotRoutine(bot.id, id, enabled)
+      return this._routinesChanged(bot, routine)
+    }
     const routine = bot?.routines.find((r) => r.id === id || r.title === id)
     if (!routine) throw Object.assign(new Error('没有找到这个定时'), { code: 'NOT_FOUND' })
     routine.enabled = Boolean(enabled)
@@ -607,6 +621,13 @@ export class BotManager {
 
   async deleteRoutine(botId, id) {
     const bot = this.getBot(botId)
+    if (!bot) return false
+    if (this.scheduler) {
+      const ok = await this.scheduler.deleteBotRoutine(bot.id, id)
+      if (!ok) return false
+      await this._routinesChanged(bot)
+      return true
+    }
     const before = bot?.routines.length ?? 0
     if (bot) bot.routines = bot.routines.filter((r) => r.id !== id)
     if (!bot || bot.routines.length === before) return false
@@ -697,9 +718,12 @@ export class BotManager {
       const mainRunning = Boolean(mainLive?.running)
       const pendingDraftsCount = this.drafts.filter((d) => d.botId === b.id && d.status === 'pending').length
       const { processedEntryIds: _ignored, needs, ...publicBot } = b
+      const routines = this.scheduler
+        ? this.scheduler.listLegacyBotRoutines(b.id)
+        : (b.routines || []).map((r) => ({ ...r, scheduleText: scheduleText(r.schedule) }))
       return {
         ...publicBot,
-        routines: (b.routines || []).map((r) => ({ ...r, scheduleText: scheduleText(r.schedule) })),
+        routines,
         needs: this.googleConnected() ? [] : needs || [],
         stats: {
           ...b.stats,
@@ -771,6 +795,11 @@ export class BotManager {
     this.drafts = this.drafts.filter((d) => d.botId !== bot.id || d.status !== 'pending')
     for (const [sid, meta] of [...this.activeSessionMap.entries()]) {
       if (meta.botId === bot.id) this.activeSessionMap.delete(sid)
+    }
+    if (this.scheduler) {
+      for (const r of this.scheduler.listLegacyBotRoutines(bot.id)) {
+        await this.scheduler.deleteJob(r.scheduleJobId).catch(() => {})
+      }
     }
     await this._persist()
     this._emitUpdated()
@@ -998,7 +1027,9 @@ export class BotManager {
       '- 记住用户长期偏好/规则/事实：`<<<BOT_MEMORY:{"category":"style|rule|lead|fact","text":"简洁结论"}>>>`',
       `- 定时做一件事（现在是 ${new Date().toLocaleString('zh-CN', { hour12: false, weekday: 'short' })}）：\`<<<BOT_ROUTINE:{"title":"短名称","time":"08:00","days":[1,2,3,4,5],"prompt":"到点要做的事，写完整"}>>>\`。days 省略表示每天，0 是周日；只做一次用 "date":"YYYY-MM-DD"；隔几小时做一次用 "everyHours":2 代替 time。同名会覆盖，用来改时间。`,
       '- 停掉定时：`<<<BOT_ROUTINE_OFF:{"title":"短名称"}>>>`',
-      ...(bot.routines?.length ? [`- 已有定时：${bot.routines.map((r) => `${r.title}（${scheduleText(r.schedule)}${r.enabled ? '' : '，已停'}）`).join('；')}`] : []),
+      ...((list) =>
+        list.length ? [`- 已有定时：${list.map((r) => `${r.title}（${r.scheduleText || scheduleText(r.schedule)}${r.enabled ? '' : '，已停'}）`).join('；')}`] : []
+      )(this.scheduler ? this.scheduler.listLegacyBotRoutines(bot.id) : (bot.routines || [])),
       '- 用户明确要求定时时直接设置。觉得某件事值得每天做，先用一句话问，用户同意后再设置。',
       '- 提交需要用户审批的公开发帖/评论/私信草稿：`<<<BOT_DRAFT:{"title":"标题","platform":"<platform>","actionType":"publish|comment|reply_dm|outreach","content":"完整正文"}>>>`',
       ...(siblings.length > 0

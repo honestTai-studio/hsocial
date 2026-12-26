@@ -1,6 +1,6 @@
 import { Bug, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, Loader2, ShieldCheck, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import { openExternalUrl, rpc } from '../lib/api'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import { openExternalUrl, openIssueDraft, rpc } from '../lib/api'
 import { useDesktopI18n } from '../lib/i18n'
 import type { AcpSessionDetail, CrashLogEntry, DiagnosticIssuePreview, DoctorCheck, GhAuthStatus } from '../types'
 
@@ -16,8 +16,12 @@ interface BugFeedbackModalProps {
   onToast: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
-export function BugFeedbackModal({
-  open,
+export function BugFeedbackModal(props: BugFeedbackModalProps) {
+  if (!props.open) return null
+  return <FeedbackForm key={props.initialCrash?.id ?? props.initialKind} {...props} />
+}
+
+function FeedbackForm({
   initialKind = 'bug',
   initialCrash = null,
   activeSession = null,
@@ -26,9 +30,12 @@ export function BugFeedbackModal({
   onToast,
 }: BugFeedbackModalProps) {
   const { t } = useDesktopI18n()
-  const [kind, setKind] = useState<FeedbackKind>(initialKind)
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
+  const [kind, setKind] = useState<FeedbackKind>(initialCrash ? 'crash' : initialKind)
+  const [title, setTitle] = useState(() => initialCrash?.title.slice(0, 100) ?? '')
+  const [description, setDescription] = useState(() => initialCrash ? t(
+    `触发时间：${new Date(initialCrash.at).toLocaleString()}\n来源层级：${initialCrash.layer}\n\n复现步骤：\n1. `,
+    `Occurred at: ${new Date(initialCrash.at).toLocaleString()}\nLayer: ${initialCrash.layer}\n\nSteps to reproduce:\n1. `,
+  ) : '')
   const [includeEnv, setIncludeEnv] = useState(true)
   const [includeCrashes, setIncludeCrashes] = useState(true)
   const [includeSession, setIncludeSession] = useState(false)
@@ -36,81 +43,65 @@ export function BugFeedbackModal({
   const [showPreview, setShowPreview] = useState(true)
 
   const [ghStatus, setGhStatus] = useState<GhAuthStatus | null>(null)
-  const [preview, setPreview] = useState<DiagnosticIssuePreview | null>(null)
-  const [loadingPreview, setLoadingPreview] = useState(false)
   const [submittingGh, setSubmittingGh] = useState(false)
-  const [confirmDirect, setConfirmDirect] = useState(false)
+  const [confirmed, setConfirmed] = useState<DiagnosticIssuePreview | null>(null)
   const [submittedIssue, setSubmittedIssue] = useState<{ url: string; number: number | null } | null>(null)
+  const [retry, setRetry] = useState(0)
+
+  // Only fields included in the report should invalidate the preview as a session streams.
+  const crashId = includeCrashes ? initialCrash?.id : undefined
+  const session = includeSession ? activeSession : null
+  const sessionId = session?.id
+  const remoteSessionId = session?.remoteSessionId
+  const agentId = session?.agentId
+  const modelId = session?.modelId
+  const doctorKey = JSON.stringify(includeDoctor ? doctorChecks.map(({ name, ok }) => ({ name, ok })) : [])
+  const request = useMemo(() => ({
+    kind, title, description, includeEnv, includeCrashes, includeDoctor,
+    crashIds: crashId ? [crashId] : null,
+    includeSession: Boolean(sessionId),
+    sessionInfo: sessionId ? { sessionId, remoteSessionId, agentId, modelId } : null,
+    doctorChecks: JSON.parse(doctorKey),
+  }), [kind, title, description, includeEnv, includeCrashes, includeDoctor, crashId,
+    sessionId, remoteSessionId, agentId, modelId, doctorKey])
+  const deferred = useDeferredValue(request)
+  const [result, setResult] = useState<{
+    request: typeof request
+    preview?: DiagnosticIssuePreview
+    error?: string
+  } | null>(null)
+  // Keep the previous text on screen during edits, but never copy or submit it.
+  const current = result?.request === request ? result : null
+  const preview = current?.preview
+  const previewError = current?.error
+  const loadingPreview = !current
+  const confirmDirect = !!preview && confirmed === preview
 
   useEffect(() => {
-    if (!open) return
-    setKind(initialCrash ? 'crash' : initialKind)
-    setTitle(initialCrash ? initialCrash.title.slice(0, 100) : '')
-    setDescription(
-      initialCrash
-        ? t(
-            `触发时间：${new Date(initialCrash.at).toLocaleString()}\n来源层级：${initialCrash.layer}\n\n复现步骤：\n1. `,
-            `Occurred at: ${new Date(initialCrash.at).toLocaleString()}\nLayer: ${initialCrash.layer}\n\nSteps to reproduce:\n1. `,
-          )
-        : '',
-    )
-    setIncludeCrashes(true)
-    setSubmittedIssue(null)
-    setConfirmDirect(false)
+    const controller = new AbortController()
+    void rpc<DiagnosticIssuePreview>('diagnostics.previewIssue', deferred, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setResult({ request: deferred, preview: value })
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setResult({ request: deferred, error: err instanceof Error ? err.message : String(err) })
+      })
+    return () => controller.abort()
+  }, [deferred, retry])
+
+  useEffect(() => {
     void rpc<GhAuthStatus>('diagnostics.ghStatus', {})
-      .then((res) => setGhStatus(res))
+      .then(setGhStatus)
       .catch(() => setGhStatus({ installed: false, authenticated: false, account: null }))
-  }, [open, initialKind, initialCrash, t])
+  }, [])
 
   useEffect(() => {
-    if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
-  const refreshPreview = useCallback(async () => {
-    if (!open) return
-    setLoadingPreview(true)
-    try {
-      const res = await rpc<DiagnosticIssuePreview>('diagnostics.previewIssue', {
-        kind,
-        title,
-        description,
-        includeEnv,
-        includeCrashes,
-        includeSession,
-        includeDoctor,
-        crashIds: initialCrash ? [initialCrash.id] : null,
-        sessionInfo: activeSession
-          ? {
-              sessionId: activeSession.id,
-              remoteSessionId: activeSession.remoteSessionId || '',
-              agentId: activeSession.agentId,
-              modelId: activeSession.modelId,
-            }
-          : null,
-        doctorChecks: doctorChecks.map((c) => ({ name: c.name, ok: c.ok })),
-      })
-      setPreview(res)
-    } catch {
-      // Keep last valid preview if transient failure
-    } finally {
-      setLoadingPreview(false)
-    }
-  }, [open, kind, title, description, includeEnv, includeCrashes, includeSession, includeDoctor, initialCrash, activeSession, doctorChecks])
-
-  useEffect(() => {
-    if (!open) return
-    const timer = window.setTimeout(() => {
-      void refreshPreview()
-    }, 180)
-    return () => window.clearTimeout(timer)
-  }, [open, refreshPreview])
-
-  if (!open) return null
+  }, [onClose])
 
   const copyMarkdown = async () => {
     if (!preview?.body) return
@@ -138,10 +129,12 @@ export function BugFeedbackModal({
 
   const openGitHubWeb = async () => {
     if (!preview) return
-    try {
-      await navigator.clipboard.writeText(preview.body)
-    } catch {}
-    await openExternalUrl(preview.webUrl)
+    const { copied, opened } = openIssueDraft(preview.webUrl, preview.body)
+    if (!(await opened)) return
+    if (preview.truncatedForUrl && !(await copied)) {
+      onToast('error', t('已打开 GitHub，但正文较长且复制失败，请手动复制完整预览。', 'GitHub opened, but copying failed. Copy the full preview manually.'))
+      return
+    }
     onToast(
       'success',
       t('已打开 GitHub Issue 提交页', 'Opened GitHub Issue form'),
@@ -158,7 +151,7 @@ export function BugFeedbackModal({
       return
     }
     if (!confirmDirect) {
-      setConfirmDirect(true)
+      setConfirmed(preview)
       return
     }
     setSubmittingGh(true)
@@ -170,7 +163,7 @@ export function BugFeedbackModal({
         confirm: true,
       })
       setSubmittedIssue({ url: res.url, number: res.number })
-      setConfirmDirect(false)
+      setConfirmed(null)
       onToast(
         'success',
         res.number ? t(`已创建 GitHub Issue #${res.number}`, `Created GitHub Issue #${res.number}`) : t('已提交 GitHub Issue', 'GitHub Issue created'),
@@ -242,10 +235,7 @@ export function BugFeedbackModal({
                   key={id}
                   type="button"
                   aria-pressed={kind === id}
-                  onClick={() => {
-                    setKind(id)
-                    setConfirmDirect(false)
-                  }}
+                  onClick={() => setKind(id)}
                   className="h-[30px] rounded-[8px] border px-3 text-[12px] font-medium transition hover:bg-[var(--bg-hover)]"
                   style={{
                     borderColor: kind === id ? 'var(--control-on)' : 'var(--border-default)',
@@ -268,10 +258,7 @@ export function BugFeedbackModal({
               id="bug-title"
               value={title}
               maxLength={140}
-              onChange={(e) => {
-                setTitle(e.target.value)
-                setConfirmDirect(false)
-              }}
+              onChange={(e) => setTitle(e.target.value)}
               placeholder={t('用一句话描述现象，例如：切换 Codex 供应商后用量页未刷新', 'One-line summary of the problem')}
               className="hs-input h-9 w-full px-3 text-[13px]"
             />
@@ -287,10 +274,7 @@ export function BugFeedbackModal({
               rows={3}
               value={description}
               maxLength={6000}
-              onChange={(e) => {
-                setDescription(e.target.value)
-                setConfirmDirect(false)
-              }}
+              onChange={(e) => setDescription(e.target.value)}
               placeholder={t('1. 打开了哪个页面或执行了什么操作\n2. 实际发生了什么\n3. 期望的表现是什么', '1. What you did\n2. What happened\n3. What you expected')}
               className="hs-input w-full resize-y px-3 py-2 text-[13px] leading-relaxed"
             />
@@ -302,11 +286,11 @@ export function BugFeedbackModal({
               <div className="flex flex-wrap items-center gap-2">
                 <ShieldCheck size={14} className="text-[var(--success)]" />
                 <span className="text-[12.5px] font-medium">{t('附带脱敏诊断信息', 'Redacted diagnostics')}</span>
-                {preview && (
+                {result?.preview && (
                   <span className="prov-tag">
                     {t(
-                      `已擦除 ${preview.redactionStats.pathsScrubbed} 处路径 · ${preview.redactionStats.secretsScrubbed} 处敏感词`,
-                      `Scrubbed ${preview.redactionStats.pathsScrubbed} paths · ${preview.redactionStats.secretsScrubbed} secrets`,
+                      `已擦除 ${result.preview.redactionStats.pathsScrubbed} 处路径 · ${result.preview.redactionStats.secretsScrubbed} 处敏感词`,
+                      `Scrubbed ${result.preview.redactionStats.pathsScrubbed} paths · ${result.preview.redactionStats.secretsScrubbed} secrets`,
                     )}
                   </span>
                 )}
@@ -335,7 +319,7 @@ export function BugFeedbackModal({
                 <span>
                   <span className="font-medium">
                     {t('近期崩溃与异常堆栈', 'Recent crash & error logs')}
-                    {preview && preview.attachedCrashCount > 0 ? ` (${preview.attachedCrashCount})` : ''}
+                    {result?.preview && result.preview.attachedCrashCount > 0 ? ` (${result.preview.attachedCrashCount})` : ''}
                   </span>
                   <span className="block text-[11px] text-[var(--text-tertiary)]">{t('已自动去除本机路径、密钥与 Cookie', 'Paths, keys & cookies stripped')}</span>
                 </span>
@@ -372,9 +356,28 @@ export function BugFeedbackModal({
                   <span>{t('即将提交的脱敏正文预览', 'Redacted Issue Markdown preview')}</span>
                   {loadingPreview && <Loader2 size={11} className="animate-spin" />}
                 </div>
-                <pre className="font-mono-code max-h-[180px] overflow-auto text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-secondary)]">
-                  {preview?.body || t('正在生成脱敏预览…', 'Generating preview…')}
-                </pre>
+                {result?.preview?.body ? (
+                  <pre className="font-mono-code max-h-[180px] overflow-auto text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                    {result.preview.body}
+                  </pre>
+                ) : previewError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--danger)]">
+                    <span className="min-w-0 flex-1 break-words">
+                      {t(`生成脱敏预览失败：${previewError}`, `Failed to generate preview: ${previewError}`)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setResult(null); setRetry((n) => n + 1) }}
+                      className="hs-btn-surface h-7 shrink-0 px-2.5 text-[11.5px]"
+                    >
+                      {t('重试生成', 'Retry')}
+                    </button>
+                  </div>
+                ) : (
+                  <pre className="font-mono-code max-h-[180px] overflow-auto text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                    {t('正在生成脱敏预览…', 'Generating preview…')}
+                  </pre>
+                )}
               </div>
             )}
           </div>
@@ -382,8 +385,8 @@ export function BugFeedbackModal({
           {/* GitHub Auth Channel Hint */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card-soft)] px-3.5 py-2 text-[12px] text-[var(--text-secondary)]">
             <span>
-              {ghStatus?.authenticated
-                ? t(
+              {!ghStatus ? t('可以直接用浏览器提交，正在后台检查本机 gh 登录状态。', 'The browser form is ready. Checking local gh sign-in in the background.')
+                : ghStatus.authenticated ? t(
                     `已检测到本机 gh 登录态（${ghStatus.account ? `@${ghStatus.account}` : '已认证'}，绝不读取 Token），可直接一键创建 Issue。`,
                     `Local gh CLI authenticated${ghStatus.account ? ` (@${ghStatus.account})` : ''} — direct Issue creation ready.`,
                   )

@@ -48,9 +48,10 @@ import { installMcpConfig } from '../../dist/mcp/install.js'
 import { AcpHost, sanitizeSessionForClient, scrubInternalToolDetails } from './acp-host.mjs'
 import { AgentManager, getAgentLifecycleSpec } from './agent-manager.mjs'
 import { BotManager } from './bot-manager.mjs'
+import { SCHEDULER_METHODS, SchedulerService, schedulerRpc } from './scheduler-service.mjs'
 import { connectGoogle } from './google-connect.mjs'
 import { AccountAndRelayStore } from './account-store.mjs'
-import { PROVIDER_METHODS, ProviderSwitch, providerRpc } from './provider-switch.mjs'
+import { PROVIDER_METHODS, ProviderSwitch, pickModel, providerRpc } from './provider-switch.mjs'
 import { LOGIN_METHODS, loginRpc } from './agent-login.mjs'
 import { createAgentLogin } from './agent-signin.mjs'
 import { MEMORY_METHODS, MemoryStore, memoryRpc } from './memory-store.mjs'
@@ -83,7 +84,7 @@ import { isAgentFileTarget, openAgentFile, readAgentFile } from './agent-files.m
 import { galleryThumb, listGallery, probeTargets, resolveAnyTarget } from './artifact-gallery.mjs'
 import { ACTIVE_PLATFORMS, EXCLUDED_PLATFORM_IDS, findActivePlatform } from './pack-filter.mjs'
 import { attachmentTargetId, TRANSFER_METHODS } from './file-transfers.mjs'
-import { collectSystemTelemetry, MobileLink } from './mobile-link.mjs'
+import { collectSystemTelemetry, collectSystemTelemetryDetailed, MobileLink } from './mobile-link.mjs'
 import { relayOrigin } from './mobile-noise.mjs'
 import { PeerMesh } from './peer-mesh.mjs'
 import { Introductions } from './introductions.mjs'
@@ -468,7 +469,8 @@ function emitLocalEvent(event) {
 const dashboardStore = new DashboardStore(emitEvent)
 const acpHost = new AcpHost({ store: dashboardStore, emitEvent })
 acpHost.attachAuthorizationGuard(() => grantCurrent())
-const updateManager = createUpdateManager({ currentVersion: packageJson().version, emitEvent, onBeforeExit: () => disposeAll({ resume: true }) })
+const appVersion = packageJson().version
+const updateManager = createUpdateManager({ currentVersion: appVersion, emitEvent, onBeforeExit: () => disposeAll({ resume: true }) })
 // The separately identified Workbench app must never replace itself with a
 // stable package that would open a different profile after relaunch.
 const workbenchProfile = process.env.HSOCIAL_APP_PROFILE === 'workbench'
@@ -578,8 +580,8 @@ const mobileLink = new MobileLink({
     agents: await readLocalAgentsSummary(),
     activeSessionCount: acpHost.activeRuns.size,
     sessionCount: (dashboardStore.state.acpSessions || []).length,
-    routineCount: 0,
-    enabledRoutineCount: 0,
+    routineCount: schedulerService?.getCounts?.().total ?? 0,
+    enabledRoutineCount: schedulerService?.getCounts?.().enabled ?? 0,
     accounts: await readLocalAccountsSummary(),
     dashboard: readLocalDashboardSummary(),
   }),
@@ -691,11 +693,22 @@ const BOT_METHODS = [
   'bots.memory.add', 'bots.memory.delete', 'bots.draft.resolve', 'bots.routine.toggle', 'bots.routine.delete',
 ]
 const google = connectGoogle({ home: hsocialHome(), acpHost, workbenchManager, getBots: () => botManager, emitEvent: emitLocalEvent })
+const schedulerService = new SchedulerService({
+  homeDir: join(hsocialHome(), 'schedules'),
+  acpHost,
+  workbenchManager,
+  localHostName: () => mobileLink.hostName,
+  localHeadless: false,
+  readQuotas: () => oauthQuotaReader.getAll(),
+  emitEvent,
+  log: (...args) => log.debug?.(...args.map((a) => redact(a))),
+})
 const botManager = new BotManager({
   homeDir: join(hsocialHome(), 'bots'),
   acpHost,
   peerMesh,
   workbenchManager,
+  scheduler: schedulerService,
   localHostName: () => mobileLink.hostName,
   localPlatform: process.platform,
   localHeadless: false,
@@ -708,6 +721,8 @@ const botManager = new BotManager({
   emitEvent,
   log: (...args) => log.debug?.(...args.map((a) => redact(a))),
 })
+schedulerService.attachBotManager(botManager)
+acpHost.attachScheduler(schedulerService)
 const usageReader = new UsageReader({
   ledgerFile: join(hsocialHome(), 'usage-ledger.jsonl'),
 })
@@ -717,7 +732,7 @@ const providerSwitch = new ProviderSwitch({
   onSwitched: async (agentId) => {
     acpHost.onAgentConfigChanged(agentId)
     oauthQuotaReader.invalidate()
-    emitEvent({ channel: 'providers:changed', agentId })
+    emitEvent({ channel: 'providers:changed', agentId, hostId: 'local' })
   },
 })
 const agentLogin = createAgentLogin({ acpHost, providerSwitch, getQuotaReader: () => oauthQuotaReader })
@@ -731,6 +746,33 @@ acpHost.workspaceTools = workspaceTools
 workspaceTools.computer.allowed = () => workbenchManager.computerAccess
 workspaceTools.computer.prefs = () => workbenchManager.getComputerPrefs()
 mobileLink.remote = new RemoteControl(workspaceTools, { onChange: (viewers) => emitEvent({ channel: 'desktop:viewers', viewers }) })
+const getLocalRuntimeMetrics = () => {
+  const terminalSessions = workspaceTools?.terminals?.sessions ? [...workspaceTools.terminals.sessions.values()] : []
+  const liveTerminals = terminalSessions.filter((s) => s.exitCode === null)
+  const terminalPids = liveTerminals.map((s) => s.child?.pid).filter((p) => Number.isInteger(p) && p > 1)
+  const browserPages = workspaceTools?.browser?.pages ? [...workspaceTools.browser.pages.values()] : []
+  const browserPids = browserPages
+    .map((p) => p.chrome?.getSession?.(p.id)?.process?.pid)
+    .filter((p) => Number.isInteger(p) && p > 1)
+  const mcpStats = acpHost?.mcpHub?.runtimeStats?.() || { upstreams: 0, connected: 0, pids: [] }
+  const agentPids = acpHost?.agentProcesses?.pids?.() || []
+  const onlinePeers = (peerMesh?.status?.()?.peers || []).filter((p) => p.online && !p.revoked).length
+  const onlineMobiles = (mobileLink?.devices || []).filter((d) => d.role !== 'peer' && d.online).length
+  return {
+    sessions: (dashboardStore.state.acpSessions || []).length,
+    activeRuns: acpHost.activeRuns.size,
+    terminals: liveTerminals.length,
+    browserPages: browserPages.length,
+    mcpUpstreams: mcpStats.connected || mcpStats.upstreams || 0,
+    connectedPeers: onlinePeers,
+    connectedMobiles: onlineMobiles,
+    agentPids,
+    terminalPids,
+    browserPids,
+    mcpPids: mcpStats.pids || [],
+  }
+}
+mobileLink.getRuntimeMetrics = getLocalRuntimeMetrics
 const phoneScreens = new PhoneScreens({ onChange: (share) => emitLocalEvent({ channel: 'phone:screen', ...share }) })
 if (!mobileLink.headless) mobileLink.onScreenShare = (share) => phoneScreens.accept(share)
 const desktopViewer = new DesktopViewer(async (hostId, params, handlers) =>
@@ -739,6 +781,7 @@ acpHost.attachUsageReader(usageReader)
 eventSinks.add((event) => {
   peerMesh.forwardReverseEvent(event)
   botManager.observeSessionEvent(event, null)
+  schedulerService.observeSessionEvent(event)
 })
 const meshDiscovery = new MeshDiscovery({
   mobileLink,
@@ -769,7 +812,13 @@ const mobileReady = mobileLink.init({ autoStart: false }).then(async ({ enabled 
 void mobileReady
   .then(() => {
     peerMesh.localName = mobileLink.hostName
-    return Promise.all([peerMesh.init(), google.init(), botManager.init(), workbenchManager.init(), marketplaceManager.init()])
+    return Promise.all([
+      peerMesh.init(),
+      google.init(),
+      schedulerService.init().then(() => botManager.init()),
+      workbenchManager.init(),
+      marketplaceManager.init(),
+    ])
   })
   .then(() => {
     void peerMesh.onLicenseRestored().catch(() => {})
@@ -1211,6 +1260,7 @@ async function dispatchBusiness(method, params) {
   if (PROVIDER_METHODS.includes(method)) return providerRpc(providerSwitch, method, params)
   if (LOGIN_METHODS.includes(method)) return loginRpc(agentLogin, method, params)
   if (MEMORY_METHODS.includes(method)) return memoryRpc(memoryStore, method, params)
+  if (SCHEDULER_METHODS.includes(method)) return schedulerRpc(schedulerService, method, params)
   if (VOICE_METHODS.includes(method)) return voiceInput.call(params)
   switch (method) {
     case 'workspace.artifactGuide':
@@ -1561,6 +1611,16 @@ async function dispatchBusiness(method, params) {
       })
     }
     case 'system.stats':
+      if (params?.detailed === true) {
+        return {
+          hostId: mobileLink.identity?.hostId ?? null,
+          hostName: mobileLink.hostName,
+          ...(await collectSystemTelemetryDetailed(mobileLink.startedAt, {
+            runtimeMetrics: getLocalRuntimeMetrics,
+            includeTopProcesses: params?.includeTopProcesses !== false,
+          })),
+        }
+      }
       return { hostId: mobileLink.identity?.hostId ?? null, hostName: mobileLink.hostName, ...collectSystemTelemetry(mobileLink.startedAt) }
     case 'dashboard.snapshot':
       return {
@@ -2189,6 +2249,86 @@ async function dispatchBusiness(method, params) {
       const provider = await providerSwitch.card(agentId, String(params.id || ''))
       return peerMesh.callPeer(hostId, 'providers.connect', { agentId, provider, expectedHostId: hostId }, 45_000)
     }
+    // Deep link staging stays local to this desktop bridge so plaintext keys never bounce through the UI.
+    case 'providers.stageDeepLink':
+      return providerSwitch.stageDeepLink(String(params.url || ''), { allowCompatSchemes: params.allowCompatSchemes === true })
+    case 'providers.testDeepLink': {
+      const hostId = String(params.hostId || 'local').trim() || 'local'
+      if (hostId === 'local') return providerSwitch.testStagedDeepLink(params.ticketId, params)
+      const { agentId, provider } = providerSwitch.resolveStagedForPeer(params.ticketId, params)
+      return peerMesh.callPeer(
+        hostId,
+        'providers.test',
+        { agentId, provider: { base: provider.base, key: provider.key, protocol: provider.protocol }, expectedHostId: hostId },
+        20_000,
+      )
+    }
+    case 'providers.commitDeepLink': {
+      const hostId = String(params.hostId || 'local').trim() || 'local'
+      const mode = params.mode === 'save' || params.mode === 'apply' ? params.mode : 'connect'
+      if (hostId === 'local') {
+        const res = await providerSwitch.commitStagedDeepLink(params.ticketId, params)
+        if (!res.applied) emitEvent({ channel: 'providers:changed', agentId: res.agentId, hostId: 'local' })
+        return res
+      }
+      const { ticketId, agentId, provider } = providerSwitch.beginStagedPeerCommit(params.ticketId, params)
+      let wroteRemote = false
+      try {
+        let state
+        if (mode === 'save') {
+          wroteRemote = true
+          state = await peerMesh.callPeer(hostId, 'providers.save', { agentId, provider, expectedHostId: hostId }, 45_000)
+        } else if (mode === 'apply') {
+          wroteRemote = true
+          state = await peerMesh.callPeer(hostId, 'providers.apply', { agentId, provider, expectedHostId: hostId }, 45_000)
+        } else {
+          // Probe strictly on the remote peer first so 404/HTML never auto-activates.
+          const found = await peerMesh.callPeer(
+            hostId,
+            'providers.test',
+            { agentId, provider: { base: provider.base, key: provider.key, protocol: provider.protocol }, expectedHostId: hostId },
+            20_000,
+          )
+          const label = provider.name || '中转'
+          if (found?.status === 'auth') {
+            throw Object.assign(new Error(`${label} 不接受这个 Key，请检查是否复制完整`), { code: 'PROBE_AUTH_FAILED' })
+          }
+          if (found?.status === 'unreachable' || found?.status === 'error') {
+            throw Object.assign(new Error(`连不上 ${label}，请检查目标设备网络或地址`), { code: 'PROBE_UNREACHABLE' })
+          }
+          if (found?.status !== 'ok') {
+            throw Object.assign(
+              new Error(`${label} 未返回标准模型列表（HTTP ${found?.code ?? '未知'}）；如确认该服务可用，可点击「跳过检测直接启用」`),
+              { code: 'PROBE_NO_MODELS' },
+            )
+          }
+          const mapped = agentId === 'claude-code'
+          const given = mapped
+            ? Object.values(provider.models ?? {}).some((m) => typeof m === 'string' && m.trim())
+            : typeof provider.models === 'string' && provider.models.trim()
+          const picked = given ? provider.models : mapped ? {} : pickModel(agentId, Array.isArray(found.models) ? found.models : [])
+          if (!mapped && !picked) {
+            throw Object.assign(new Error(`${label} 返回的模型列表为空，请手动填写模型名`), { code: 'PROBE_NO_MODELS' })
+          }
+          wroteRemote = true
+          state = await peerMesh.callPeer(
+            hostId,
+            'providers.apply',
+            { agentId, provider: { ...provider, base: found.base || provider.base, models: picked }, expectedHostId: hostId },
+            45_000,
+          )
+        }
+        providerSwitch.finishStagedPeerCommit(ticketId, 'consumed')
+        emitEvent({ channel: 'providers:changed', agentId, hostId })
+        return { state, agentId, applied: mode !== 'save' }
+      } catch (err) {
+        const definiteNoWrite = !wroteRemote || ['grant_required', 'restricted', 'PROVIDER_CONFIG', 'PROBE_AUTH_FAILED', 'PROBE_UNREACHABLE', 'PROBE_NO_MODELS'].includes(err?.code)
+        providerSwitch.finishStagedPeerCommit(ticketId, definiteNoWrite ? 'retryable' : 'uncertain')
+        throw err
+      }
+    }
+    case 'providers.discardDeepLink':
+      return providerSwitch.discardStagedDeepLink(params.ticketId)
     case 'peers.rpc': {
       const REMOTE_SETTINGS_METHODS = new Set([
         ...TRANSFER_METHODS,
@@ -2220,6 +2360,7 @@ async function dispatchBusiness(method, params) {
         ...PROVIDER_METHODS,
         ...LOGIN_METHODS,
         ...MEMORY_METHODS,
+        ...SCHEDULER_METHODS,
         ...BOT_METHODS,
         'usage.summary',
         'usage.sessions',
@@ -2351,10 +2492,10 @@ async function dispatchBusiness(method, params) {
     case 'diagnostics.ghStatus':
       return diagnosticsManager.getGhStatus()
     case 'diagnostics.previewIssue': {
-      const agents = await acpHost.listAgents().then((r) => r.agents).catch(() => [])
+      const agents = params?.includeEnv === false ? [] : acpHost.listInstalledAgentsFast()
       return diagnosticsManager.buildIssuePreview({
         ...(params || {}),
-        appVersion: pkg.version,
+        appVersion,
         agents,
       })
     }
@@ -2555,6 +2696,9 @@ const PUBLIC_ERROR_CODES = new Set([
   'AGENT_ERROR', 'AGENT_UNAVAILABLE', 'AGENT_BUSY', 'AGENT_JOB_IN_PROGRESS', 'AGENT_INSTALL_FAILED',
   'AGENT_JOB_CANCELLED', 'SESSION_DELETED', 'STEER_FAILED', 'INIT_ABORTED',
   'PERMISSION_CHANGED', 'PROJECT_ACCESS', 'EVENT_LOG_DELETE_FAILED', 'SESSION_DELETE_FAILED',
+  'PROVIDER_CONFIG', 'PROBE_NO_MODELS', 'PROBE_UNREACHABLE', 'PROBE_AUTH_FAILED',
+  'COMMIT_IN_PROGRESS', 'COMMIT_UNCERTAIN', 'ACTIVE_CARD_SAVE_ONLY',
+  'CROSS_ORIGIN_CONFIRM_REQUIRED', 'INSECURE_DOWNGRADE', 'ORIGIN_MISMATCH',
 ])
 
 function serializeError(err) {
@@ -2595,6 +2739,7 @@ async function disposeResources(resume) {
   oneClickSetupController = null
   agentManager.dispose()
   vpsDeployer.dispose()
+  schedulerService.dispose()
   botManager.dispose()
   google.dispose()
   workbenchManager.dispose()
@@ -2619,7 +2764,12 @@ async function disposeResources(resume) {
 if (process.argv.includes('--stdio')) {
   const MAX_STDIO_FRAME_BYTES = 14 * 1024 * 1024 // Strictly under Rust bridge.rs 16 MiB MAX_FRAME
   let writeChain = Promise.resolve()
+  let stdoutClosed = false
+  let shuttingDown = false
   const write = (obj) => {
+    if (stdoutClosed || process.stdout.destroyed || !process.stdout.writable) {
+      return writeChain
+    }
     let payload = `${JSON.stringify(obj)}\n`
     if (Buffer.byteLength(payload, 'utf8') > MAX_STDIO_FRAME_BYTES) {
       payload = `${JSON.stringify({
@@ -2634,9 +2784,17 @@ if (process.argv.includes('--stdio')) {
     writeChain = writeChain.then(
       () =>
         new Promise((resolve) => {
+          if (stdoutClosed || process.stdout.destroyed || !process.stdout.writable) {
+            resolve()
+            return
+          }
           try {
-            process.stdout.write(payload, () => resolve())
+            process.stdout.write(payload, (err) => {
+              if (err) stdoutClosed = true
+              resolve()
+            })
           } catch {
+            stdoutClosed = true
             resolve()
           }
         }),
@@ -2647,7 +2805,34 @@ if (process.argv.includes('--stdio')) {
   localEventSinks.add(write)
   const inFlight = new Set()
   const rl = readline.createInterface({ input: process.stdin })
-  let shuttingDown = false
+  const shutdown = async () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    try {
+      rl.close()
+    } catch {}
+    // Start reclaiming managed child processes immediately so a slow in-flight RPC cannot outlive Rust's reap budget (R2-M7)
+    const disposePromise = disposeAll()
+    if (!stdoutClosed) {
+      await Promise.race([
+        Promise.allSettled([...inFlight]).then(() => writeChain),
+        new Promise((r) => setTimeout(r, 350)),
+      ])
+    }
+    await disposePromise
+    process.exit(0)
+  }
+  // Parent Tauri closing stdio raises an asynchronous EPIPE error event on stdout.
+  // Handle it cleanly instead of letting it crash as an uncaughtException before disposeAll() runs.
+  process.stdout.on('error', (err) => {
+    stdoutClosed = true
+    if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED' || err?.code === 'EOF') {
+      void shutdown()
+    }
+  })
+  process.stdin.on('error', () => {
+    void shutdown()
+  })
   rl.on('line', (line) => {
     if (shuttingDown) return
     const trimmed = line.trim()
@@ -2669,21 +2854,6 @@ if (process.argv.includes('--stdio')) {
     })().finally(() => inFlight.delete(task))
     inFlight.add(task)
   })
-  const shutdown = async () => {
-    if (shuttingDown) return
-    shuttingDown = true
-    try {
-      rl.close()
-    } catch {}
-    // Start reclaiming managed child processes immediately so a slow in-flight RPC cannot outlive Rust's reap budget (R2-M7)
-    const disposePromise = disposeAll()
-    await Promise.race([
-      Promise.allSettled([...inFlight]).then(() => writeChain),
-      new Promise((r) => setTimeout(r, 350)),
-    ])
-    await disposePromise
-    process.exit(0)
-  }
   rl.on('close', shutdown)
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
@@ -2774,7 +2944,10 @@ if (process.argv.includes('--stdio')) {
         return
       }
       try {
-        if ((String(payload.method).startsWith('workspace.') || String(payload.method).startsWith('voice.') || String(payload.method).startsWith('vps.')) &&
+        const methodName = String(payload.method || '').trim()
+        const wrappedMethod = methodName === 'peers.rpc' ? String(payload.params?.method || '').trim() : ''
+        const needsStrictOrigin = (m) => m.startsWith('workspace.') || m.startsWith('voice.') || m.startsWith('vps.') || m.startsWith('providers.')
+        if ((needsStrictOrigin(methodName) || needsStrictOrigin(wrappedMethod)) &&
             (req.headers.origin !== `http://${host}` || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))) {
           res.writeHead(403).end()
           return

@@ -1,4 +1,5 @@
 import { classifyUrl, extractStandaloneExternalUrl, trimTrailingUrlPunctuation } from './link-utils.ts'
+import { isImageFile, isPreviewableFileReference } from './file-preview-utils.ts'
 
 export type InlineMarkdownNode =
   | { kind: 'text'; value: string }
@@ -15,6 +16,7 @@ const MD_LINK_URL = `(?:https?:\\/\\/|file:\\/\\/)[^\\s()]+(?:\\([^\\s()]*\\)[^\
 const INLINE_TOKEN_RE = new RegExp(
   [
     '`[^`\\n]+`',
+    '!\\[[^\\]\\n]{0,300}\\]\\([^()\\n]{1,300}\\)',
     `\\[[^\\]]+\\]\\(${MD_LINK_URL}\\)`,
     '<https?:\\/\\/[^\\s<>]+>',
     `(?<![A-Za-z0-9_])https?:\\/\\/${URL_BODY}`,
@@ -86,6 +88,21 @@ export function tokenizeInlineMarkdown(
       const innerCode = token.slice(1, -1)
       const externalUrl = insideLink ? undefined : extractStandaloneExternalUrl(innerCode) ?? undefined
       nodes.push(externalUrl ? { kind: 'code', value: innerCode, externalUrl } : { kind: 'code', value: innerCode })
+    } else if (token.startsWith('![')) {
+      const cut = token.indexOf('](')
+      let href = token.slice(cut + 2, -1).trim()
+      if (!/^file:\/\//i.test(href)) {
+        try { href = decodeURIComponent(href) } catch {}
+      }
+      const label = token.slice(2, cut) || href.split(/[\\/]/).pop() || href
+      if (!insideLink && isImageFile(href) && isPreviewableFileReference(href)) {
+        nodes.push({ kind: 'link', label, children: [{ kind: 'text', value: label }], href, isFile: true })
+      } else if (/^https?:\/\//i.test(href)) {
+        // Keep external images as links. A reply cannot initiate arbitrary network requests.
+        nodes.push(...tokenizeInlineMarkdown(token.slice(1), { depth: depth + 1, insideLink }))
+      } else {
+        nodes.push({ kind: 'text', value: token })
+      }
     } else if (token.startsWith('[')) {
       const linkMatch = token.match(MD_LINK_EXACT_RE)
       if (linkMatch && !insideLink) {

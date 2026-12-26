@@ -29,6 +29,7 @@ import {
   BridgeError,
   copyText,
   isDesktop,
+  isMacDesktop,
   type LocalPickedPreviewFile,
   pickAndReadPreviewFileNative,
   reloadAuthorizedPreviewFileNative,
@@ -47,7 +48,8 @@ import {
   type XlsxSheetData,
 } from '../lib/file-preview-utils'
 import { workspaceRpc } from '../lib/execution'
-import type { SessionArtifact } from '../types'
+import { readPreview } from '../lib/preview-read'
+import type { ChatArtifact } from '../lib/session-artifacts'
 import { HsocialMarkdownProse } from '../views/SessionView'
 import { useDesktopI18n } from '../lib/i18n'
 import { PdfViewerStage } from './PdfViewerStage'
@@ -624,7 +626,7 @@ function SpreadsheetStage({
 }
 
 /** An artifact of the conversation on the left, with the target the preview reads it from. */
-export type PanelArtifact = SessionArtifact & { target: string }
+export type PanelArtifact = ChatArtifact
 const NO_ARTIFACTS: PanelArtifact[] = []
 
 interface FilePreviewPaneProps {
@@ -637,6 +639,8 @@ interface FilePreviewPaneProps {
   remoteHostId?: string | null
   remoteHostLabel?: string | null
   onSelectPreviewTarget: (target: string) => void
+  /** In a chat dialog, replace the nested fullscreen control with an always-available exit. */
+  onClosePreview?: () => void
   /** Opens a file mentioned inside a rendered document. */
   onOpenReference?: (target: string) => void
   onToast?: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void
@@ -650,6 +654,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
   remoteHostId = null,
   remoteHostLabel = null,
   onSelectPreviewTarget,
+  onClosePreview,
   onOpenReference = onSelectPreviewTarget,
   onToast,
 }: FilePreviewPaneProps) {
@@ -677,6 +682,19 @@ export const FilePreviewPane = memo(function FilePreviewPane({
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const fileMenuRef = useRef<HTMLDivElement | null>(null)
+  const frameRef = useRef<HTMLIFrameElement | null>(null)
+
+  // Keyboard events in the sandbox do not bubble to the containing dialog.
+  useEffect(() => {
+    if (!onClosePreview && !fullscreen) return
+    const escapeFrame = (event: MessageEvent) => {
+      if (!frameRef.current || event.source !== frameRef.current.contentWindow || event.data?.type !== 'hsocial-preview-escape') return
+      if (onClosePreview) onClosePreview()
+      else setFullscreen(false)
+    }
+    window.addEventListener('message', escapeFrame)
+    return () => window.removeEventListener('message', escapeFrame)
+  }, [onClosePreview, fullscreen])
 
   useEffect(() => {
     if (!fileMenuOpen) return
@@ -813,22 +831,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
 
     void (async () => {
       try {
-        const attachmentId = attachmentTargetId(previewTarget)
-        const first = attachmentId
-          ? await workspaceRpc<PreviewFilePayload>(remoteHostId || 'local', 'transfers.preview', { id: attachmentId })
-          : isAgentFileTarget(previewTarget)
-          ? await workspaceRpc<PreviewFilePayload>(remoteHostId || 'local', 'files.readAgent', { target: previewTarget, stream: !remoteHostId })
-          : remoteHostId
-          ? await rpc<PreviewFilePayload>(
-              'peers.fileRead',
-              { hostId: remoteHostId, target: previewTarget, forceRefresh },
-              controller.signal,
-            )
-          : await rpc<PreviewFilePayload>(
-              'files.read',
-              { target: previewTarget, forceRefresh, stream: true },
-              controller.signal,
-            )
+        const first = await readPreview<PreviewFilePayload>(previewTarget, remoteHostId || 'local', controller.signal, forceRefresh)
         if (!mountedRef.current || controller.signal.aborted || seq !== loadSeqRef.current) return
         if (first.encoding === 'stream') setSelectedMeta(first.file)
         const data = first.encoding === 'stream'
@@ -1068,12 +1071,13 @@ export const FilePreviewPane = memo(function FilePreviewPane({
     if (!payload || payload.file.kind !== 'html' || !payload.text) return ''
     const raw = payload.text
     const selectionBridge = `<script>(function(){function send(){try{var s=window.getSelection();var t=s&&!s.isCollapsed?String(s.toString()||'').trim():'';if(t.length<2){window.parent.postMessage({type:'hsocial-preview-selection',text:''},'*');return;}var r=s.getRangeAt(0).getBoundingClientRect();window.parent.postMessage({type:'hsocial-preview-selection',text:t.slice(0,4000),rect:{top:r.top,left:r.left,width:r.width,height:r.height}},'*');}catch(e){}}document.addEventListener('mouseup',function(){setTimeout(send,0);});document.addEventListener('keyup',function(e){if(e.shiftKey)setTimeout(send,0);});})();</script>`
+    const escapeBridge = `<script>window.addEventListener('keydown',function(e){if(e.key==='Escape'&&!e.defaultPrevented)window.parent.postMessage({type:'hsocial-preview-escape'},'*')})</script>`
     const withBase = /<head[\s>]/i.test(raw)
       ? raw.replace(/<head(\s[^>]*)?>/i, (m) => `${m}<base target="_blank">`)
       : `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"></head><body>${raw}</body></html>`
     return /<\/body>/i.test(withBase)
-      ? withBase.replace(/<\/body>/i, `${selectionBridge}</body>`)
-      : `${withBase}${selectionBridge}`
+      ? withBase.replace(/<\/body>/i, `${selectionBridge}${escapeBridge}</body>`)
+      : `${withBase}${selectionBridge}${escapeBridge}`
   }, [payload])
 
   const csvSheets = useMemo<XlsxSheetData[]>(() => {
@@ -1240,6 +1244,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
       return (
         <div className="h-full w-full overflow-auto bg-white">
           <iframe
+            ref={frameRef}
             key={`${activeFile.id}-${iframeNonce}`}
             title={activeFile.name}
             data-quotable-iframe="1"
@@ -1361,7 +1366,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
       {/* Compact Single-Row Preview Action Bar (38px — never wraps or steals vertical space) */}
       <div
         className="flex min-h-[38px] shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-2.5 py-1"
-        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)' }}
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-card-soft)', paddingLeft: onClosePreview && isMacDesktop() ? 76 : undefined }}
       >
         {/* Left: Compact File Switcher Dropdown */}
         <div ref={fileMenuRef} className="relative min-w-0 flex-1">
@@ -1576,7 +1581,7 @@ export const FilePreviewPane = memo(function FilePreviewPane({
               <RefreshCw size={12} />
             </button>
 
-            {payload && (
+            {payload && !onClosePreview && (
               <button
                 type="button"
                 onClick={() => setFullscreen(true)}
@@ -1631,6 +1636,12 @@ export const FilePreviewPane = memo(function FilePreviewPane({
               </button>
             )}
           </div>
+        )}
+        {onClosePreview && (
+          <button type="button" onClick={onClosePreview} title={t('关闭预览 (Esc)', 'Close preview (Esc)')}
+            className="hs-btn-surface flex h-7 shrink-0 items-center gap-1 px-2 text-[12px]">
+            <X size={14} />{t('返回对话', 'Back to chat')}
+          </button>
         )}
       </div>
 

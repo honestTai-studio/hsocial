@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   BarChart3,
   Bug,
+  CalendarClock,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -117,6 +118,8 @@ interface SidebarProps {
   onOpenOnboarding?: () => void
   agentUpdatesCount?: number
   onlinePeerCount?: number
+  scheduleActiveCount?: number
+  scheduleAttentionCount?: number
   todayTokens?: number
   projects?: WorkbenchProject[]
   selectedProjectId?: string | null
@@ -231,6 +234,8 @@ export function Sidebar({
   onOpenOnboarding,
   agentUpdatesCount = 0,
   onlinePeerCount = 0,
+  scheduleActiveCount = 0,
+  scheduleAttentionCount = 0,
   todayTokens = 0,
   projects = [],
   selectedProjectId = null,
@@ -638,9 +643,10 @@ export function Sidebar({
 
       <div className="shrink-0 space-y-0.5 px-2 pb-1">
         {([
-          { id: 'bots', label: t('助理', 'Assistant'), Icon: Sparkles },
-          { id: 'artifacts', label: 'Artifact', Icon: LayoutGrid },
-        ] as const).map(({ id, label, Icon }) => (
+          { id: 'bots', label: t('助理', 'Assistant'), Icon: Sparkles, alertBadge: 0, countBadge: 0 },
+          { id: 'schedules', label: t('定时', 'Schedules'), Icon: CalendarClock, alertBadge: scheduleAttentionCount, countBadge: scheduleActiveCount },
+          { id: 'artifacts', label: 'Artifact', Icon: LayoutGrid, alertBadge: 0, countBadge: 0 },
+        ] as const).map(({ id, label, Icon, alertBadge, countBadge }) => (
           <button
             key={id}
             type="button"
@@ -653,7 +659,16 @@ export function Sidebar({
             style={{ background: activeTab === id ? 'var(--bg-selected)' : undefined, color: activeTab === id ? 'var(--text-primary)' : 'var(--text-secondary)' }}
           >
             <Icon size={14} style={{ color: activeTab === id ? 'var(--fox)' : 'var(--icon-default)' }} />
-            <span>{label}</span>
+            <span className="flex-1 truncate">{label}</span>
+            {alertBadge > 0 ? (
+              <span className="tabular-nums rounded-full px-1.5 py-0.2 text-[10px] font-semibold" style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}>
+                {alertBadge}
+              </span>
+            ) : countBadge > 0 ? (
+              <span className="tabular-nums rounded-full px-1.5 py-0.2 text-[10px] font-medium" style={{ background: 'var(--bg-subtle)', color: 'var(--text-tertiary)' }}>
+                {countBadge}
+              </span>
+            ) : null}
           </button>
         ))}
       </div>

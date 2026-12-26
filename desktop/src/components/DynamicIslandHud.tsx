@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Clock } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ISLAND_OPEN_MS, waitingCount, type IslandAction, type IslandItem, type IslandPayload } from '../lib/island-queue'
 import { AgentMark } from './AgentMark'
@@ -215,6 +215,10 @@ export function DynamicIslandHud() {
     if (next) setCurrentId(next.id)
   }
   const lead = item ?? state.runs[0]
+  const leadIsSchedule = Boolean(
+    (item && (item.kind === 'done' || item.kind === 'error' || item.kind === 'reply') && item.isSchedule)
+    || (!item && state.runs[0]?.isSchedule),
+  )
   const leadPlan = !item ? state.runs.find((r) => r.plan && r.plan.total > 0)?.plan ?? null : null
   const statusText = !item
     ? leadPlan
@@ -278,7 +282,9 @@ export function DynamicIslandHud() {
           {/* The middle stays empty behind the camera housing. */}
           <div className="flex w-full shrink-0 items-center justify-between text-[12px]" style={{ height: strip }}>
             <span className="flex min-w-0 flex-1 items-center gap-1.5 pl-3">
-              <AgentMark agentId={lead?.agentId || 'codex'} size={14} />
+              {leadIsSchedule && lead?.agentId === 'schedule'
+                ? <Clock size={14} className="shrink-0 text-[#8ab8ff]" />
+                : <AgentMark agentId={lead?.agentId || 'codex'} size={14} />}
               <span
                 className="truncate"
                 style={{
@@ -329,7 +335,7 @@ export function DynamicIslandHud() {
                   act={act}
                 />
               ) : (
-                <Runs state={state} t={t} onOpen={(run) => send({ type: 'focus', sessionId: run.sessionId, hostId: run.hostId, focusMain: true })} />
+                <Runs state={state} t={t} onOpen={(run) => send({ type: 'focus', sessionId: run.sessionId, hostId: run.hostId, tab: run.tab, scheduleKey: run.scheduleKey, focusMain: true })} />
               )}
             </div>
           )}
@@ -366,7 +372,9 @@ type T = (zh: string, en: string) => string
 
 function Card({ item, t, disabled, notice, act }: { item: IslandItem; t: T; disabled: boolean; notice: string; act: (a: IslandAction) => void }) {
   const [picked, setPicked] = useState<number | null>(null)
-  const open = () => act({ type: 'focus', sessionId: item.sessionId, hostId: item.hostId, id: item.id, focusMain: true })
+  const scheduleTab = (item.kind === 'done' || item.kind === 'error' || item.kind === 'reply') ? item.tab : undefined
+  const scheduleKey = (item.kind === 'done' || item.kind === 'error' || item.kind === 'reply') ? item.scheduleKey : undefined
+  const open = () => act({ type: 'focus', sessionId: item.sessionId, hostId: item.hostId, id: item.id, tab: scheduleTab, scheduleKey, focusMain: true })
   const title =
     item.kind === 'approval'
       ? t('等你批准这个操作', 'Approve this action?')
@@ -444,7 +452,13 @@ function Card({ item, t, disabled, notice, act }: { item: IslandItem; t: T; disa
         )}
         {(item.kind === 'reply' || item.kind === 'error' || item.kind === 'done') && (
           <IslandButton primary={item.kind !== 'done'} disabled={disabled} onClick={open}>
-            {item.kind === 'reply' ? t('去回复', 'Reply') : item.kind === 'error' ? t('打开会话', 'Open session') : t('查看结果', 'View result')}
+            {item.kind === 'reply'
+              ? t('去回复', 'Reply')
+              : item.tab === 'schedules' && !item.sessionId
+                ? t('查看定时', 'View schedule')
+                : item.kind === 'error'
+                  ? t('打开会话', 'Open session')
+                  : t('查看结果', 'View result')}
           </IslandButton>
         )}
       </div>
@@ -465,9 +479,18 @@ function Runs({ state, t, onOpen }: { state: IslandPayload; t: T; onOpen: (run: 
         const s = run.startedAt == null ? null : Math.max(0, Math.floor((now - run.startedAt) / 1000))
         return (
           <button key={run.key} type="button" onClick={() => onOpen(run)} className="-mx-2 flex w-[calc(100%+16px)] items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left hover:bg-[#1f1f24]">
-            <AgentMark agentId={run.agentId} size={15} />
+            {run.isSchedule && run.agentId === 'schedule'
+              ? <Clock size={15} className="shrink-0 text-[#8ab8ff]" />
+              : <AgentMark agentId={run.agentId} size={15} />}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12.5px] font-semibold">{run.title}</span>
+              <span className="flex items-center gap-1.5">
+                <span className="truncate text-[12.5px] font-semibold">{run.title}</span>
+                {run.isSchedule && (
+                  <span className="shrink-0 rounded-full bg-[#1f2937] px-1.5 py-[1px] text-[10px] font-medium text-[#8ab8ff]">
+                    {t('定时', 'Sched')}
+                  </span>
+                )}
+              </span>
               <span className="block truncate text-[11.5px] text-[#a1a1aa]">
                 {run.plan?.currentLabel ? `${run.plan.currentLabel} · ${run.where}` : run.where}
               </span>

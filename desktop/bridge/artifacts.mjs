@@ -13,7 +13,7 @@ const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 
 /** Always in the system prompt, so keep it short. The full guide is read on demand. */
 export const ARTIFACT_RULES = [
-  '- **Artifact**：面向展示/使用的网页、设计稿、看板、图表、报告或演示文稿做成 Artifact（修改源码、简短问答和命令输出不需要）：先调 `workbench_agents.publish_artifact`（`action: "guide"`，每会话一次），网页写成单文件 `exports/<英文短名>.html`，再用 `action: "publish"` 发布到右侧预览（修改原路径重发）。勿用内置同名 Artifact 技能。',
+  '- **Artifact**：面向展示/使用的网页、设计稿、看板、图表、报告或演示文稿做成 Artifact（修改源码、简短问答和命令输出不需要）。制作前调 `workbench_agents.publish_artifact`（首次用 `action: "guide"` 读取规范，后续制作或修改用 `action: "begin"`），会话会显示正在生成。网页写成单文件 `exports/<英文短名>.html`，再用 `action: "publish"` 发布到会话预览（修改原路径重发）。勿用内置同名 Artifact 技能。',
 ].join('\n')
 
 export const DEFAULT_ARTIFACT_GUIDE = `# Artifact 设计规范
@@ -111,10 +111,11 @@ async function locate(session, manager, given) {
 /** `check` throws once the calling turn has ended or lost its authorization. */
 export async function artifactCall(args, { session, manager, check, save }) {
   if (args.action === 'guide') return { text: artifactGuide(manager?.artifactGuide) }
+  if (args.action === 'begin') return { generating: true }
   if (args.action === 'list') {
     return { artifacts: sanitizeArtifacts(session.artifacts).map(({ title, kind, relPath }) => ({ title, kind, path: relPath })) }
   }
-  if (args.action !== 'publish') throw new Error('publish_artifact 支持 guide、publish 和 list')
+  if (args.action !== 'publish') throw new Error('publish_artifact 支持 guide、begin、publish 和 list')
   const { relPath, size } = await locate(session, manager, args.path)
   check()
   const projectId = session.projectId || undefined
@@ -130,6 +131,6 @@ export async function artifactCall(args, { session, manager, check, save }) {
   save()
   return {
     published: true, updated: Boolean(previous), title: record.title, kind: record.kind, path: relPath,
-    note: size > MAX_PREVIEW_BYTES ? '文件超过 10 MB，右侧无法直接预览，请压缩后重新发布' : '已显示在本对话的右侧预览',
+    note: size > MAX_PREVIEW_BYTES ? '文件超过 10 MB，可能无法直接预览，请压缩后重新发布' : '已显示在本对话中，点击可全屏预览',
   }
 }

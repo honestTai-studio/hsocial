@@ -24,6 +24,7 @@ import {
 import type { AcpAgentInfo, AcpSessionDetail, NavTab, RemotePeerSummary } from '../types'
 import { AgentMark } from './AgentMark'
 import { OsGlyph, peerTransportLabel } from './OsGlyph'
+import { SystemMemoryPill } from './SystemMemoryPopover'
 
 interface TopBarProps {
   sidebarCollapsed: boolean
@@ -35,10 +36,13 @@ interface TopBarProps {
   activeTab: NavTab
   activeSession: AcpSessionDetail | null
   activeSessionHost?: RemotePeerSummary | null
+  remotePeers?: RemotePeerSummary[]
   running: boolean
   agents: AcpAgentInfo[]
   telemetry?: SessionTelemetrySnapshot | null
+  memoryOpenSignal?: number
   onOpenUsage?: () => void
+  onOpenDiagnostics?: () => void
   onCopyText?: (text: string, label: string) => void
   onCompactContext?: () => Promise<void> | void
   compacting?: boolean
@@ -62,6 +66,12 @@ const TAB_TITLES: Record<NavTab, { title: string; enTitle: string; subtitle?: st
   bots: {
     title: '个人助理',
     enTitle: 'Assistants',
+  },
+  schedules: {
+    title: '定时任务',
+    enTitle: 'Schedules',
+    subtitle: '本机与 7×24 服务器统一调度引擎',
+    enSubtitle: 'Unified scheduler across this device and 24/7 servers',
   },
   artifacts: { title: 'Artifact', enTitle: 'Artifacts' },
   projects: {
@@ -104,10 +114,13 @@ export function TopBar({
   activeTab,
   activeSession,
   activeSessionHost = null,
+  remotePeers = [],
   running,
   agents,
   telemetry = null,
+  memoryOpenSignal = 0,
   onOpenUsage,
+  onOpenDiagnostics,
   onCopyText,
   onCompactContext,
   compacting = false,
@@ -537,6 +550,12 @@ export function TopBar({
             <span className="tabular">{t(`传输中 ${activeTransferCount}`, `Transferring ${activeTransferCount}`)}</span>
           </button>
         )}
+        <SystemMemoryPill
+          peers={remotePeers}
+          openSignal={memoryOpenSignal}
+          onCopyText={onCopyText}
+          onOpenDiagnostics={onOpenDiagnostics}
+        />
         {onBrowser && (
           <button
             type="button"

@@ -85,7 +85,6 @@ interface NewSessionViewProps {
   onSelectProjectId?: (projectId: string | null) => void
   onPickProjectFolder?: () => Promise<WorkbenchProject | null>
   onDeleteProject?: (projectId: string) => void
-  onOpenUrl?: (url: string) => void
   onPreviewFile?: (target: string) => void
 }
 
@@ -127,7 +126,6 @@ export function NewSessionView({
   onSelectProjectId,
   onPickProjectFolder,
   onDeleteProject,
-  onOpenUrl,
   onPreviewFile,
 }: NewSessionViewProps) {
   const { isEn, t } = useDesktopI18n()
@@ -373,7 +371,6 @@ export function NewSessionView({
           onPickProjectFolder={!isRemoteHost && onPickProjectFolder ? () => void triggerPickFolder() : undefined}
           onSend={onSendPrompt}
           onCancel={onCancelPrompt}
-          onOpenUrl={onOpenUrl}
           onPreviewFile={onPreviewFile}
           onRefreshAgents={onRefreshAgents}
           onInstallAgent={onInstallAgent}

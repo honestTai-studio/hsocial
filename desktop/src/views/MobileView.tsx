@@ -42,7 +42,7 @@ import {
 import { AgentMark } from '../components/AgentMark'
 import type { ConfirmRequest } from '../components/ConfirmModal'
 import { hasDesktop } from '../lib/remote-desktop'
-import { gigabytes, useDeviceStats } from '../lib/device-stats'
+import { formatMemoryMB, gigabytes, useDeviceStats } from '../lib/device-stats'
 import { AddDeviceDialog, AddServerDialog, type NearbyDevice } from '../components/AddDeviceDialogs'
 import { RelayManagerPanel } from '../components/DeviceRelayAndAccountHub'
 import { VpsDeployModal, type VpsDeployRole } from '../components/VpsDeployModal'
@@ -280,8 +280,9 @@ export function MobileView({
   const { t, isEn } = useDesktopI18n()
   const [status, setStatus] = useState<MobileLinkStatus | null>(null)
   const [mesh, setMesh] = useState<PeerMeshStatus>({ peers: [], pairing: null })
-  const livePeerIds = useMemo(() => mesh.peers.filter((p) => p.online && !p.revoked).map((p) => p.hostId), [mesh.peers])
-  const liveStats = useDeviceStats(livePeerIds, livePeerIds.length > 0, 5000)
+  const livePeerIds = useMemo(() => ['local', ...mesh.peers.filter((p) => p.online && !p.revoked).map((p) => p.hostId)], [mesh.peers])
+  const liveStats = useDeviceStats(livePeerIds, true, 5000)
+  const localSys = liveStats.local ?? null
   const [discovery, setDiscovery] = useState<MeshDiscoverySnapshot | null>(null)
   const [relayData, setRelayData] = useState<RelayListResponse | null>(null)
   const [scanningMesh, setScanningMesh] = useState(false)
@@ -1636,6 +1637,65 @@ export function MobileView({
 
       <div className="space-y-2.5">
         <h2 className="text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('我的设备', 'My devices')}</h2>
+        {localSys && (
+          <div className="hs-card px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
+                  style={{ background: 'var(--bg-subtle)' }}
+                >
+                  <Monitor size={18} style={{ color: 'var(--text-primary)' }} />
+                  <span
+                    className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
+                    style={{ borderColor: 'var(--bg-card)', background: 'var(--success)' }}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    <span className="truncate">{status?.hostName || localSys.hostName || t('本机', 'This device')}</span>
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--fox-soft)', color: 'var(--fox-ink)' }}>
+                      {t('本机', 'This device')}
+                    </span>
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
+                      {localSys.osLabel || platformLabel(localSys.platform, false, isEn)} {localSys.arch ? `(${localSys.arch})` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                    {localSys.cpuModel && <span className="truncate max-w-[260px]">{localSys.cpuModel}</span>}
+                    {localSys.cpuCores != null && <span>· {localSys.cpuCores}C</span>}
+                    {localSys.appMemory && <span>· Bridge {formatMemoryMB(localSys.appMemory.rssMB)}</span>}
+                    {localSys.swapTotalMB != null && localSys.swapTotalMB > 0 && (
+                      <span>· Swap {formatMemoryMB(localSys.swapUsedMB)}/{formatMemoryMB(localSys.swapTotalMB)}</span>
+                    )}
+                    {localSys.osUptimeSec != null && (
+                      <span>· {t('系统运行', 'OS up')} {formatDurationShort(localSys.osUptimeSec, isEn)}</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2.5 grid w-full grid-cols-1 gap-x-5 gap-y-2 border-t pt-2.5 text-[11.5px] sm:grid-cols-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                {localSys.memPercent != null && (
+                  <UsageMeter
+                    label={t('内存', 'Memory')}
+                    detail={`${formatMemoryMB(localSys.memUsedMB)} / ${formatMemoryMB(localSys.totalMemMB)} · ${localSys.memPercent}%`}
+                    percent={localSys.memPercent}
+                  />
+                )}
+                {localSys.cpuPercent != null && (
+                  <UsageMeter label="CPU" detail={`${localSys.cpuPercent}%`} percent={localSys.cpuPercent} />
+                )}
+                {localSys.diskPercent != null && (
+                  <UsageMeter
+                    label={t('磁盘', 'Disk')}
+                    detail={`${formatMemoryMB(localSys.diskFreeMB)} ${t('可用', 'free')}`}
+                    percent={localSys.diskPercent}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
           {mesh.peers.map((peer) => {
             const sys = liveStats[peer.hostId] ?? peer.system
             const isLinux = peer.platform === 'linux' || peer.headless

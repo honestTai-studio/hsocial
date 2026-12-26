@@ -28,10 +28,10 @@ import {
   x25519FromPrivate,
 } from './mobile-noise.mjs'
 import { REMOTE_METHODS } from './remote-control.mjs'
-import { liveSystemStats } from './system-stats.mjs'
+import { liveSystemStats, liveSystemStatsDetailed } from './system-stats.mjs'
 import { StreamMux } from './stream-mux.mjs'
 import { probeRelay } from './peer-client.mjs'
-import { manageSpec, runManage } from './remote-manage.mjs'
+import { manageSpec, projectSchedulesSnapshotForGrant, runManage } from './remote-manage.mjs'
 
 export const PROTOCOL_VERSION = 1
 // 默认留空（纯局域网直连）；官方不提供免费中继，如需跨网可填写自建零知识中继或通过环境变量注入。
@@ -123,14 +123,30 @@ export function resolveFriendlyOsLabel() {
 }
 
 export function collectSystemTelemetry(startedAt = Date.now()) {
-  const { osUptimeSec, ...live } = liveSystemStats()
+  const live = liveSystemStats()
   return {
     osLabel: resolveFriendlyOsLabel(),
     platform: process.platform,
     arch: arch(),
     osRelease: cleanText(release(), 48),
     ...live,
-    osUptimeSec,
+    osUptimeSec: Math.max(0, Math.floor(uptime())),
+    appUptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+  }
+}
+
+export async function collectSystemTelemetryDetailed(
+  startedAt = Date.now(),
+  { runtimeMetrics = null, includeTopProcesses = false } = {},
+) {
+  const live = await liveSystemStatsDetailed({ runtimeMetrics, includeTopProcesses })
+  return {
+    osLabel: resolveFriendlyOsLabel(),
+    platform: process.platform,
+    arch: arch(),
+    osRelease: cleanText(release(), 48),
+    ...live,
+    osUptimeSec: Math.max(0, Math.floor(uptime())),
     appUptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
   }
 }
@@ -496,6 +512,8 @@ export function digestSession(session, running) {
     ...(session.pinned === true ? { pinned: true } : {}),
     ...(session.archived === true ? { archived: true, archivedAt: session.archivedAt || session.updatedAt || session.createdAt } : {}),
     ...(session.recovered === true ? { recovered: true } : {}),
+    ...(session.origin ? { origin: session.origin } : {}),
+    ...(session.scheduleId ? { scheduleId: session.scheduleId, scheduleName: cleanText(session.scheduleName, 64) } : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     entryCount: entries.length,
@@ -680,6 +698,8 @@ export class MobileLink {
     this.introductions = null
     /** Set by computers with a window: shows the screen a phone shares. */
     this.onScreenShare = null
+    /** Optional callback returning live hsocial runtime counts & child PIDs for detailed telemetry. */
+    this.getRuntimeMetrics = null
     this.dir = homeDir
     this.transfers = homeDir ? new FileTransfers(join(homeDir, 'inbox'), {
       validate: (id) => this.getDeviceGrantState(id), projects: previewProjects,
@@ -2850,13 +2870,25 @@ export class MobileLink {
     const manage = manageSpec(method)
     if (manage) {
       const check = this._manageCheck(peer, manage, params.permissionCeiling)
-      const result = await runManage(manage, method, params, this.dispatch)
+      const effectiveGrant = tighterGrant(params.permissionCeiling, normalizePeerGrant(peer.grant))
+      const result = await runManage(manage, method, params, this.dispatch, { grant: effectiveGrant })
       // A finished change is reported as done even if the grant changed meanwhile.
       if (!manage.write) check()
       return result
     }
     switch (method) {
       case 'system.stats':
+        if (params?.detailed === true) {
+          // Never expose unrelated host desktop process names to remote phones or paired peers.
+          return {
+            hostId: this.identity?.hostId ?? null,
+            hostName: this.hostName,
+            ...(await collectSystemTelemetryDetailed(this.startedAt, {
+              runtimeMetrics: this.getRuntimeMetrics,
+              includeTopProcesses: false,
+            })),
+          }
+        }
         return { hostId: this.identity?.hostId ?? null, hostName: this.hostName, ...collectSystemTelemetry(this.startedAt) }
       case 'mobile.subscribe':
         peer.subscribed = params.sessionId ? String(params.sessionId) : null
@@ -3332,7 +3364,15 @@ export class MobileLink {
       case 'dashboard:updated':
         for (const peer of open) this.sendSecure(peer, { type: 'event', event: { channel: 'dashboard:updated', reason: event.reason ?? null } })
         break
+      case 'schedules:updated':
+        for (const peer of open) {
+          const projected = projectSchedulesSnapshotForGrant(event, normalizePeerGrant(peer.grant))
+          this.sendSecure(peer, { type: 'event', event: projected })
+        }
+        break
       case 'routines:updated':
+      case 'schedule:attention':
+      case 'schedule:runFinished':
         for (const peer of open) this.sendSecure(peer, { type: 'event', event })
         break
       case 'agent:lifecycle':
@@ -3380,7 +3420,10 @@ export class MobileLink {
         if (this._effectiveLimits().allowPeerMesh && event.hostId && event.event) {
           for (const peer of open) {
             if (peer.role === 'mobile') {
-              this.sendSecure(peer, { type: 'event', event: { channel: 'peer:event', hostId: event.hostId, event: event.event } })
+              const inner = event.event.channel === 'schedules:updated'
+                ? projectSchedulesSnapshotForGrant(event.event, normalizePeerGrant(peer.grant))
+                : event.event
+              this.sendSecure(peer, { type: 'event', event: { channel: 'peer:event', hostId: event.hostId, event: inner } })
             }
           }
         }

@@ -10,6 +10,7 @@ import { ConfirmModal, type ConfirmRequest } from './components/ConfirmModal'
 import { MobilePairingPrompt } from './components/MobilePairingPrompt'
 import { OnboardingModal } from './components/OnboardingModal'
 import { ProjectFolderDialog } from './components/ProjectFolderDialog'
+import { ProviderDeepLinkModal } from './components/ProviderDeepLinkModal'
 import { SelectionQuotePopover } from './components/SelectionQuotePopover'
 import { Sidebar, type SidebarPanel } from './components/Sidebar'
 import { RightToolRail, SidePanel, railToolForTab, type SidePanelTab } from './components/SidePanel'
@@ -31,13 +32,16 @@ import { TransferModal } from './components/TransferModal'
 import { UpdateModal, UpdateNotice, useUpdater } from './components/UpdateModal'
 import {
   copyText,
+  DEEPLINK_PREVIEW_WINDOW_EVENT,
   isMacDesktop,
   isTauri,
-  openExternalUrl,
+  EXTERNAL_OPEN_FAILED,
   pickLocalPath,
   rpc,
+  subscribeDeepLinks,
   subscribeEvents,
   syncWindowTheme,
+  type DeepLinkPreview,
 } from './lib/api'
 import { resolveAgentPermissionOption } from './lib/agent-permissions'
 import { artifactTarget, resolveChatFileTarget } from './lib/file-preview-utils'
@@ -73,11 +77,14 @@ import type {
   OnboardingState,
   PromptAttachment,
   RemotePeerSummary,
+  ScheduleJob,
+  SchedulesSnapshot,
   ThemeMode,
   WorkbenchProject,
 } from './types'
 import { ArtifactsView } from './views/ArtifactsView'
 import { BotsView } from './views/BotsView'
+import { SchedulesView } from './views/SchedulesView'
 import { MarketplaceView } from './views/MarketplaceView'
 import { MobileView } from './views/MobileView'
 import { NewSessionView } from './views/NewSessionView'
@@ -128,6 +135,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [activeSidebarPanel, setActiveSidebarPanel] = useState<SidebarPanel>('sessions')
   const [transferModalOpen, setTransferModalOpen] = useState(false)
   const [transferModalHost, setTransferModalHost] = useState('local')
+  const [deepLinkQueue, setDeepLinkQueue] = useState<Array<{ preview: DeepLinkPreview; initialHostId: string }>>([])
+  const [schedulesByHost, setSchedulesByHost] = useState<Record<string, SchedulesSnapshot>>({})
+  const [recentScheduleKey, setRecentScheduleKey] = useState<string | null>(null)
   const [feedbackModal, setFeedbackModal] = useState<{ open: boolean; kind?: FeedbackKind; crash?: CrashLogEntry | null }>({ open: false })
   const [unackCrash, setUnackCrash] = useState<CrashLogEntry | null>(null)
   const transferJobs = useTransfers()
@@ -136,6 +146,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const [windowFocused, setWindowFocused] = useState(() => (typeof document !== 'undefined' ? document.hasFocus() : true))
   useEffect(installSelectScope, [])
   const islandScreen = useIslandScreen()
+  const islandScreenRef = useRef(islandScreen)
+  islandScreenRef.current = islandScreen
   // Sessions whose last turn ended with a plain-text question: key -> the question.
   const [awaitingReplies, setAwaitingReplies] = useState<Record<string, string>>({})
   // Failed sessions leave "Needs you" once opened: key -> updatedAt at that moment.
@@ -185,11 +197,19 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       if (typeof detail === 'string' && detail) setTransferModalHost(detail)
       setTransferModalOpen(true)
     }
+    const onDeepLinkWindow = (e: Event) => {
+      const detail = (e as CustomEvent<{ preview?: DeepLinkPreview; initialHostId?: string }>).detail
+      if (detail?.preview?.ticketId) {
+        setDeepLinkQueue((prev) => [...prev, { preview: detail.preview!, initialHostId: detail.initialHostId || 'local' }])
+      }
+    }
     window.addEventListener('workbench:transfers', openTransfer)
     window.addEventListener(inboxEvent, openTransfer)
+    window.addEventListener(DEEPLINK_PREVIEW_WINDOW_EVENT, onDeepLinkWindow)
     return () => {
       window.removeEventListener('workbench:transfers', openTransfer)
       window.removeEventListener(inboxEvent, openTransfer)
+      window.removeEventListener(DEEPLINK_PREVIEW_WINDOW_EVENT, onDeepLinkWindow)
     }
   }, [])
 
@@ -219,7 +239,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     const key = previewKeyRef.current
     setPreviewTargets((prev) => (prev[key] === target ? prev : { ...prev, [key]: target }))
   }, [])
-  const seenArtifactsRef = useRef(new Map<string, number>())
   const [inspectorFileRequest, setInspectorFileRequest] = useState<{ projectId?: string | null; sessionId?: string | null; relPath: string; seq: number } | null>(null)
   const inspectorFileSeqRef = useRef(0)
   const [focusTerminal, setFocusTerminal] = useState<{ id: string; seq: number; sessionId: string | null } | null>(null)
@@ -391,9 +410,10 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
 
   // Global overlays
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [memoryPopoverSeq, setMemoryPopoverSeq] = useState(0)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
-  /** Opens the settings at the accounts of one agent on a paired server. */
-  const [settingsStart, setSettingsStart] = useState<{ hostId: string; agentId: string } | null>(null)
+  /** Opens the settings at a specific section or agent provider page (local or paired server). */
+  const [settingsStart, setSettingsStart] = useState<{ hostId?: string; agentId?: string; section?: 'updates' } | null>(null)
   useEffect(() => { if (!settingsModalOpen) setSettingsStart(null) }, [settingsModalOpen])
   const [accountsModal, setAccountsModal] = useState<{ open: boolean; platformId: string | null }>({
     open: false,
@@ -420,6 +440,26 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       setToasts((prev) => prev.filter((item) => item.id !== id))
     }, kind === 'attention' ? 60_000 : 4500)
   }, [])
+
+  const tRef = useRef(t)
+  tRef.current = t
+  useEffect(() => {
+    const failed = () => pushToast('error', tRef.current('无法打开链接', 'Could not open link'),
+      isTauri() ? tRef.current('请检查系统默认浏览器设置。', 'Check your default browser settings.')
+        : tRef.current('请允许此页面打开新标签页。', 'Allow this page to open new tabs.'))
+    window.addEventListener(EXTERNAL_OPEN_FAILED, failed)
+    return () => window.removeEventListener(EXTERNAL_OPEN_FAILED, failed)
+  }, [pushToast])
+
+  useEffect(() => {
+    return subscribeDeepLinks((notice) => {
+      if (notice.kind === 'preview' && notice.preview?.ticketId) {
+        setDeepLinkQueue((prev) => [...prev, { preview: notice.preview, initialHostId: 'local' }])
+      } else if (notice.kind === 'error') {
+        pushToast('error', tRef.current('一键导入失败', 'Import link failed'), notice.message)
+      }
+    })
+  }, [pushToast])
 
   const prevRunningPeerRef = useRef<Set<string>>(new Set())
   const notifiedQuestionsRef = useRef<Set<string>>(new Set())
@@ -731,6 +771,34 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     return () => { live = false }
   }, [Boolean(catalog)])
 
+  const onlineScheduleHostKey = useMemo(
+    () => ['local', ...remotePeers.filter((p) => p.online && !p.revoked).map((p) => p.hostId)].join(','),
+    [remotePeers],
+  )
+  useEffect(() => {
+    let live = true
+    const ids = onlineScheduleHostKey.split(',').filter(Boolean)
+    for (const hid of ids) {
+      void workspaceRpc<SchedulesSnapshot>(hid, 'schedules.list')
+        .then((snap) => {
+          if (live && snap && Array.isArray(snap.jobs)) {
+            setSchedulesByHost((prev) => ({ ...prev, [hid]: snap }))
+          }
+        })
+        .catch(() => {})
+    }
+    return () => { live = false }
+  }, [onlineScheduleHostKey])
+
+  const scheduleActiveCount = useMemo(
+    () => Object.values(schedulesByHost).reduce((acc, s) => acc + (Number(s?.counts?.enabled) || 0), 0),
+    [schedulesByHost],
+  )
+  const scheduleAttentionCount = useMemo(
+    () => Object.values(schedulesByHost).reduce((acc, s) => acc + (Number(s?.counts?.attention) || 0), 0),
+    [schedulesByHost],
+  )
+
   // ==================== Projects ====================
 
   const projectsRequest = useRef(0)
@@ -949,7 +1017,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   useEffect(() => {
     if (!catalog || bootError || updater.open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || confirmReq) return
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || confirmReq || deepLinkQueue.length > 0) return
       const mod = e.metaKey || e.ctrlKey
       const key = e.key.toLowerCase()
       if (localTools && !settingsModalOpen && !paletteOpen && mod && e.code === 'Backquote') {
@@ -986,7 +1054,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [localTools, accountsModal.open, confirmReq, paletteOpen, settingsModalOpen, openNewSessionStage, catalog, bootError, updater.open, compactPanel, sidebarCollapsed, sidePanelOpen, sidePanelTab, setSidePanelOpen, sidebarPinned, transferModalOpen])
+  }, [localTools, accountsModal.open, confirmReq, deepLinkQueue.length, paletteOpen, settingsModalOpen, openNewSessionStage, catalog, bootError, updater.open, compactPanel, sidebarCollapsed, sidePanelOpen, sidePanelTab, setSidePanelOpen, sidebarPinned, transferModalOpen])
 
   // ==================== Agents ====================
 
@@ -1264,14 +1332,40 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
       where: [islandHostName(hostId), x.projectName].filter(Boolean).join(' · '),
       startedAt: runStartsRef.current[`${hostId}:${x.id}`] ?? null,
       plan: summarizePlan(x.plan),
+      ...(x.origin === 'schedule' || x.scheduleId ? { isSchedule: true } : {}),
     })
-    return [
+    const activeSessionRuns: IslandRun[] = [
       ...visibleAcpSessions.filter((x) => runningSessionIds.has(x.id)).map((x) => row('local', x)),
       ...remotePeers
         .filter((p) => p.online && !p.revoked)
         .flatMap((p) => (peerSessionsByHost[p.hostId] ?? []).filter((x) => peerRunningIdsByHost[p.hostId]?.includes(x.id)).map((x) => row(p.hostId, x))),
     ]
-  }, [islandHostName, peerRunningIdsByHost, peerSessionsByHost, remotePeers, runningSessionIds, visibleAcpSessions])
+    const activeSessionKeys = new Set(activeSessionRuns.map((r) => r.key))
+    const activeHostIds = new Set(['local', ...remotePeers.filter((p) => p.online && !p.revoked).map((p) => p.hostId)])
+    const shellScheduleRuns: IslandRun[] = []
+    for (const [hid, snap] of Object.entries(schedulesByHost)) {
+      if (!activeHostIds.has(hid) || !Array.isArray(snap?.jobs)) continue
+      for (const job of snap.jobs) {
+        if (!job.running || job.executor?.kind !== 'shell_command') continue
+        const sid = job.state?.activeSessionId || ''
+        if (sid && activeSessionKeys.has(`${hid}:${sid}`)) continue
+        const startedAt = job.state?.lastRunAt ? Date.parse(job.state.lastRunAt) : NaN
+        shellScheduleRuns.push({
+          key: `schedule:${hid}:${job.id}`,
+          sessionId: sid,
+          hostId: hid,
+          agentId: 'schedule',
+          title: job.name,
+          where: [islandHostName(hid), isEn ? job.scheduleTextEn : job.scheduleText].filter(Boolean).join(' · '),
+          startedAt: Number.isFinite(startedAt) ? startedAt : null,
+          isSchedule: true,
+          tab: 'schedules',
+          scheduleKey: `${hid}:${job.id}`,
+        })
+      }
+    }
+    return [...activeSessionRuns, ...shellScheduleRuns]
+  }, [isEn, islandHostName, peerRunningIdsByHost, peerSessionsByHost, remotePeers, runningSessionIds, schedulesByHost, visibleAcpSessions])
   const lease = computer?.active
   const computerPrefs = computer?.prefs
   const computerNotifyMode = computerPrefs?.notifyMode ?? 'once_silent'
@@ -1363,6 +1457,10 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     agentName: islandAgentName,
     hostName: islandHostName,
     onOpen: (hostId, sessionId) => openSessionRef.current(hostId, sessionId),
+    onOpenSchedules: (_hostId, scheduleKey) => {
+      if (scheduleKey) setRecentScheduleKey(scheduleKey)
+      navigate('schedules')
+    },
   })
   announceRef.current = announce
 
@@ -1549,6 +1647,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           }
         } else if (ev.channel === 'desktop:viewers') {
           setViewers(ev.viewers)
+        } else if (ev.channel === 'providers:changed') {
+          window.dispatchEvent(new CustomEvent('workbench:providers-changed', { detail: ev }))
         } else if (ev.channel === 'acp:session') {
           const wasRunning = prevRunningLocalRef.current.has(ev.sessionId)
           if (ev.running) prevRunningLocalRef.current.add(ev.sessionId)
@@ -1620,6 +1720,86 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           const ch = inner.channel
           if (ch === 'projects:changed' && typeof inner.projectId === 'string' && /^[\w-]{1,64}$/.test(inner.projectId)) {
             notifyProjectChange(hostId, inner.projectId)
+          } else if (ch === 'schedules:updated' && Array.isArray(inner.jobs)) {
+            const snap = inner as unknown as SchedulesSnapshot & { lastChange?: { action?: string; job?: ScheduleJob } }
+            setSchedulesByHost((prev) => ({ ...prev, [hostId]: snap }))
+            if (snap.lastChange?.action === 'created' && snap.lastChange.job) {
+              const j = snap.lastChange.job
+              setRecentScheduleKey(`${hostId}:${j.id}`)
+              if (j.origin === 'mcp' || j.origin === 'bot_tag') {
+                pushToast(
+                  'success',
+                  t(`智能体已创建定时任务「${j.name}」`, `Agent created schedule "${j.name}"`),
+                  `${isEn ? j.scheduleTextEn : j.scheduleText} · ${t('已同步到「定时」面板', 'Synced to Schedules')}`,
+                )
+              }
+            }
+          } else if (ch === 'schedule:attention') {
+            const ns = notifySettingsRef.current
+            const jobName = String(inner.jobName || '定时任务')
+            const jobId = String(inner.jobId || '')
+            const kind = inner.kind === 'circuit_breaker' ? 'error' : 'approval'
+            const reason = String(inner.reason || t('点击前往定时任务查看详情', 'Open Schedules to review'))
+            const scheduleKey = jobId ? `${hostId}:${jobId}` : undefined
+            const onIsland = ns.dynamicIslandEnabled && islandScreenRef.current.notch && islandScreenRef.current.sole
+            if (kind === 'error' && ns.errors) {
+              announceRef.current({
+                id: `sched:attn:${hostId}:${jobId || jobName}:${Date.now()}`,
+                sessionId: typeof inner.sessionId === 'string' ? inner.sessionId : '',
+                hostId,
+                agentId: 'schedule',
+                title: jobName,
+                text: t(`定时已熔断：${reason}`, `Schedule circuit open: ${reason}`),
+                kind: 'error',
+                isSchedule: true,
+                tab: 'schedules',
+                scheduleKey,
+              })
+            }
+            if ((kind === 'error' && ns.errors) || (kind === 'approval' && ns.permissionNeeded)) {
+              void dispatchDesktopNotification({
+                title: kind === 'error' ? t(`定时任务已熔断：${jobName}`, `Schedule circuit open: ${jobName}`) : t(`定时任务等待审批：${jobName}`, `Schedule needs approval: ${jobName}`),
+                body: reason,
+                kind,
+                settings: ns,
+                onIsland: kind === 'error' ? onIsland : false,
+                onInAppNotify: pushToast,
+                onClick: () => { if (scheduleKey) setRecentScheduleKey(scheduleKey); navigate('schedules') },
+              })
+            }
+          } else if (ch === 'schedule:runFinished') {
+            const ns = notifySettingsRef.current
+            const jobName = String(inner.jobName || '定时任务')
+            const run = inner.run as { id?: string; jobId?: string; sessionId?: string; status?: string; summary?: string; error?: string; escalated?: boolean } | undefined
+            const failed = run?.status === 'failed' || run?.status === 'timed_out'
+            const scheduleKey = run?.jobId ? `${hostId}:${run.jobId}` : undefined
+            const onIsland = ns.dynamicIslandEnabled && islandScreenRef.current.notch && islandScreenRef.current.sole
+            if ((failed && ns.errors) || (!failed && ns.turnCompleted)) {
+              announceRef.current({
+                id: `sched:run:${hostId}:${run?.id || jobName}:${Date.now()}`,
+                sessionId: run?.sessionId || '',
+                hostId,
+                agentId: 'schedule',
+                title: jobName,
+                text: String(run?.error || run?.summary || (failed ? t('定时任务执行失败', 'Schedule run failed') : t('定时任务已完成', 'Schedule finished'))).slice(0, 120),
+                kind: failed ? 'error' : 'done',
+                isSchedule: true,
+                tab: 'schedules',
+                scheduleKey,
+              })
+              void dispatchDesktopNotification({
+                title: failed ? t(`定时任务失败：${jobName}`, `Schedule failed: ${jobName}`) : t(`定时任务完成：${jobName}`, `Schedule finished: ${jobName}`),
+                body: String(run?.error || run?.summary || '').slice(0, 100),
+                kind: failed ? 'error' : 'done',
+                settings: ns,
+                onIsland,
+                onInAppNotify: pushToast,
+                onClick: () => {
+                  if (run?.sessionId) void handleSelectPeerSession(hostId, run.sessionId)
+                  else { if (scheduleKey) setRecentScheduleKey(scheduleKey); navigate('schedules') }
+                },
+              })
+            }
           } else if (ch === 'bots:updated' && Array.isArray(inner.bots)) {
             const ns = notifySettingsRef.current
             for (const bot of inner.bots as BotSummary[]) {
@@ -1743,6 +1923,83 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                 activeSessionHostIdRef.current = 'local'
               }
             }
+          }
+        } else if (ev.channel === 'schedules:updated') {
+          if (Array.isArray(ev.jobs)) {
+            setSchedulesByHost((prev) => ({ ...prev, local: ev }))
+            if (ev.lastChange?.action === 'created' && ev.lastChange.job) {
+              const j = ev.lastChange.job
+              setRecentScheduleKey(`local:${j.id}`)
+              if (j.origin === 'mcp' || j.origin === 'bot_tag') {
+                pushToast(
+                  'success',
+                  t(`智能体已创建定时任务「${j.name}」`, `Agent created schedule "${j.name}"`),
+                  `${isEn ? j.scheduleTextEn : j.scheduleText} · ${t('已同步到「定时」面板', 'Synced to Schedules')}`,
+                )
+              }
+            }
+          }
+        } else if (ev.channel === 'schedule:attention') {
+          const ns = notifySettingsRef.current
+          const kind = ev.kind === 'circuit_breaker' ? 'error' : 'approval'
+          const reason = String(ev.reason || t('点击前往定时任务查看详情', 'Open Schedules to review'))
+          const scheduleKey = ev.jobId ? `local:${ev.jobId}` : undefined
+          const onIsland = ns.dynamicIslandEnabled && islandScreenRef.current.notch && islandScreenRef.current.sole
+          if (kind === 'error' && ns.errors) {
+            announceRef.current({
+              id: `sched:attn:local:${ev.jobId || ev.jobName}:${Date.now()}`,
+              sessionId: typeof ev.sessionId === 'string' ? ev.sessionId : '',
+              hostId: 'local',
+              agentId: 'schedule',
+              title: ev.jobName,
+              text: t(`定时已熔断：${reason}`, `Schedule circuit open: ${reason}`),
+              kind: 'error',
+              isSchedule: true,
+              tab: 'schedules',
+              scheduleKey,
+            })
+          }
+          if ((kind === 'error' && ns.errors) || (kind === 'approval' && ns.permissionNeeded)) {
+            void dispatchDesktopNotification({
+              title: kind === 'error' ? t(`定时任务已熔断：${ev.jobName}`, `Schedule circuit open: ${ev.jobName}`) : t(`定时任务等待审批：${ev.jobName}`, `Schedule needs approval: ${ev.jobName}`),
+              body: reason,
+              kind,
+              settings: ns,
+              onIsland: kind === 'error' ? onIsland : false,
+              onInAppNotify: pushToast,
+              onClick: () => { if (scheduleKey) setRecentScheduleKey(scheduleKey); navigate('schedules') },
+            })
+          }
+        } else if (ev.channel === 'schedule:runFinished') {
+          const ns = notifySettingsRef.current
+          const failed = ev.run?.status === 'failed' || ev.run?.status === 'timed_out'
+          const scheduleKey = ev.run?.jobId ? `local:${ev.run.jobId}` : undefined
+          const onIsland = ns.dynamicIslandEnabled && islandScreenRef.current.notch && islandScreenRef.current.sole
+          if ((failed && ns.errors) || (!failed && ns.turnCompleted)) {
+            announceRef.current({
+              id: `sched:run:local:${ev.run?.id || ev.jobName}:${Date.now()}`,
+              sessionId: ev.run?.sessionId || '',
+              hostId: 'local',
+              agentId: 'schedule',
+              title: ev.jobName,
+              text: String(ev.run?.error || ev.run?.summary || (failed ? t('定时任务执行失败', 'Schedule run failed') : t('定时任务已完成', 'Schedule finished'))).slice(0, 120),
+              kind: failed ? 'error' : 'done',
+              isSchedule: true,
+              tab: 'schedules',
+              scheduleKey,
+            })
+            void dispatchDesktopNotification({
+              title: failed ? t(`定时任务失败：${ev.jobName}`, `Schedule failed: ${ev.jobName}`) : t(`定时任务完成：${ev.jobName}`, `Schedule finished: ${ev.jobName}`),
+              body: String(ev.run?.error || ev.run?.summary || '').slice(0, 100),
+              kind: failed ? 'error' : 'done',
+              settings: ns,
+              onIsland,
+              onInAppNotify: pushToast,
+              onClick: () => {
+                if (ev.run?.sessionId) void handleSelectAcpSession(ev.run.sessionId)
+                else { if (scheduleKey) setRecentScheduleKey(scheduleKey); navigate('schedules') }
+              },
+            })
           }
         } else if (ev.channel === 'bots:updated') {
           if (!Array.isArray(ev.bots)) return
@@ -2670,9 +2927,9 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
   const platforms = catalog?.platforms ?? []
   const isCompactSidebar = viewportWidth < 940
   const showRightToolRail = activeTab === 'session' || activeTab === 'new-session' || activeTab === 'bots'
-  const showSidePanel = sidePanelOpen && (activeTab === 'session' || activeTab === 'new-session' || (activeTab === 'bots' && (sidePanelTab === 'preview' || (sidePanelTab === 'browser' && !!toolSession))))
+  const showSidePanel = sidePanelOpen && (activeTab === 'session' || activeTab === 'new-session' || (activeTab === 'bots' && (sidePanelTab === 'preview' || (sidePanelTab === 'browser' && !!toolSession))) || (activeTab === 'schedules' && sidePanelTab === 'preview'))
   const panelHostId = composingNew ? selectedHostId : activeTab === 'session' ? activeSessionHostId
-    : activeTab === 'bots' ? botPreviewHostId : 'local'
+    : (activeTab === 'bots' || activeTab === 'schedules') ? botPreviewHostId : 'local'
   const panelPeer = remotePeers.find((p) => p.hostId === panelHostId)
   const panelCeiling = panelHostId === 'local' ? 'full' : panelPeer?.grant ?? 'readonly'
   const activeProjectIdForPanel = composingNew ? executionProjectId : activeTab === 'session' ? activeSession?.projectId ?? null : null
@@ -2717,7 +2974,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     : activeTab === 'session' && activeSession && activeSessionHostId === 'local'
       ? (pid: string) => handleBindSessionProject(activeSession.id, pid)
       : undefined
-  const previewKey = activeTab === 'bots' ? `bot:${selectedBotId ?? ''}` : `${panelHostId}:${toolSession ?? 'new'}:${activeProjectIdForPanel ?? ''}`
+  const previewKey = activeTab === 'bots' ? `bot:${selectedBotId ?? ''}` : activeTab === 'schedules' ? `schedule:${botPreviewHostId}` : `${panelHostId}:${toolSession ?? 'new'}:${activeProjectIdForPanel ?? ''}`
   previewKeyRef.current = previewKey
   // A streaming session is replaced many times a second: keep the list's identity until it changes.
   const sessionArtifacts = activeTab === 'session' ? activeSession?.artifacts : undefined
@@ -2728,22 +2985,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
     return target ? [{ ...a, target }] : []
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [artifactsStamp, panelCeiling])
+  // New publications appear in the conversation. Leave the user's panel and file selection alone.
   const previewTarget = previewTargets[previewKey] ?? panelArtifacts[0]?.target ?? null
-  // Show what the agent just published. A tool the user is watching, or a panel they closed on
-  // this artifact before, is left alone; the rail dot still points to it.
-  useEffect(() => {
-    if (!toolSession) return
-    const seenKey = `${panelHostId}:${toolSession}`
-    const seen = seenArtifactsRef.current.get(seenKey)
-    const latest = panelArtifacts[0]
-    seenArtifactsRef.current.set(seenKey, latest?.updatedAt ?? 0)
-    if (seen === undefined || !latest || latest.updatedAt <= seen) return
-    setPreviewTarget(latest.target)
-    if (latest.createdAt !== latest.updatedAt || compactPanel) return
-    if (!sidePanelOpen || ['files', 'changes', 'preview'].includes(sidePanelTab)) openSidePanel('preview')
-    // Only a new publish may move the panel, never the user's own clicks.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panelHostId, toolSession, panelArtifacts])
   useEffect(() => {
     if (activeTab !== 'bots') setBotPreviewHostId('local')
   }, [activeTab])
@@ -2918,6 +3161,8 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           onOpenFeedback={() => openFeedback({ kind: 'bug' })}
           onOpenOnboarding={() => setOnboardingOpen(true)}
           agentUpdatesCount={acpAgents.filter((a) => a.installed && a.supportsAutoUpdate && a.updateAvailable).length}
+          scheduleActiveCount={scheduleActiveCount}
+          scheduleAttentionCount={scheduleAttentionCount}
           todayTokens={todayTokens}
           onlinePeerCount={onlinePeerCount}
           projects={workbenchProjects}
@@ -2960,9 +3205,15 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                   ? remotePeers.find((p) => p.hostId === activeSessionHostId) ?? null
                   : null
               }
+              remotePeers={remotePeers}
               running={activeSessionRunning}
               telemetry={sessionTelemetry}
+              memoryOpenSignal={memoryPopoverSeq}
               onOpenUsage={() => navigate('usage')}
+              onOpenDiagnostics={() => {
+                setSettingsStart({ hostId: 'local', section: 'updates' })
+                setSettingsModalOpen(true)
+              }}
               onCopyText={(txt, label) => void copyText(txt, label, pushToast)}
               onCompactContext={activeSessionHostId === 'local' ? handleCompactContext : undefined}
               compacting={compactingContext}
@@ -3097,20 +3348,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                     onPickProjectFolder={isRemote ? undefined : handlePickAndAddProject}
                     onDeleteProject={isRemote ? undefined : handleRemoveWorkbenchProject}
                     onPreviewFile={handlePreviewFile}
-                    onOpenUrl={(url) => {
-                      if (localTools) {
-                        openSidePanel('browser')
-                        void rpc('workspace.browser', {
-                          projectId: activeProjectIdForPanel,
-                          sessionId: toolSession,
-                          action: 'navigate',
-                          url,
-                          newTab: true,
-                        }).catch(() => void openExternalUrl(url))
-                      } else {
-                        void openExternalUrl(url)
-                      }
-                    }}
                   />
                 )
               })()}
@@ -3126,6 +3363,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                   <SessionView
                     key={activeSessionHostId}
                     session={activeSession}
+                    artifacts={panelArtifacts}
                     onOpenPanel={openSidePanel}
                     allSessions={sessList}
                     runningSessionIds={sessRunningSet}
@@ -3189,20 +3427,6 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
                       }
                     } : undefined}
                     onPreviewFile={handlePreviewFile}
-                    onOpenUrl={(url) => {
-                      if (localTools) {
-                        openSidePanel('browser')
-                        void rpc('workspace.browser', {
-                          projectId: activeProjectIdForPanel,
-                          sessionId: toolSession,
-                          action: 'navigate',
-                          url,
-                          newTab: true,
-                        }).catch(() => void openExternalUrl(url))
-                      } else {
-                        void openExternalUrl(url)
-                      }
-                    }}
                     onRefreshAgents={(discover) =>
                       isRemote ? refreshPeerAgents(activeSessionHostId, true, discover) : refreshAcpAgents(true, discover)
                     }
@@ -3243,6 +3467,27 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
 
               {activeTab === 'artifacts' && (
                 <ArtifactsView onOpenSession={(sid) => void handleSelectAcpSession(sid)} onToast={pushToast} />
+              )}
+
+              {activeTab === 'schedules' && (
+                <SchedulesView
+                  agents={acpAgents}
+                  projects={workbenchProjects}
+                  peers={remotePeers}
+                  snapshots={schedulesByHost}
+                  onSnapshotsChange={setSchedulesByHost}
+                  initialSelectedKey={recentScheduleKey}
+                  onOpenSession={(hid, sid) => {
+                    if (hid === 'local') void handleSelectAcpSession(sid)
+                    else void handleSelectPeerSession(hid, sid)
+                  }}
+                  onOpenFilePreview={(path, hostId = 'local', sessionId) => {
+                    setBotPreviewHostId(hostId)
+                    handlePreviewFile(path, sessionId)
+                  }}
+                  onRequestConfirm={setConfirmReq}
+                  onToast={pushToast}
+                />
               )}
 
               {activeTab === 'marketplace' && (
@@ -3337,7 +3582,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
               terminalFocusSeq={terminalFocus && terminalFocus.sessionId === toolSession ? terminalFocus.seq : 0}
               activeTab={effectivePanelTab}
               onChangeTab={setSidePanelTab}
-              previewOnly={activeTab === 'bots'}
+              previewOnly={activeTab === 'bots' || activeTab === 'schedules'}
               onClose={() => setSidePanelOpen(false)}
               activeProjectId={activeProjectIdForPanel}
               inspectorFileRequest={inspectorFileRequest}
@@ -3450,6 +3695,7 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
           desktops={remotePeers.filter((p) => p.online && !p.revoked && hasDesktop(p)).map((p) => ({ name: p.name, onRun: () => setDesktopHost({ hostId: p.hostId, name: p.name, platform: p.platform }) }))}
           onSelectTab={navigate}
           onNewSession={openNewSessionStage}
+          onOpenMemory={() => setMemoryPopoverSeq((n) => n + 1)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onOpenOnboarding={() => setOnboardingOpen(true)}
           onSelectAgentModel={(agentId, modelId) => {
@@ -3486,6 +3732,30 @@ export function App({ updated = null }: { updated?: { fromVersion: string; tasks
         busy={confirmBusy}
         onClose={() => setConfirmReq(null)}
         onAccept={() => void handleConfirmAccept()}
+      />
+
+      <ProviderDeepLinkModal
+        preview={deepLinkQueue[0]?.preview ?? null}
+        initialHostId={deepLinkQueue[0]?.initialHostId ?? 'local'}
+        queueCount={deepLinkQueue.length}
+        peers={remotePeers}
+        onClose={() => setDeepLinkQueue((prev) => prev.slice(1))}
+        onCommitted={({ agentId, hostId, hostName, name, applied }) => {
+          setDeepLinkQueue((prev) => prev.slice(1))
+          if (applied) {
+            if (hostId === 'local') void refreshAcpAgents(true)
+            else void refreshPeerAgents(hostId, true)
+          }
+          const agentLabel = acpAgents.find((a) => a.id === agentId)?.name || agentId
+          const prefix = hostId === 'local' ? '' : `${hostName} · `
+          pushToast(
+            'success',
+            applied
+              ? t(`${prefix}${agentLabel} 已导入并切换到 ${name}`, `${prefix}${agentLabel} imported and switched to ${name}`)
+              : t(`${prefix}已保存 ${agentLabel} 供应商「${name}」`, `${prefix}Saved ${agentLabel} provider "${name}"`),
+          )
+        }}
+        onToast={pushToast}
       />
 
       <MobilePairingPrompt onToast={pushToast} />

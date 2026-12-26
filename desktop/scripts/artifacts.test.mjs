@@ -9,7 +9,9 @@ import { isArtifactCall, MAX_ARTIFACTS, sanitizeArtifacts } from '../bridge/arti
 import { DashboardStore } from '../bridge/dashboard-store.mjs'
 import { invalidatePreviewFileCache, listPreviewableFiles, readPreviewFilePayload } from '../bridge/file-preview.mjs'
 import { WorkbenchManager } from '../bridge/workbench-manager.mjs'
-import { artifactTarget } from '../src/lib/file-preview-utils.ts'
+import { artifactTarget, extractPreviewableFilesFromText, isImageFile, uniqueFileTargets } from '../src/lib/file-preview-utils.ts'
+import { tokenizeInlineMarkdown } from '../src/lib/markdown-inline.ts'
+import { indexTurnArtifacts, publishedFile } from '../src/lib/session-artifacts.ts'
 
 async function setup(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hsocial-artifacts-')))
@@ -40,6 +42,70 @@ async function setup(t) {
   }
   return { root, manager, project, other, host, store, events, open }
 }
+
+test('Generating an artifact is live only, scoped to one run, and stops on publish or cancellation', async (t) => {
+  const { root, project, host, events, open } = await setup(t)
+  const { session, call } = open(project.id)
+  const other = open(project.id)
+  const last = () => events.filter((e) => e.channel === 'acp:session' && e.sessionId === session.id).at(-1).session
+  await call({ action: 'list' })
+  assert.equal(host.getSanitizedSession(session.id).artifactPending, undefined)
+  await call({ action: 'guide' })
+  assert.equal(last().artifactPending, true)
+  assert.equal(host.getSanitizedSession(session.id).artifactPending, true)
+  assert.equal(host.getSanitizedSession(other.session.id).artifactPending, undefined)
+  assert.equal('artifactPending' in session, false)
+  // A corrected publish within the same run should still finish the open loading card.
+  await assert.rejects(call({ action: 'publish', path: 'exports/a.svg' }), /不存在/)
+  writeFileSync(join(root, 'a/exports/a.svg'), '<svg/>')
+  await call({ action: 'publish', path: 'exports/a.svg' })
+  assert.equal(last().artifactPending, undefined)
+  assert.equal(last().artifacts[0].kind, 'svg')
+  assert.deepEqual(await call({ action: 'begin' }), { generating: true })
+  assert.equal(last().artifactPending, true)
+  host.activeRuns.get(session.id).cancelled = true
+  assert.equal(host.getSanitizedSession(session.id).artifactPending, undefined)
+  await assert.rejects(call({ action: 'begin' }), /已结束/)
+  host.activeRuns.set(session.id, { turnId: 'two', permissionMode: 'confirm_writes' })
+  assert.equal(host.getSanitizedSession(session.id).artifactPending, undefined)
+})
+
+test('Chat cards stay with their own turns and respect the device-specific preview target', () => {
+  const user = (at) => ({ kind: 'single', entry: { kind: 'user', at: new Date(at).toISOString() } })
+  const file = { id: 'art_page', projectId: 'prj_app', relPath: 'exports/board.html', createdAt: 120, updatedAt: 350 }
+  const page = { ...file, target: artifactTarget(file, 's', false) }
+  const cover = { id: 'art_cover', relPath: 'exports/cover.png', createdAt: 310, updatedAt: 310 }
+  const older = { ...file, createdAt: 5, updatedAt: 8 }
+  const turns = indexTurnArtifacts([user(100), { kind: 'steps' }, user(200), user(300), { kind: 'steps' }], [page, cover, older])
+  assert.deepEqual(turns.map(({ end }) => end), [1, 1, 2, 4, 4])
+  assert.deepEqual(turns[1].files, [page])
+  assert.deepEqual(turns[2].files, [])
+  assert.deepEqual(turns[4].files, [cover, page])
+  assert.deepEqual(indexTurnArtifacts([], [page]), [])
+  const project = { id: 'prj_app', path: 'C:\\site' }
+  for (const path of ['exports/board.html', 'C:\\site\\exports\\board.html', page.target]) {
+    assert.equal(publishedFile(path, [page], project, 's')?.target, 'project-exports/prj_app/board.html')
+  }
+  assert.equal(publishedFile('exports/board.html', [page], { id: 'prj_other' }, 's'), undefined)
+  assert.deepEqual(uniqueFileTargets(['C:\\site\\exports\\board.html'], project, 's', [file.relPath]), [])
+})
+
+test('Local Markdown image paths render once, without fetching code samples or external resources', () => {
+  const md = '![效果图](exports/封面%201.PNG)'
+  assert.deepEqual(extractPreviewableFilesFromText(`${md} 和 \`exports/封面 1.PNG\``), ['exports/封面 1.PNG'])
+  const [node] = tokenizeInlineMarkdown(md)
+  assert.equal(node.isFile, true)
+  assert.equal(node.label, '效果图')
+  assert.equal(node.href, 'exports/封面 1.PNG')
+  assert.ok(isImageFile(node.href))
+  assert.ok(isImageFile('图.svg'))
+  assert.ok(!isImageFile('x.png.html'))
+  assert.deepEqual(extractPreviewableFilesFromText('```md\n![fake](exports/sample.jpg)\n```\n`exports/actual.webp`\n```\nwrong.png'), ['exports/actual.webp'])
+  for (const input of ['![x](https://example.org/pixel.png)', '![x](../secret.png)', '![x](file://server/a.jpg)']) {
+    assert.deepEqual(extractPreviewableFilesFromText(input), [])
+    assert.notEqual(tokenizeInlineMarkdown(input)[0]?.isFile, true)
+  }
+})
 
 test('Publishing records the file on its own conversation, and publishing it again updates that record', async (t) => {
   const { root, project, host, store, events, manager, open } = await setup(t)

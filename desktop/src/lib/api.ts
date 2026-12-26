@@ -171,13 +171,46 @@ export function subscribeEvents(handler: (event: BridgePushEvent) => void, onErr
   return () => es.close()
 }
 
-export function openExternalUrl(url: string): void {
-  if (!url || !/^https?:\/\//i.test(url)) return
-  if (isTauri()) {
-    void invoke('open_external', { url }).catch(() => console.warn('无法打开外部链接'))
-    return
+export const EXTERNAL_OPEN_FAILED = 'hsocial:external-open-failed'
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (!url || !/^https?:\/\//i.test(url)) return false
+  try {
+    const target = new URL(url)
+    if (isTauri()) {
+      if (await invoke<boolean>('open_external', { url: target.href })) return true
+    } else {
+      // Reserve the tab during the click. A direct noopener open returns null even on success.
+      const tab = window.open('about:blank', '_blank')
+      if (tab) {
+        tab.opener = null
+        const policy = tab.document.createElement('meta')
+        policy.name = 'referrer'
+        policy.content = 'no-referrer'
+        tab.document.head.appendChild(policy)
+        tab.location.replace(target.href)
+        return true
+      }
+    }
+  } catch {
+    // Browser errors can contain the full URL, including private query parameters.
   }
-  window.open(url, '_blank', 'noopener,noreferrer')
+  window.dispatchEvent(new Event(EXTERNAL_OPEN_FAILED))
+  return false
+}
+
+// Both actions need the original click in webviews. A pending clipboard
+// permission prompt must not block navigation or consume the popup gesture.
+export function openIssueDraft(webUrl: string, body: string) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(body)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return { copied: copy(), opened: openExternalUrl(webUrl) }
 }
 
 export async function pickLocalPath(options: {
@@ -358,4 +391,69 @@ export async function exportDatasetFull(
     } catch {}
   }
   downloadDatasetFile(dataset.title, items, format)
+}
+
+export interface DeepLinkPreview {
+  ticketId: string
+  scheme: 'hsocial' | 'ccswitch' | 'hrouter'
+  agentId: string
+  name: string
+  base: string
+  alternateEndpoints: string[]
+  keyTail: string
+  keyField?: 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY'
+  protocol?: 'anthropic' | 'openai'
+  models: string | { sonnet: string; opus: string; haiku: string }
+  web: string
+  note: string
+  icon: string
+  sourceHost: string
+  sourceOrigin: string
+  file: string
+  duplicate: { id: string; name: string; active?: boolean } | null
+  existingByHost: { id: string; name: string; keyTail: string; active?: boolean } | null
+  ignoredFields: string[]
+}
+
+export type DeepLinkNotice =
+  | { id: number; kind: 'preview'; preview: DeepLinkPreview }
+  | { id: number; kind: 'error'; message: string }
+
+export const DEEPLINK_PREVIEW_WINDOW_EVENT = 'workbench:deeplink-preview'
+
+export function dispatchDeepLinkPreview(preview: DeepLinkPreview, initialHostId = 'local'): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(DEEPLINK_PREVIEW_WINDOW_EVENT, { detail: { preview, initialHostId } }))
+}
+
+export function subscribeDeepLinks(handler: (notice: DeepLinkNotice) => void): () => void {
+  if (!isTauri()) return () => {}
+  let active = true
+  let unlisten: (() => void) | null = null
+  const seen = new Set<number>()
+  const deliver = (notice: DeepLinkNotice) => {
+    if (!active || !notice || typeof notice.id !== 'number' || seen.has(notice.id)) return
+    seen.add(notice.id)
+    void invoke('ack_deeplink_notice', { id: notice.id }).catch(() => {})
+    handler(notice)
+  }
+  // Register live listener first, then drain all unacknowledged notices so cold starts and reloads never drop links.
+  void listen<DeepLinkNotice>('hsocial:deeplink', (ev) => {
+    if (ev.payload) deliver(ev.payload)
+  })
+    .then(async (fn) => {
+      if (!active) {
+        fn()
+        return
+      }
+      unlisten = fn
+      const queued = await invoke<DeepLinkNotice[]>('drain_pending_deeplinks').catch(() => [])
+      if (!active || !Array.isArray(queued)) return
+      for (const item of queued) deliver(item)
+    })
+    .catch(() => {})
+  return () => {
+    active = false
+    void Promise.resolve(unlisten?.()).catch(() => {})
+  }
 }

@@ -30,7 +30,7 @@ export type IslandItem = ItemBase &
         choice?: { questionId: string; fieldId: string; options: { value: string | boolean; label: string }[] }
         secret: boolean
       }
-    | { kind: 'reply' | 'error' | 'done'; text: string }
+    | { kind: 'reply' | 'error' | 'done'; text: string; isSchedule?: boolean; tab?: 'schedules'; scheduleKey?: string }
     | { kind: 'drive'; window: string; held: boolean; silent?: boolean }
   )
 
@@ -53,6 +53,9 @@ export interface IslandRun {
   /** Unknown when the session was already running before the app started. */
   startedAt: number | null
   plan?: IslandRunPlan | null
+  isSchedule?: boolean
+  tab?: 'schedules'
+  scheduleKey?: string
 }
 
 export interface IslandPayload {
@@ -69,7 +72,7 @@ export type IslandAction =
   | { type: 'allow' | 'reject'; item: IslandItem }
   | { type: 'answer'; item: IslandItem; value: string | boolean }
   | { type: 'take' | 'release' | 'stop'; item: IslandItem }
-  | { type: 'focus'; sessionId: string; hostId: string; id?: string; focusMain: true }
+  | { type: 'focus'; sessionId: string; hostId: string; id?: string; tab?: 'schedules'; scheduleKey?: string; focusMain: true }
 
 const ORDER: IslandKind[] = ['approval', 'question', 'reply', 'drive', 'error', 'done']
 /** Counted in "N waiting", same as the sidebar's list. */

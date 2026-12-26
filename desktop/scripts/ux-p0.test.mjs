@@ -213,6 +213,12 @@ test('needs list spans devices, and the island turns rows into cards in priority
   assert.deepEqual(cards.map((c) => c.kind), ['question', 'reply', 'error'])
   assert.equal(cards[2].text, '额度用完')
   assert.equal(waitingCount([...cards, { ...cards[1], kind: 'done' }]), 3)
+
+  const schedErr = { id: 'sched:1', sessionId: '', hostId: 'local', agentId: 'schedule', agentName: '定时任务', where: '探活 · 本机', kind: 'error', text: '连续失败已熔断', isSchedule: true, tab: 'schedules', scheduleKey: 'local:sch_1' }
+  const schedDone = { id: 'sched:2', sessionId: '', hostId: 'local', agentId: 'schedule', agentName: '定时任务', where: '日报 · 本机', kind: 'done', text: '已完成', isSchedule: true, tab: 'schedules', scheduleKey: 'local:sch_2' }
+  const ordered = sortIslandItems([schedDone, schedErr])
+  assert.deepEqual(ordered.map((c) => c.id), ['sched:1', 'sched:2'])
+  assert.equal(waitingCount(ordered), 1)
 })
 
 test('Only shell blocks of this system get a Run button, and pasted sessions run just what was typed', () => {

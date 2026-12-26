@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BrowserManager, systemChromeCandidates } from '../../dist/browser/manager.js'
 import { keyEvent, META, parseShortcut } from '../bridge/browser-input.mjs'
-import { WorkspaceBrowser } from '../bridge/workspace-browser.mjs'
+import { extractManagedProfileFromArgs, isHeadlessEnvironment, reapOrphanedWorkspaceBrowsers, WorkspaceBrowser } from '../bridge/workspace-browser.mjs'
 
 const skip = !systemChromeCandidates().some(existsSync)
 
@@ -32,7 +32,7 @@ const PAGES = {
     <p id=c style="position:absolute;left:600px;top:0">0</p><script>let i=0;(function f(){c.textContent=i++;requestAnimationFrame(f)})()</script>`,
 }
 
-async function setup(t, { full = true } = {}) {
+async function setup(t, { full = true, browserMode = 'managed', headlessOnly = true, probeDesktop = null } = {}) {
   const previous = process.env.HSOCIAL_HOME
   const home = mkdtempSync(join(tmpdir(), 'hsocial-browser-'))
   process.env.HSOCIAL_HOME = home
@@ -43,7 +43,7 @@ async function setup(t, { full = true } = {}) {
   })
   http.listen(0, '127.0.0.1')
   await once(http, 'listening')
-  const browser = new WorkspaceBrowser()
+  const browser = new WorkspaceBrowser([], { browserMode, headlessOnly, probeDesktop })
   browser.waitMs = 300
   const state = { run: {}, asked: [], allow: true }
   const base = {
@@ -283,7 +283,7 @@ test('The live picture is fast, and pointer, keys, dropdowns and dragging reach 
 })
 
 test("In the user's own Chrome the agent sees only shared tabs and its own, and leaves the rest alone", { skip }, async (t) => {
-  const { agent, user, url, browser } = await setup(t)
+  const { agent, user, url, browser } = await setup(t, { headlessOnly: false })
   // A separate Chrome stands in for the user's.
   const theirs = new BrowserManager('', false)
   await theirs.launch({ sessionId: 'theirs', profile: 'theirs', headless: true })
@@ -313,4 +313,211 @@ test("In the user's own Chrome the agent sees only shared tabs and its own, and 
   const left = async () => (await session.cdp.send('Target.getTargets')).targetInfos.filter((x) => x.type === 'page').map((x) => new URL(x.url).pathname).sort()
   await until(async () => (await left()).length <= 2)
   assert.deepEqual(await left(), ['/cover', '/two'], 'their tabs are still open')
+})
+
+test('reapOrphanedWorkspaceBrowsers reaps dead-owner headless workspace browsers and preserves live/user browsers', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'hsocial-reap-test-'))
+  try {
+    const root = join(home, 'browser-profiles')
+    mkdirSync(join(root, 'dev-dead-orphan'), { recursive: true })
+    mkdirSync(join(root, 'dev-legacy-no-marker'), { recursive: true })
+    mkdirSync(join(root, 'dev-stale-empty'), { recursive: true })
+    mkdirSync(join(root, 'dev-visible'), { recursive: true })
+    mkdirSync(join(root, 'dev-live-other'), { recursive: true })
+    mkdirSync(join(root, 'ws-default'), { recursive: true })
+    mkdirSync(join(root, 'acct-xhs-1'), { recursive: true })
+
+    writeFileSync(join(root, 'dev-dead-orphan', 'hsocial-owner.json'), JSON.stringify({ ownerPid: 999991 }))
+    writeFileSync(join(root, 'dev-live-other', 'hsocial-owner.json'), JSON.stringify({ ownerPid: 424242 }))
+    writeFileSync(join(root, 'ws-default', 'hsocial-owner.json'), JSON.stringify({ ownerPid: 999992 }))
+
+    const killedSignals = []
+    const removed = []
+    const result = await reapOrphanedWorkspaceBrowsers({
+      homeDir: home,
+      currentPid: 10001,
+      waitMs: 1,
+      isAlive: (pid) => pid === 424242 || pid === 2001,
+      listProcesses: async () => [
+        // Should be killed: dead owner
+        { pid: 2001, args: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=${root}/dev-dead-orphan about:blank` },
+        // Should be ignored: Chrome renderer helper
+        { pid: 2002, args: `/Applications/Google Chrome.app/Contents/Frameworks/Helper --type=renderer --headless=new --user-data-dir=${root}/dev-dead-orphan` },
+        // Should be killed: legacy orphan without marker
+        { pid: 2003, args: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=${root}/dev-legacy-no-marker about:blank` },
+        // Should be killed: dead owner on ws-default (process killed, persistent dir NOT removed)
+        { pid: 2004, args: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=${root}/ws-default about:blank` },
+        // Should be preserved: owned by another live hsocial process
+        { pid: 2005, args: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=${root}/dev-live-other about:blank` },
+        // Should be preserved: user's normal visible Chrome
+        { pid: 2006, args: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --restart' },
+        // Should be preserved: non-headless account profile
+        { pid: 2007, args: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${root}/acct-xhs-1` },
+        { pid: 2009, args: `chrome --user-data-dir=${root}/dev-visible` },
+        // Should be preserved: external headless browser outside hsocial
+        { pid: 2008, args: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/tmp/test_chrome_sw' },
+      ],
+      killProcess: (pid, sig) => killedSignals.push({ pid, sig }),
+      removeDir: async (dir) => {
+        removed.push(dir)
+        rmSync(dir, { recursive: true, force: true })
+      },
+    })
+
+    assert.deepEqual(
+      result.killed.map((x) => x.pid).sort((a, b) => a - b),
+      [2001, 2003, 2004],
+    )
+    assert.ok(killedSignals.some((k) => k.pid === 2001 && k.sig === 'SIGTERM'))
+    assert.ok(killedSignals.some((k) => k.pid === 2001 && k.sig === 'SIGKILL'), 'escalates stubborn PID to SIGKILL')
+    assert.ok(!killedSignals.some((k) => [2002, 2005, 2006, 2007, 2008].includes(k.pid)))
+    assert.deepEqual(
+      result.removedDirs.sort(),
+      ['dev-dead-orphan', 'dev-legacy-no-marker', 'dev-stale-empty'],
+    )
+    assert.ok(existsSync(join(root, 'ws-default')), 'persistent ws-* profile must be kept')
+    assert.ok(existsSync(join(root, 'dev-live-other')), 'live-owner dev-* profile must be kept')
+    assert.ok(existsSync(join(root, 'acct-xhs-1')), 'account profile must be kept')
+    assert.equal(removed.length, 3)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('extractManagedProfileFromArgs handles Windows backslashes, drive-letter casing, and quoted paths with spaces', () => {
+  const prefixes = ['C:\\Users\\Alice Smith\\.hsocial\\browser-profiles']
+  assert.equal(
+    extractManagedProfileFromArgs(
+      '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --headless=new "--user-data-dir=c:\\users\\alice smith\\.hsocial\\browser-profiles\\dev-win-1" about:blank',
+      prefixes,
+      true,
+    ),
+    'dev-win-1',
+  )
+  assert.equal(
+    extractManagedProfileFromArgs(
+      'chrome.exe --headless=new --user-data-dir="C:\\Users\\Alice Smith\\.hsocial\\browser-profiles\\ws-default" about:blank',
+      prefixes,
+      true,
+    ),
+    'ws-default',
+  )
+  assert.equal(
+    extractManagedProfileFromArgs(
+      'chrome.exe --headless=new "--user-data-dir=C:\\Users\\Alice Smith\\.hsocial\\browser-profiles\\acct-xhs-1" about:blank',
+      prefixes,
+      true,
+    ),
+    null,
+  )
+  assert.equal(
+    extractManagedProfileFromArgs(
+      'chrome.exe --headless=new "--user-data-dir=C:\\Temp\\other-profile\\dev-win-1" about:blank',
+      prefixes,
+      true,
+    ),
+    null,
+  )
+})
+
+test('isHeadlessEnvironment detects cloud/headless Linux vs desktop Mac/Win/GUI Linux and HSOCIAL_HEADLESS override', () => {
+  assert.equal(isHeadlessEnvironment('darwin', {}), false)
+  assert.equal(isHeadlessEnvironment('win32', {}), false)
+  assert.equal(isHeadlessEnvironment('linux', {}), true)
+  assert.equal(isHeadlessEnvironment('linux', { DISPLAY: ':0' }), false)
+  assert.equal(isHeadlessEnvironment('linux', { WAYLAND_DISPLAY: 'wayland-0' }), false)
+  assert.equal(isHeadlessEnvironment('darwin', { HSOCIAL_HEADLESS: '1' }), true)
+  assert.equal(isHeadlessEnvironment('linux', { HSOCIAL_HEADLESS: '0' }), true)
+})
+
+test('Only headless hosts launch a hidden workspace browser, including explicit profiles and agent fallback', async (t) => {
+  const launches = []
+  t.mock.method(BrowserManager.prototype, 'connect', async () => { throw new Error('unexpected desktop connection') })
+  t.mock.method(BrowserManager.prototype, 'launch', async (options) => {
+    launches.push(options.headless)
+    throw new Error('launch observed')
+  })
+  const desktop = await setup(t, {
+    browserMode: 'auto', headlessOnly: false, probeDesktop: async () => { throw new Error('offline') },
+  })
+  await assert.rejects(desktop.user('navigate', { url: desktop.url }), /launch observed/)
+  await assert.rejects(desktop.user('navigate', { url: desktop.url, profile: 'ephemeral' }), /launch observed/)
+  await assert.rejects(desktop.agent('navigate', { url: desktop.url }), /launch observed/)
+  const cloud = await setup(t, { browserMode: 'desktop', headlessOnly: true })
+  await assert.rejects(cloud.agent('navigate', { url: cloud.url }), /launch observed/)
+  await assert.rejects(cloud.user('connectDesktop'), /无桌面/)
+  assert.deepEqual(launches, [false, false, false, true])
+})
+
+test('Auto mode shares desktop Chrome, preserves personal tabs and isolates fallback profiles', { skip }, async (t) => {
+  // 1) Cloud / headless Linux: never probes desktop browser, always launches managed headless directly
+  let cloudProbeCalls = 0
+  const cloud = await setup(t, {
+    browserMode: 'auto',
+    headlessOnly: true,
+    probeDesktop: async () => { cloudProbeCalls++; return { wsUrl: 'ws://127.0.0.1:1/devtools/browser/x', userDataDir: '' } },
+  })
+  const cloudOut = await cloud.agent('navigate', { url: `${cloud.url}/two` })
+  assert.equal(cloudOut.title, 'Two')
+  assert.equal(cloudProbeCalls, 0, 'cloud/headless Linux must never probe desktop Chrome')
+  assert.equal([...cloud.browser.pages.values()][0].mode, 'persistent')
+
+  // 2) Simulate a desktop without remote debugging. Run the fixture itself headless for CI.
+  const fixtureLaunch = BrowserManager.prototype.launch
+  const mock = t.mock.method(BrowserManager.prototype, 'launch', function (opts) {
+    assert.equal(opts.headless, false)
+    return fixtureLaunch.call(this, { ...opts, headless: true })
+  })
+  let unavailableProbes = 0
+  const fallback = await setup(t, {
+    browserMode: 'auto',
+    headlessOnly: false,
+    probeDesktop: async () => { unavailableProbes++; throw new Error('remote debugging off') },
+  })
+  const fallbackState = await fallback.user('navigate', { url: `${fallback.url}/two` })
+  assert.equal(fallbackState.mode, 'persistent')
+  assert.ok(unavailableProbes >= 1, 'should probe desktop browser before falling back')
+  mock.mock.restore()
+
+  // 3) Desktop OS with real Chrome reachable: auto mode shares it without spawning headless Chrome
+  const theirs = new BrowserManager('', false)
+  await theirs.launch({ sessionId: 'auto-real', profile: 'auto-real', headless: true })
+  t.after(() => theirs.closeAll())
+  const session = theirs.getSession('auto-real')
+  await session.cdp.send('Page.navigate', { url: `${cloud.url}/cover` }, { sessionId: session.cdp_session_id })
+  await sleep(250)
+
+  const realConnect = BrowserManager.prototype.connect
+  const realLaunch = BrowserManager.prototype.launch
+  let managedLaunches = 0
+  t.after(() => {
+    BrowserManager.prototype.connect = realConnect
+    BrowserManager.prototype.launch = realLaunch
+  })
+  BrowserManager.prototype.connect = function (o) {
+    return realConnect.call(this, { sessionId: o.sessionId, cdpUrl: session.cdp_url, newTab: false })
+  }
+  BrowserManager.prototype.launch = function (o) {
+    managedLaunches++
+    return realLaunch.call(this, o)
+  }
+
+  const shared = await setup(t, {
+    browserMode: 'auto',
+    headlessOnly: false,
+    probeDesktop: async (ch) => (ch === 'stable' ? { wsUrl: session.cdp_url, userDataDir: '' } : Promise.reject(new Error('nope'))),
+  })
+  const agentOut = await shared.agent('navigate', { url: `${shared.url}/two` })
+  assert.equal(agentOut.title, 'Two')
+  assert.equal(managedLaunches, 0, 'auto mode must not spawn a headless browser when real Chrome is reachable')
+  assert.equal([...shared.browser.pages.values()][0].mode, 'desktop')
+  // Agent only sees its own newly opened tab, never the user's pre-existing /cover tab
+  assert.deepEqual((await shared.agent('tabs')).tabs.map((x) => x.title), ['Two'])
+  await shared.agent('close')
+  const remaining = async () =>
+    (await session.cdp.send('Target.getTargets')).targetInfos
+      .filter((x) => x.type === 'page')
+      .map((x) => new URL(x.url).pathname)
+  await until(async () => (await remaining()).length === 1)
+  assert.deepEqual(await remaining(), ['/cover'], 'user pre-existing tab remains untouched after agent closes its tab')
 })

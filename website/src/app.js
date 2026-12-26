@@ -20,6 +20,44 @@
     }
   };
 
+  const hostOf = (raw) => {
+    try {
+      return new URL(String(raw || '')).hostname.replace(/^www\./, '');
+    } catch {
+      return '';
+    }
+  };
+
+  const formatBytes = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+    if (v >= 1024) return `${Math.round(v / 1024)} KB`;
+    return `${v} B`;
+  };
+
+  const formatDate = (raw) => {
+    if (!raw) return '';
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num > 1e12 ? num : num * 1000;
+      const dt = new Date(ms);
+      return Number.isNaN(dt.getTime()) ? '' : dt.toISOString().slice(0, 10);
+    }
+    const dt = new Date(String(raw));
+    return Number.isNaN(dt.getTime()) ? String(raw).slice(0, 10) : dt.toISOString().slice(0, 10);
+  };
+
+  const isOfficialItem = (it) => {
+    if (!it || typeof it !== 'object') return false;
+    const origin = String(it.origin || '').trim().toLowerCase();
+    if (origin === 'hsocial' || origin === 'first_party' || origin === 'first-party') return true;
+    if (origin === 'vendor' || origin === 'third_party' || origin === 'third-party' || origin === 'local') return false;
+    const a = String(it.author || '').trim();
+    const ea = String(it.enAuthor || '').trim();
+    return /^hsocial(?:\s|$|官方|official|[-_])/i.test(a) || /^hsocial(?:\s|$|官方|official|[-_])/i.test(ea);
+  };
+
   // Preserve campaign attribution (?s=x / ?src=v2ex / ?utm_source=...) in sessionStorage (zero cookies)
   const campaignSrc = (() => {
     const clean = (v) =>
@@ -92,13 +130,21 @@
     return navigator.language && !navigator.language.toLowerCase().startsWith('zh') ? 'en' : 'zh';
   })();
 
+  const initialOfficialMarketplace = (Array.isArray(DATA.defaultMarketplace) ? DATA.defaultMarketplace : []).filter(isOfficialItem);
+  const initialLoadedPlugins = Object.fromEntries(initialOfficialMarketplace.map((it) => [it.id, true]));
+
   const state = {
     version: DATA.version || '0.7.4',
+    releaseDate: '',
     repo: DATA.repo || 'honestTai/hsocial',
+    github: DATA.github || {},
     sponsorEmail: DATA.sponsorEmail || 'sponsor@hsocial.app',
+    sponsorTeaser: '',
     sponsors: Array.isArray(DATA.defaultSponsors) ? DATA.defaultSponsors.slice() : [],
+    sponsorsHydrated: false,
     announcement: { enabled: false, text: '' },
-    marketplace: Array.isArray(DATA.defaultMarketplace) ? DATA.defaultMarketplace.slice() : [],
+    marketplace: initialOfficialMarketplace,
+    marketplaceHydrated: false,
     changelog: Array.isArray(DATA.defaultChangelog) ? DATA.defaultChangelog.slice() : [],
     artifacts: {},
     rdLive: true,
@@ -108,7 +154,7 @@
     remoteTopo: 0,
     mktFilter: 'all',
     mktQuery: '',
-    loadedPlugins: { x: true, youtube: true },
+    loadedPlugins: initialLoadedPlugins,
     secTier: 1,
     dlTab: 'cli',
     clFilter: 'all',
@@ -143,12 +189,124 @@
   }
 
   function renderSponsorsBanner() {
-    const sp = state.sponsors[0] || DATA.defaultSponsors?.[0];
-    if (!sp) return;
-    const desc = isEn() ? sp.enTagline || sp.tagline : sp.tagline;
-    const label = isEn() ? `Premier Partner · ${sp.name}` : `首席生态伙伴 · ${sp.name}`;
-    $$('[data-i18n="home.partnerLabel"]').forEach((el) => { el.textContent = label; });
-    $$('[data-i18n="home.partnerDesc"]').forEach((el) => { el.textContent = desc; });
+    const sponsors = Array.isArray(state.sponsors) ? state.sponsors : [];
+    const applyTxt = t().sponsors?.applyCta || (isEn() ? 'Apply Online' : '提交赞助意向');
+
+    const renderRow = (sp, dark) => {
+      const name = sp.name || 'Partner';
+      const defaultBadge =
+        sp.tier === 'platinum'
+          ? isEn() ? 'Premier Partner' : '首席生态伙伴'
+          : sp.tier === 'personal'
+            ? isEn() ? 'Community Backer' : '社区个人赞助'
+            : isEn() ? 'Ecosystem Partner' : '生态合作伙伴';
+      const badge = isEn() ? sp.enBadge || defaultBadge : sp.badge || defaultBadge;
+      const desc = isEn() ? sp.enTagline || sp.tagline || '' : sp.tagline || sp.enTagline || '';
+      const siteHref = safeUrl(sp.websiteUrl);
+      const host = hostOf(siteHref) || (isEn() ? 'Visit Site' : '访问官网');
+      const logoSrc = safeUrl(sp.logoUrl);
+      const letter = esc(String(sp.logoLetter || name.trim().charAt(0) || 'H').toUpperCase());
+      const logoHtml = logoSrc
+        ? `<img src="${esc(logoSrc)}" alt="${esc(name)}" style="width:36px;height:36px;border-radius:10px;object-fit:cover;flex-shrink:0" />`
+        : `<span style="width:36px;height:36px;border-radius:10px;background:${dark ? 'rgba(255,90,0,0.18)' : 'var(--ember-soft)'};color:${dark ? '#ff8547' : 'var(--ember)'};font-weight:800;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">${letter}</span>`;
+
+      if (dark) {
+        return `
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:18px;padding:20px 24px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+              ${logoHtml}
+              <div>
+                <strong style="font-size:14.5px;color:#ffffff">${esc(badge)} · ${esc(name)}</strong>
+                ${desc ? `<div style="font-size:13px;color:var(--d-ink-2);max-width:540px;margin-top:2px">${esc(desc)}</div>` : ''}
+              </div>
+            </div>
+            <div style="display:flex;gap:14px;align-items:center">
+              ${siteHref ? `<a style="font-size:13px;font-weight:600;color:var(--d-ink-2)" href="${esc(siteHref)}" target="_blank" rel="noopener noreferrer">${esc(host)} ↗</a>` : ''}
+              <button type="button" style="font-size:13px;font-weight:600;color:#ff8547" data-open-sponsor>${esc(applyTxt)} →</button>
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div class="wcard" style="display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            ${logoHtml}
+            <div>
+              <strong style="font-size:15px">${esc(badge)} · ${esc(name)}</strong>
+              ${desc ? `<div style="font-size:13px;color:var(--ink-2);max-width:520px;margin-top:2px">${esc(desc)}</div>` : ''}
+            </div>
+          </div>
+          <div style="display:flex;gap:14px;align-items:center">
+            ${siteHref ? `<a style="font-size:13.5px;font-weight:600;color:var(--ink-2)" href="${esc(siteHref)}" target="_blank" rel="noopener noreferrer">${esc(host)} ↗</a>` : ''}
+            <button type="button" style="font-size:13.5px;font-weight:600;color:var(--ember)" data-open-sponsor>${esc(applyTxt)} →</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const renderEmpty = (dark) => {
+      const title = t().sponsors?.applyCardTitle || (isEn() ? 'Partner with hsocial' : '加入生态共建席位');
+      const desc = (!isEn() && state.sponsorTeaser) || t().sponsors?.applyCardSub || '';
+      if (dark) {
+        return `
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:18px;padding:20px 24px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">
+            <div>
+              <strong style="font-size:14.5px;color:#ffffff">${esc(title)}</strong>
+              <div style="font-size:13px;color:var(--d-ink-2);max-width:540px;margin-top:2px">${esc(desc)}</div>
+            </div>
+            <button type="button" style="font-size:13px;font-weight:600;color:#ff8547" data-open-sponsor>${esc(applyTxt)} →</button>
+          </div>
+        `;
+      }
+      return `
+        <div class="wcard" style="display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">
+          <div>
+            <strong style="font-size:15px">${esc(title)}</strong>
+            <div style="font-size:13px;color:var(--ink-2);max-width:520px;margin-top:2px">${esc(desc)}</div>
+          </div>
+          <button type="button" style="font-size:13.5px;font-weight:600;color:var(--ember)" data-open-sponsor>${esc(applyTxt)} →</button>
+        </div>
+      `;
+    };
+
+    const homeMount = $('#sponsors-mount');
+    if (homeMount) {
+      homeMount.innerHTML = sponsors.length
+        ? `<div style="display:grid;gap:12px">${sponsors.map((sp) => renderRow(sp, true)).join('')}</div>`
+        : renderEmpty(true);
+    }
+
+    const clMount = $('#cl-sponsor-bar');
+    if (clMount) {
+      clMount.className = '';
+      clMount.style.marginTop = '30px';
+      clMount.innerHTML = sponsors.length
+        ? `<div style="display:grid;gap:12px">${sponsors.map((sp) => renderRow(sp, false)).join('')}</div>`
+        : renderEmpty(false);
+    }
+
+    // Keep footer premier partner link synced with live sponsor[0]
+    const first = sponsors[0];
+    $$('[data-partner-footer-link]').forEach((el) => {
+      if (first && safeUrl(first.websiteUrl)) {
+        el.href = safeUrl(first.websiteUrl);
+        const badge = isEn() ? first.enBadge || 'Premier Partner' : first.badge || '首席伙伴';
+        el.textContent = `${first.name}（${badge}）`;
+        el.parentElement && (el.parentElement.hidden = false);
+      } else if (state.sponsorsHydrated) {
+        el.parentElement && (el.parentElement.hidden = true);
+      }
+    });
+  }
+
+  function renderGithubLive() {
+    const ghUrl = `https://github.com/${state.repo}`;
+    $$('[data-github-link]').forEach((el) => { el.href = ghUrl; });
+    $$('[data-repo-path]').forEach((el) => { el.href = `${ghUrl}${el.dataset.repoPath || ''}`; });
+    const stars = Number(state.github?.stars || 0);
+    $$('[data-gh-stars]').forEach((el) => {
+      el.textContent = stars > 0 ? `★ ${stars}` : '';
+    });
   }
 
   function renderWorkbenchInteractive() {
@@ -216,10 +374,32 @@
     if (PAGE !== 'marketplace') return;
     const m = t().marketplace;
     const grid = $('#mkt-grid');
-    $$('[data-mkt-tab]').forEach((btn, i) => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.mktTab === state.mktFilter));
-      if (m.tabs[i]) btn.textContent = m.tabs[i].label;
-    });
+    const tabsHost = $('#mkt-tabs');
+    const liveBadge = $('#mkt-live-badge');
+
+    // Strictly show ONLY hsocial first-party official extensions
+    const officialAll = (Array.isArray(state.marketplace) ? state.marketplace : []).filter(isOfficialItem);
+    const pluginCount = officialAll.filter((it) => it.kind === 'plugin').length;
+    const mcpCount = officialAll.filter((it) => it.kind === 'mcp').length;
+    const hasBothKinds = pluginCount > 0 && mcpCount > 0;
+    if (!hasBothKinds && state.mktFilter !== 'all') state.mktFilter = 'all';
+
+    if (liveBadge) {
+      const tpl = m.liveSynced || (isEn() ? 'Live from Official Registry · {n} official extension(s)' : '实时同步自官方市场 · 共 {n} 项官方扩展');
+      liveBadge.innerHTML = `<span class="ember-dot" style="width:7px;height:7px"></span><span>${esc(tpl.replace('{n}', String(officialAll.length)))}</span>`;
+    }
+
+    if (tabsHost) {
+      const tabs = [{ id: 'all', label: `${m.tabs[0]?.label || (isEn() ? 'All Official' : '全部官方')} (${officialAll.length})` }];
+      if (hasBothKinds) {
+        tabs.push({ id: 'plugin', label: `${m.tabs[1]?.label || (isEn() ? 'Platform Plugins' : '官方平台插件')} (${pluginCount})` });
+        tabs.push({ id: 'mcp', label: `${m.tabs[2]?.label || (isEn() ? 'Official MCP' : '官方 MCP')} (${mcpCount})` });
+      }
+      tabsHost.innerHTML = tabs
+        .map((tb) => `<button type="button" class="mkt-tab" data-mkt-tab="${esc(tb.id)}" aria-pressed="${String(tb.id === state.mktFilter)}">${esc(tb.label)}</button>`)
+        .join('');
+    }
+
     $$('[data-sdk-card]').forEach((el, i) => {
       const c = m.sdkCards[i];
       if (!c) return;
@@ -231,26 +411,35 @@
 
     if (!grid) return;
     const q = state.mktQuery.trim().toLowerCase();
-    const list = state.marketplace.filter((it) => {
+    const list = officialAll.filter((it) => {
       if (state.mktFilter !== 'all' && it.kind !== state.mktFilter) return false;
       if (!q) return true;
-      const hay = `${it.id} ${it.name} ${it.enName || ''} ${it.description || ''} ${it.enDescription || ''}`.toLowerCase();
+      const tagsStr = Array.isArray(it.tags) ? it.tags.join(' ') : '';
+      const hay = `${it.id} ${it.name} ${it.enName || ''} ${it.description || ''} ${it.enDescription || ''} ${tagsStr}`.toLowerCase();
       return hay.includes(q);
     });
 
-    const glyph = (id) =>
-      ({
+    const glyph = (it) => {
+      const customIcon = safeUrl(it.icon);
+      if (customIcon) {
+        return `<img src="${esc(customIcon)}" alt="" style="width:24px;height:24px;border-radius:6px;object-fit:contain" />`;
+      }
+      const id = String(it.id || '').toLowerCase();
+      const presets = {
         x: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>',
         youtube: '<svg width="22" height="22" viewBox="0 0 24 24" fill="#ef4444"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1c.5-1.9.5-5.8.5-5.8s0-3.9-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg>',
-        context7: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 0 2 22.5V5.5zm20 0A2.5 2.5 0 0 0 19.5 3H12v17h7.5a2.5 2.5 0 0 1 2.5 2.5V5.5z"/></svg>',
-        'chrome-devtools-mcp': '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8.2M8.9 13.7L4.8 6.6M15.1 13.7L11 20.8"/></svg>',
-        'playwright-mcp': '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5.5c0-.8.7-1.5 1.5-1.5h8c.8 0 1.5.7 1.5 1.5v5.2c0 3.2-2.5 5.8-5.5 5.8S3 13.9 3 10.7V5.5z"/><path d="M14 9h5.5c.8 0 1.5.7 1.5 1.5v4.2c0 2.9-2.2 5.3-5 5.3-1.4 0-2.6-.5-3.5-1.4"/></svg>',
-        'github-mcp': '<svg width="21" height="21" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>',
-      }[id] || '<span class="mono" style="font-weight:700">M</span>');
+        tiktok: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.87a8.16 8.16 0 0 0 4.76 1.52v-3.4a4.85 4.85 0 0 1-1-.3z"/></svg>',
+        bilibili: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#00a1d6" stroke-width="1.9"><rect x="3" y="6.5" width="18" height="12.5" rx="3.2"/><path d="M8.5 3.5L11 6.5M15.5 3.5L13 6.5M9 12v2M15 12v2" stroke-linecap="round"/></svg>',
+      };
+      if (presets[id]) return presets[id];
+      const letter = esc(String(it.enName || it.name || it.id || 'H').trim().charAt(0).toUpperCase());
+      return `<span class="mono" style="font-weight:800;color:var(--ember)">${letter}</span>`;
+    };
 
     if (list.length === 0) {
       grid.innerHTML = `<div class="wcard center" style="grid-column:1/-1;padding:44px;color:var(--ink-3)">${esc(m.empty)}</div>`;
     } else {
+      const officialLbl = m.officialBadge || (isEn() ? 'hsocial Official' : 'hsocial 官方');
       grid.innerHTML = list
         .map((it) => {
           const isPlugin = it.kind === 'plugin';
@@ -258,20 +447,28 @@
           const name = isEn() ? it.enName || it.name : it.name;
           const desc = isEn() ? it.enDescription || it.description : it.description;
           const btnTxt = on ? (isEn() ? '✓ Loaded' : '✓ 已热加载') : isEn() ? 'Try load' : '安装预览';
+          const sizeTxt = formatBytes(it.size);
+          const metaParts = [it.id];
+          if (sizeTxt) metaParts.push(sizeTxt);
+          if (it.sha256) metaParts.push('SHA-256');
+          if (Number(it.installs) > 0) metaParts.push(`${Number(it.installs)} ${m.installsUnit || ''}`.trim());
           return `
             <article class="mkt-card">
               <div>
-                <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
-                  <span class="mkt-ic">${glyph(it.id)}</span>
-                  <div>
-                    <strong style="font-size:16px;display:block">${esc(name)}</strong>
-                    <span class="mono" style="font-size:12px;color:var(--ink-3)">v${esc(it.version)} · ${esc(isPlugin ? m.pluginBadge : m.mcpBadge)}</span>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+                  <div style="display:flex;align-items:center;gap:12px">
+                    <span class="mkt-ic">${glyph(it)}</span>
+                    <div>
+                      <strong style="font-size:16px;display:block">${esc(name)}</strong>
+                      <span class="mono" style="font-size:12px;color:var(--ink-3)">v${esc(it.version)} · ${esc(isPlugin ? m.pluginBadge : m.mcpBadge)}</span>
+                    </div>
                   </div>
+                  <span class="mono" style="font-size:11px;padding:3px 9px;border-radius:99px;background:var(--ember-soft);color:var(--ember);font-weight:600;white-space:nowrap">${esc(officialLbl)}</span>
                 </div>
                 <p style="margin:0;font-size:13.5px;color:var(--ink-2)">${esc(desc)}</p>
               </div>
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <span class="mono" style="font-size:11.5px;color:var(--ink-3)">${esc(it.id)}</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <span class="mono" style="font-size:11.5px;color:var(--ink-3)">${esc(metaParts.join(' · '))}</span>
                 <button type="button" class="plug-btn" data-toggle-plug="${esc(it.id)}" aria-pressed="${String(on)}">${btnTxt}</button>
               </div>
             </article>
@@ -282,10 +479,13 @@
 
     const pre = $('#mkt-term-pre');
     if (pre) {
-      const loaded = Object.entries(state.loadedPlugins).filter(([, v]) => v).map(([k]) => k);
+      const validIds = new Set(officialAll.map((it) => it.id));
+      const loaded = Object.entries(state.loadedPlugins)
+        .filter(([k, v]) => v && validIds.has(k))
+        .map(([k]) => k);
       const summary = isEn()
-        ? `# ${loaded.length} extension(s) previewed in ~/.hsocial/plugins/: ${loaded.join(', ') || 'none'}`
-        : `# 已在上方模拟热加载 ${loaded.length} 个扩展至 ~/.hsocial/plugins/: ${loaded.join(', ') || '无'}`;
+        ? `# ${loaded.length} official plugin(s) previewed in ~/.hsocial/plugins/: ${loaded.join(', ') || 'none'}`
+        : `# 已在上方模拟热加载 ${loaded.length} 个官方插件至 ~/.hsocial/plugins/: ${loaded.join(', ') || '无'}`;
       pre.innerHTML = `<span style="color:#ff7a33">$</span> hsocial mcp install --agent claude\n<span style="color:#ff7a33">$</span> hsocial doctor\n<span style="color:#8c857b">${esc(summary)}</span>`;
     }
   }
@@ -336,6 +536,29 @@
     const recWin = $('#rec-win');
     if (recMac) recMac.hidden = os === 'win';
     if (recWin) recWin.hidden = os !== 'win';
+
+    const relDateEl = $('#dl-release-date');
+    if (relDateEl) relDateEl.textContent = state.releaseDate ? ` · ${state.releaseDate}` : '';
+
+    const macMetaEl = $('#dl-mac-meta');
+    const macArt = state.artifacts['darwin-arm64'];
+    if (macMetaEl) {
+      const sz = formatBytes(macArt?.size);
+      const parts = [`v${state.version}`];
+      if (sz) parts.push(sz);
+      if (macArt?.sha256) parts.push('SHA-256');
+      macMetaEl.textContent = parts.join(' · ');
+    }
+
+    const winMetaEl = $('#dl-win-meta');
+    const winArt = state.artifacts['win32-x64'];
+    if (winMetaEl) {
+      const sz = formatBytes(winArt?.size);
+      const parts = [`v${state.version}`];
+      if (sz) parts.push(sz);
+      if (winArt?.sha256) parts.push('SHA-256');
+      winMetaEl.textContent = parts.join(' · ');
+    }
 
     const cliCmd = `git clone https://github.com/${state.repo}.git && cd hsocial\nnpm ci && npm run build && npm link\nhsocial doctor && hsocial mcp install --agent claude`;
     const linuxCmd = `cd deploy/linux-node && docker compose up -d --build\ndocker exec -it hsocial-node node /app/dist-linux/daemon.js pair`;
@@ -520,6 +743,7 @@
 
     renderAnnouncement();
     renderSponsorsBanner();
+    renderGithubLive();
     updateHomeControls();
     updateFilmControlLabels();
     renderWorkbenchInteractive();
@@ -710,51 +934,89 @@
     d.body.style.overflow = '';
   }
 
-  // Live Official Portal Hydration (/api/public/bootstrap & /api/marketplace/catalog)
+  // Live Official Portal Hydration (/api/public/bootstrap, /api/marketplace/catalog?origin=hsocial & /api/releases/changelog)
   async function hydrateLivePortal() {
     if (!isLiveOrigin) return;
     try {
       const bootUrl = campaignSrc ? `/api/public/bootstrap?s=${encodeURIComponent(campaignSrc)}` : '/api/public/bootstrap';
       const fetches = [fetch(bootUrl).then((r) => (r.ok ? r.json() : null))];
-      if (PAGE === 'marketplace') {
-        fetches.push(fetch('/api/marketplace/catalog').then((r) => (r.ok ? r.json() : null)));
-      }
-      const [bootRes, catRes] = await Promise.allSettled(fetches);
+      const catIdx = PAGE === 'marketplace' ? fetches.push(fetch('/api/marketplace/catalog?origin=hsocial').then((r) => (r.ok ? r.json() : null))) - 1 : -1;
+      const clIdx = PAGE === 'changelog' ? fetches.push(fetch('/api/releases/changelog').then((r) => (r.ok ? r.json() : null))) - 1 : -1;
+
+      const settled = await Promise.allSettled(fetches);
+      const bootRes = settled[0];
+      const catRes = catIdx >= 0 ? settled[catIdx] : null;
+      const clRes = clIdx >= 0 ? settled[clIdx] : null;
+
+      let liveReleases = null;
+
       if (bootRes.status === 'fulfilled' && bootRes.value?.ok && bootRes.value.data) {
         const b = bootRes.value.data;
+        if (b.site?.githubRepo) state.repo = String(b.site.githubRepo).trim();
         if (b.site?.sponsorContactEmail) state.sponsorEmail = b.site.sponsorContactEmail;
+        if (b.site?.sponsorTeaser) state.sponsorTeaser = String(b.site.sponsorTeaser).trim();
         if (b.site) {
           state.announcement = {
             enabled: Boolean(b.site.announcementEnabled),
             text: String(b.site.announcementText || '').trim(),
           };
         }
-        if (Array.isArray(b.sponsors) && b.sponsors.length > 0) state.sponsors = b.sponsors;
+        if (b.github && typeof b.github === 'object') {
+          state.github = b.github;
+        }
+        if (Array.isArray(b.sponsors)) {
+          state.sponsors = b.sponsors;
+          state.sponsorsHydrated = true;
+        }
         if (b.latestRelease?.version) {
-          const toVer = (v) => String(v || '').replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
-          const a = toVer(b.latestRelease.version);
-          const cur = toVer(state.version);
-          if (a[0] > cur[0] || (a[0] === cur[0] && (a[1] > cur[1] || (a[1] === cur[1] && (a[2] || 0) >= (cur[2] || 0))))) {
-            state.version = b.latestRelease.version;
-          }
+          state.version = String(b.latestRelease.version).replace(/^v/, '');
+          state.releaseDate = formatDate(b.latestRelease.pubDate);
           state.artifacts = b.latestRelease.artifacts || {};
         }
         if (Array.isArray(b.releases) && b.releases.length > 0) {
-          const curated = new Map((Array.isArray(DATA.defaultChangelog) ? DATA.defaultChangelog : []).map((e) => [String(e.version), e]));
-          state.changelog = b.releases.map((r) => {
-            const ver = String(r.version || '').replace(/^v/, '');
-            const ms = Number(r.pubDate) > 1e12 ? Number(r.pubDate) : Number(r.pubDate) * 1000;
-            const liveDate = Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 10) : '';
-            const preset = curated.get(ver);
-            if (preset) return { ...preset, date: liveDate || preset.date };
-            const parsedItems = parseReleaseNoteBullets(r.notes);
-            return { version: ver, date: liveDate, title: `Release v${ver}`, enTitle: `Release v${ver}`, summary: '', items: parsedItems, enItems: parsedItems };
-          });
+          liveReleases = b.releases;
         }
       }
-      if (catRes && catRes.status === 'fulfilled' && catRes.value?.ok && Array.isArray(catRes.value.items) && catRes.value.items.length > 0) {
-        state.marketplace = catRes.value.items;
+
+      if (clRes && clRes.status === 'fulfilled' && clRes.value?.ok) {
+        const fullRels = clRes.value.releases || clRes.value.data?.releases;
+        if (Array.isArray(fullRels) && fullRels.length > 0) {
+          liveReleases = fullRels;
+        }
       }
+
+      if (Array.isArray(liveReleases) && liveReleases.length > 0) {
+        const curated = new Map((Array.isArray(DATA.defaultChangelog) ? DATA.defaultChangelog : []).map((e) => [String(e.version), e]));
+        state.changelog = liveReleases.map((r) => {
+          const ver = String(r.version || '').replace(/^v/, '');
+          const liveDate = formatDate(r.pubDate);
+          const preset = curated.get(ver);
+          if (preset) return { ...preset, date: liveDate || preset.date };
+          const parsedItems = parseReleaseNoteBullets(r.notes);
+          return {
+            version: ver,
+            date: liveDate,
+            title: `Release v${ver}`,
+            enTitle: `Release v${ver}`,
+            summary: '',
+            items: parsedItems,
+            enItems: parsedItems,
+          };
+        });
+        if (!state.releaseDate && state.changelog[0]?.date) {
+          state.releaseDate = state.changelog[0].date;
+        }
+      }
+
+      if (catRes && catRes.status === 'fulfilled' && catRes.value?.ok && Array.isArray(catRes.value.items)) {
+        const officialLive = catRes.value.items.filter(isOfficialItem);
+        state.marketplace = officialLive;
+        state.marketplaceHydrated = true;
+        for (const it of officialLive) {
+          if (state.loadedPlugins[it.id] === undefined) state.loadedPlugins[it.id] = true;
+        }
+      }
+
       renderAllBindings();
     } catch {}
   }

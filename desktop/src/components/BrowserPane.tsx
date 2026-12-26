@@ -12,7 +12,19 @@ import { BrowserImport, type ExternalBrowserInfo } from './BrowserImport'
 import { BrowserStage } from './BrowserStage'
 import { ToolControlBar } from './ToolControlBar'
 
+const MODE_KEY = 'hsocial-browser-mode'
 const PROFILE_KEY = 'hsocial-browser-profile'
+const CHANNEL_KEY = 'hsocial-browser-channel'
+
+type BrowserModePref = 'auto' | 'desktop' | 'managed'
+
+function savedMode(): BrowserModePref {
+  try {
+    const raw = localStorage.getItem(MODE_KEY)
+    if (raw === 'auto' || raw === 'desktop' || raw === 'managed') return raw
+  } catch {}
+  return 'auto'
+}
 
 function savedProfile() {
   try {
@@ -22,9 +34,22 @@ function savedProfile() {
   }
 }
 
+function savedChannel() {
+  try {
+    const raw = localStorage.getItem(CHANNEL_KEY)
+    if (raw && ['stable', 'edge', 'canary', 'beta', 'dev', 'chromium'].includes(raw)) return raw
+  } catch {}
+  return 'stable'
+}
+
 /** The bridge forgets the choice when it restarts; an agent may open the browser before this panel does. */
 export function syncBrowserProfile() {
-  void rpc('workspace.browser', { action: 'setProfile', profile: savedProfile() }).catch(() => {})
+  void rpc('workspace.browser', {
+    action: 'setProfile',
+    mode: savedMode(),
+    profile: savedProfile(),
+    channel: savedChannel(),
+  }).catch(() => {})
 }
 
 const EXAMPLE_TASKS = [
@@ -52,8 +77,9 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
   const [opening, setOpening] = useState(false)
   const [menu, setMenu] = useState<'more' | 'device' | 'errors' | null>(null)
   const [logs, setLogs] = useState<Array<{ level: string; text: string }>>([])
-  const [ownChrome, setOwnChrome] = useState(false)
-  const [channel, setChannel] = useState('stable')
+  const [modePref, setModePref] = useState<BrowserModePref>(savedMode)
+  const [headlessOnly, setHeadlessOnly] = useState(false)
+  const [channel, setChannel] = useState(savedChannel)
   const [profile, setProfile] = useState(savedProfile)
   const [profiles, setProfiles] = useState<string[]>(['default'])
   const [external, setExternal] = useState<ExternalBrowserInfo[]>([])
@@ -80,7 +106,7 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
   const page: BrowserState = state ?? { open: false }
   const tab = page.tabs?.find((x) => x.active)
   const blank = !page.url || page.url === 'about:blank'
-  const own = page.open ? page.mode === 'desktop' : ownChrome
+  const own = page.open ? page.mode === 'desktop' : (!headlessOnly && modePref === 'desktop')
   const agent = agentName || 'Agent'
 
   const run = useCallback(async (action: string, extra: Record<string, unknown> = {}) => {
@@ -99,16 +125,27 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
   useEffect(() => { setSelect(null) }, [page.url, tab?.targetId, page.driving])
   useEffect(() => {
     try {
+      localStorage.setItem(MODE_KEY, modePref)
       localStorage.setItem(PROFILE_KEY, profile)
+      localStorage.setItem(CHANNEL_KEY, channel)
     } catch {}
     syncBrowserProfile()
-  }, [profile])
+  }, [modePref, profile, channel])
 
-  const loadProfiles = async () => {
-    const res = await call<{ profiles: string[]; external: ExternalBrowserInfo[] }>('listProfiles').catch(() => null)
+  const loadProfiles = useCallback(async () => {
+    const res = await call<{
+      profiles: string[]
+      external: ExternalBrowserInfo[]
+      headlessOnly?: boolean
+    }>('listProfiles').catch(() => null)
     if (res?.profiles.length) setProfiles(res.profiles)
-    if (res) setExternal(res.external)
-  }
+    if (res) {
+      setExternal(res.external)
+      if (typeof res.headlessOnly === 'boolean') setHeadlessOnly(res.headlessOnly)
+    }
+  }, [call])
+
+  useEffect(() => { void loadProfiles() }, [loadProfiles])
 
   const go = async (raw: string) => {
     const url = raw.trim()
@@ -116,12 +153,33 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
     setTyping(null)
     addressRef.current?.blur()
     setOpening(true)
-    await run('navigate', { url, ...(page.open ? {} : { profile }) })
+    const navExtra: Record<string, unknown> = { url }
+    if (!page.open) {
+      if (headlessOnly || modePref === 'managed') {
+        navExtra.profile = profile
+      } else if (modePref === 'desktop') {
+        navExtra.mode = 'desktop'
+        navExtra.channel = channel
+      } else {
+        navExtra.mode = 'auto'
+        navExtra.channel = channel
+      }
+    }
+    await run('navigate', navExtra)
     setOpening(false)
   }
+  const pickAuto = async () => {
+    setModePref('auto')
+    setMenu(null)
+    if (!page.open || blank) return
+    if (page.mode !== 'desktop') {
+      await run('close')
+      await run('navigate', { url: page.url, mode: 'auto', channel })
+    }
+  }
   const pickProfile = async (next: string) => {
+    setModePref('managed')
     setProfile(next)
-    setOwnChrome(false)
     setMenu(null)
     if (!page.open) return
     // The page moves over, so that the change is visible right away.
@@ -299,15 +357,36 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
                 </>
               )}
               <Label>{t('使用哪个浏览器', 'Which browser')}</Label>
+              {!headlessOnly && (
+                <>
+                  <Item
+                    checked={modePref === 'auto'}
+                    icon={<Sparkles size={13} />}
+                    label={t('自动 · 优先共用我的浏览器', 'Auto · Prefer my browser')}
+                    onClick={() => void pickAuto()}
+                  />
+                  <Item
+                    checked={modePref === 'desktop'}
+                    icon={<Chrome size={13} />}
+                    label={t('仅使用我的 Chrome / Edge', 'My Chrome / Edge only')}
+                    onClick={() => {
+                      setMenu(null)
+                      setModePref('desktop')
+                      if (page.open && !own) void run('close')
+                    }}
+                  />
+                  <Line />
+                </>
+              )}
               {[...profiles, 'ephemeral'].map((p) => (
-                <Item key={p} checked={!own && (page.open ? (page.profile ?? 'ephemeral') : profile) === p} icon={<Globe2 size={13} />}
-                  label={`${t('独立浏览器', 'Separate')} · ${profileName(p)}`} onClick={() => void pickProfile(p)} />
+                <Item
+                  key={p}
+                  checked={(headlessOnly || modePref === 'managed') && !own && (page.open ? (page.profile ?? 'ephemeral') : profile) === p}
+                  icon={<Globe2 size={13} />}
+                  label={`${headlessOnly ? t('独立无头浏览器', 'Headless') : t('独立窗口', 'Separate window')} · ${profileName(p)}`}
+                  onClick={() => void pickProfile(p)}
+                />
               ))}
-              <Item checked={own} icon={<Chrome size={13} />} label={t('我的 Chrome（已登录的账号）', 'My Chrome (signed in)')} onClick={() => {
-                setMenu(null)
-                setOwnChrome(true)
-                if (page.open && !own) void run('close')
-              }} />
               <Line />
               <Item icon={<Download size={13} />} label={t('从 Chrome / Edge 导入登录…', 'Import from Chrome / Edge…')} onClick={() => { setMenu(null); setImporting(true) }} />
               {!own && profile !== 'ephemeral' && (
@@ -395,8 +474,14 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
               <>
                 <strong className="text-[13.5px]" style={{ color: 'var(--text-primary)' }}>{t('你和 Agent 共用的浏览器', 'A browser you share with the agent')}</strong>
                 <p className="mt-1 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  {t(`在上面输入网址自己浏览，或在对话里让 ${agent} 操作，你能实时看到并随时接管。`,
-                    `Browse from the address bar, or ask ${agent} in the chat. You see it live and can take over any time.`)}
+                  {headlessOnly
+                    ? t(`当前为无桌面环境（如云端 Linux），默认使用独立无头浏览器；在上面输入网址或让 ${agent} 操作，你能实时看到并随时接管。`,
+                        `Headless environment detected (e.g. cloud Linux). Uses managed headless Chrome; enter a URL above or ask ${agent} in chat.`)
+                    : modePref === 'auto'
+                      ? t(`优先共用已开启远程调试的 Chrome 或 Edge。无法连接时，会打开独立的浏览器窗口。`,
+                          `Shares Chrome or Edge when remote debugging is available. Otherwise, a separate browser window opens.`)
+                      : t(`在上面输入网址自己浏览，或在对话里让 ${agent} 操作，你能实时看到并随时接管。`,
+                          `Browse from the address bar, or ask ${agent} in the chat. You see it live and can take over any time.`)}
                 </p>
                 {onSuggestTask && (
                   <div className="mt-4 flex w-full flex-col gap-1.5">
@@ -437,7 +522,7 @@ export function BrowserPane({ sessionId, projectId, agentName, onSuggestTask }: 
           setImporting(false)
           setProfiles(r.profiles)
           setProfile(r.profile)
-          setOwnChrome(false)
+          setModePref('managed')
           setNotice(r.skippedCount > 0
             ? t(`已导入到「${r.profile}」，有 ${r.skippedCount} 项因浏览器正在运行而跳过`, `Imported into "${r.profile}"; ${r.skippedCount} items were locked by the running browser`)
             : t(`已导入到「${r.profile}」`, `Imported into "${r.profile}"`))
