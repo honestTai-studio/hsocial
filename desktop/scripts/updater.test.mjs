@@ -428,15 +428,37 @@ test('更新日志的 HTML、图片与危险链接只能成为文本', async () 
   const { outputFiles } = await build({ stdin:{contents:`
     import { createElement } from 'react'
     import { renderToStaticMarkup } from 'react-dom/server'
-    import { ReleaseNotes } from './components/UpdateModal.tsx'
-    export default notes => renderToStaticMarkup(createElement(ReleaseNotes, {notes}))`,resolveDir:join(root,'../src') },
+    import { ReleaseNotes, ChangelogEntryNotes } from './components/UpdateModal.tsx'
+    export const renderRaw = notes => renderToStaticMarkup(createElement(ReleaseNotes, {notes}))
+    export const renderEntry = (version, notes, lang) => renderToStaticMarkup(createElement(ChangelogEntryNotes, {version, notes, lang}))`,resolveDir:join(root,'../src') },
     platform:'node', bundle:true, write:false, format:'cjs', jsx:'automatic' })
   const { createRequire } = await import('node:module')
   const module = {exports:{}}
   new Function('module','exports','require',outputFiles[0].text)(module,module.exports,createRequire(import.meta.url))
-  const html = module.exports.default('## 日志\n- **修复** [下载](javascript:alert(1)) ![图](https://evil.test/pixel)\n<img src=x onerror=evil()>')
+  const html = module.exports.renderRaw('## 日志\n- **修复** [下载](javascript:alert(1)) ![图](https://evil.test/pixel)\n<img src=x onerror=evil()>')
   assert.match(html, /<strong>修复<\/strong>/)
   assert.doesNotMatch(html, /<img|<script|<a\s|href=|javascript:|evil\.test/)
+
+  // Matches website bilingual changelog for known releases (ZH vs EN)
+  const zhHtml = module.exports.renderEntry('0.7.4', '## Added\n- raw english fallback', 'zh')
+  assert.match(zhHtml, /市场插件自动更新/)
+  assert.match(zhHtml, /官方市场插件现已支持后台静默检测/)
+  assert.doesNotMatch(zhHtml, /raw english fallback/)
+
+  const enHtml = module.exports.renderEntry('0.7.4', '## Added\n- raw english fallback', 'en')
+  assert.match(enHtml, /Automatic Marketplace Plugin Updates/)
+  assert.match(enHtml, /Background auto-updates for official marketplace plugins/)
+  assert.doesNotMatch(enHtml, /市场插件自动更新/)
+
+  // Future versions not yet in curated website changelog support bilingual markers & safe fallback
+  const bilingualNotes = '<!-- lang:zh -->\n## 新增\n- 中文特性\n<!-- lang:en -->\n## Added\n- English feature'
+  assert.match(module.exports.renderEntry('9.9.9', bilingualNotes, 'zh'), /中文特性/)
+  assert.doesNotMatch(module.exports.renderEntry('9.9.9', bilingualNotes, 'zh'), /English feature/)
+  assert.match(module.exports.renderEntry('9.9.9', bilingualNotes, 'en'), /English feature/)
+  assert.doesNotMatch(module.exports.renderEntry('9.9.9', bilingualNotes, 'en'), /中文特性/)
+  const rawFallback = module.exports.renderEntry('9.9.8', '- Safe **note** <img src=x onerror=1>', 'zh')
+  assert.match(rawFallback, /<strong>note<\/strong>/)
+  assert.doesNotMatch(rawFallback, /<img/)
 })
 
 test('server emitEvent preserves updater restarting status after disposal and swapScript cleans stage before swap', async () => {

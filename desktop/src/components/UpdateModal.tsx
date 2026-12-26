@@ -1,7 +1,8 @@
 import { ArrowUpCircle, CheckCircle2, Download, FolderOpen, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri, rpc, subscribeEvents } from '../lib/api'
-import { useDesktopI18n } from '../lib/i18n'
+import { resolveChangelogContent } from '../lib/curated-changelog'
+import { useDesktopI18n, type DesktopLang } from '../lib/i18n'
 import { forgetUpdate, keepForUpdate, type UpdateView } from '../lib/update-resume'
 import type { UpdaterStatusPushEvent, UpdaterStatusSnapshot } from '../types'
 
@@ -68,7 +69,12 @@ export function useUpdater() {
 }
 
 type Updater = ReturnType<typeof useUpdater>
-const formatDate = (ms: number) => new Date(ms).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+const formatDate = (ms: number, isEn: boolean) =>
+  new Date(ms).toLocaleDateString(isEn ? 'en-US' : 'zh-CN', {
+    year: 'numeric',
+    month: isEn ? 'short' : 'long',
+    day: 'numeric',
+  })
 const mb = (n: number) => (n / 1_000_000).toFixed(1)
 
 // A deliberate Markdown subset. Only React text nodes and formatting tags are emitted.
@@ -88,6 +94,24 @@ export function ReleaseNotes({ notes }: { notes: string }) {
       return line && <p key={index}>{inline(line)}</p>
     })}
   </div>
+}
+
+export function ChangelogEntryNotes({ version, notes, lang }: { version: string; notes: string; lang: DesktopLang }) {
+  const resolved = resolveChangelogContent(version, notes, lang)
+  if (resolved.kind === 'raw') return <ReleaseNotes notes={resolved.notes} />
+  return (
+    <div className="mt-2 space-y-1.5 text-[13px] leading-relaxed break-words text-[var(--text-secondary)]">
+      {resolved.title && <h4 className="font-semibold text-[var(--text-primary)]">{inline(resolved.title)}</h4>}
+      {resolved.summary && <p>{inline(resolved.summary)}</p>}
+      {resolved.items.length > 0 && (
+        <ul className="space-y-1 pl-4">
+          {resolved.items.map((item, idx) => (
+            <li key={idx} className="list-disc">{inline(item)}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 /** Sidebar notice: quiet while downloading, asks once the update is ready. */
@@ -128,27 +152,36 @@ export function UpdateNotice({ updater, running }: { updater: Updater; running: 
 }
 
 export function UpdatePanel({ updater }: { updater: Updater }) {
+  const { lang, isEn, t } = useDesktopI18n()
   const { status: s, run, error, autoDownload, setAutoDownload } = updater
   if (s?.workbench && !isTauri()) return <section className="space-y-3 text-sm text-[var(--text-secondary)]">
     <h3 className="font-semibold text-[var(--text-primary)]">hsocial Web · v{s.currentVersion}</h3>
-    <p>本机开发工作台会自动加载前端改动。修改桥接服务后，先等任务结束，再在启动工作台的终端按 Ctrl+C。</p>
-    <p>在仓库根目录运行以下命令，或双击 hsocial Web.command 重新启动。</p>
+    <p>{t('本机开发工作台会自动加载前端改动。修改桥接服务后，先等任务结束，再在启动工作台的终端按 Ctrl+C。', 'The local web workbench hot-reloads frontend changes automatically. After editing the bridge, wait for active tasks to finish and press Ctrl+C in its terminal.')}</p>
+    <p>{t('在仓库根目录运行以下命令，或双击 hsocial Web.command 重新启动。', 'Run the command below in the repository root, or double-click hsocial Web.command to restart.')}</p>
     <code className="block select-text rounded-lg bg-[var(--bg-subtle)] p-3">npm --prefix desktop run workbench:web</code>
   </section>
   if (s?.workbench) return <section className="space-y-3 text-sm text-[var(--text-secondary)]">
     <h3 className="font-semibold text-[var(--text-primary)]">hsocial Workbench · v{s.currentVersion}</h3>
-    <p>独立开发版使用单独的数据目录。要更新此版本，请在项目的 desktop 目录中运行以下命令。</p>
+    <p>{t('独立开发版使用单独的数据目录。要更新此版本，请在项目的 desktop 目录中运行以下命令。', 'The standalone dev build uses a separate data folder. To update it, run the command below inside the project desktop directory.')}</p>
     <code className="block rounded-lg bg-[var(--bg-subtle)] p-3 select-text">npm run build:workbench</code>
-    <p>使用同一个 Apple Development 身份签名。构建完成后退出工作台，再用新生成的 hsocial Workbench.app 替换同名开发版。</p>
+    <p>{t('使用同一个 Apple Development 身份签名。构建完成后退出工作台，再用新生成的 hsocial Workbench.app 替换同名开发版。', 'Signed with the same Apple Development identity. Quit the workbench once built, then replace it with the newly generated hsocial Workbench.app.')}</p>
   </section>
   const phase = s?.phase ?? 'idle'
   const busy = ['checking', 'downloading', 'verifying', 'installing', 'restarting'].includes(phase)
   const offered = s?.updateAvailable || s?.canResume
   const percent = s?.totalBytes ? Math.floor(s.downloadedBytes / s.totalBytes * 100) : 0
   const message = {
-    idle: '尚未检查更新', checking: '正在检查更新…', downloading: '正在下载更新包', verifying: '正在校验 SHA-256…',
-    current: '已是最新版本', available: s?.forceUpdate ? '此版本需要升级' : '有新版本可用', ready: '已准备好重启升级',
-    installing: '正在复验并准备安装…', restarting: '正在重启…', manual: '请手动完成安装', error: '更新未完成',
+    idle: t('尚未检查更新', 'Not checked yet'),
+    checking: t('正在检查更新…', 'Checking for updates…'),
+    downloading: t('正在下载更新包', 'Downloading update'),
+    verifying: t('正在校验 SHA-256…', 'Verifying SHA-256…'),
+    current: t('已是最新版本', 'Up to date'),
+    available: s?.forceUpdate ? t('此版本需要升级', 'Upgrade required') : t('有新版本可用', 'Update available'),
+    ready: t('已准备好重启升级', 'Ready to restart and update'),
+    installing: t('正在复验并准备安装…', 'Verifying and preparing install…'),
+    restarting: t('正在重启…', 'Restarting…'),
+    manual: t('请手动完成安装', 'Manual install required'),
+    error: t('更新未完成', 'Update incomplete'),
   }[phase]
   return <div className="space-y-6 text-[var(--text-primary)]">
     <section className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4">
@@ -159,54 +192,70 @@ export function UpdatePanel({ updater }: { updater: Updater }) {
           </span>
           <div>
             <h3 aria-live="polite" className="text-[15px] font-semibold">{message}</h3>
-            <p className="mt-1 text-[12px] text-[var(--text-secondary)]">当前版本 {s ? `v${s.currentVersion}` : '—'}{s?.latestVersion && ` · 最新版本 v${s.latestVersion}`}</p>
+            <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+              {t('当前版本', 'Current')} {s ? `v${s.currentVersion}` : '—'}
+              {s?.latestVersion && ` · ${t('最新版本', 'Latest')} v${s.latestVersion}`}
+            </p>
           </div>
         </div>
         <button type="button" onClick={() => void run('check')} disabled={busy} className="paper-btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-[12.5px]">
-          <RefreshCw size={13} className={phase === 'checking' ? 'animate-spin' : ''} />检查更新
+          <RefreshCw size={13} className={phase === 'checking' ? 'animate-spin' : ''} />{t('检查更新', 'Check for updates')}
         </button>
       </div>
       {s?.signatureVerified && <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--success-tint)] px-2 py-1 font-medium text-[var(--success)]"><ShieldCheck size={13} />Ed25519 签名已验证</span>
-        {s.pubDate && <span>发布于 {formatDate(s.pubDate)}</span>}
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--success-tint)] px-2 py-1 font-medium text-[var(--success)]"><ShieldCheck size={13} />{t('Ed25519 签名已验证', 'Ed25519 signature verified')}</span>
+        {s.pubDate && <span>{t(`发布于 ${formatDate(s.pubDate, false)}`, `Released ${formatDate(s.pubDate, true)}`)}</span>}
       </div>}
       {isTauri() && <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-        <input type="checkbox" checked={autoDownload} onChange={e => setAutoDownload(e.target.checked)} />有新版本时自动下载，安装前会先问你
+        <input type="checkbox" checked={autoDownload} onChange={e => setAutoDownload(e.target.checked)} />{t('有新版本时自动下载，安装前会先问你', 'Download updates automatically and ask before installing')}
       </label>}
       {(error || s?.error) && <p role="alert" className="text-[13px] text-[var(--danger)]">{error || s?.error}</p>}
-      {offered && s?.supported === false && <p className="text-[13px]">暂无适用于当前系统和架构的安装包。</p>}
+      {offered && s?.supported === false && <p className="text-[13px]">{t('暂无适用于当前系统和架构的安装包。', 'No installer is available for this OS and architecture yet.')}</p>}
       {offered && s?.supported && <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-1 text-[12px] text-[var(--text-secondary)] tabular-nums">
-          <span>已下载 {mb(s.downloadedBytes)} MB / {mb(s.totalBytes)} MB · {percent}%</span>
-          <span className={s.sha256Verified ? 'text-[var(--success)]' : ''}>{s.sha256Verified ? 'SHA-256 校验通过' : phase === 'verifying' || phase === 'installing' ? 'SHA-256 校验中' : 'SHA-256 待校验'}</span>
+          <span>{t(`已下载 ${mb(s.downloadedBytes)} MB / ${mb(s.totalBytes)} MB · ${percent}%`, `Downloaded ${mb(s.downloadedBytes)} MB / ${mb(s.totalBytes)} MB · ${percent}%`)}</span>
+          <span className={s.sha256Verified ? 'text-[var(--success)]' : ''}>
+            {s.sha256Verified
+              ? t('SHA-256 校验通过', 'SHA-256 verified')
+              : phase === 'verifying' || phase === 'installing'
+                ? t('SHA-256 校验中', 'Verifying SHA-256')
+                : t('SHA-256 待校验', 'SHA-256 pending')}
+          </span>
         </div>
-        <div role="progressbar" aria-label="下载进度" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-[var(--border-default)]">
+        <div role="progressbar" aria-label={t('下载进度', 'Download progress')} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-[var(--border-default)]">
           <div style={{ width: `${percent}%` }} className="h-full rounded-full bg-[var(--accent)] transition-[width]" />
         </div>
         {phase === 'manual' && <p className="text-[13px] text-[var(--text-secondary)]">{s.manual}</p>}
         {!busy && <button type="button" onClick={() => void run(phase === 'manual' ? 'reveal' : s.sha256Verified ? 'install' : 'download')}
           className="paper-btn-primary flex w-full items-center justify-center gap-2 px-3 py-2 text-[13px]">
-          {phase === 'manual' ? <><FolderOpen size={15} />打开更新包所在目录</> : s.sha256Verified ? <><RefreshCw size={15} />重启更新，任务会自动继续</> : <><Download size={15} />下载更新</>}
+          {phase === 'manual'
+            ? <><FolderOpen size={15} />{t('打开更新包所在目录', 'Reveal downloaded installer')}</>
+            : s.sha256Verified
+              ? <><RefreshCw size={15} />{t('重启更新，任务会自动继续', 'Restart to update (tasks resume automatically)')}</>
+              : <><Download size={15} />{t('下载更新', 'Download update')}</>}
         </button>}
       </div>}
     </section>
     <section>
-      <h3 className="mb-4 text-[14px] font-semibold">更新日志 <span className="ml-1 text-[12px] font-normal text-[var(--text-tertiary)]">Changelog</span></h3>
-      {!s?.changelog.length && <p className="pb-3 text-[13px] text-[var(--text-secondary)]">{phase === 'checking' ? '正在验证发布记录…' : '暂无已验证的发布记录。'}</p>}
+      <h3 className="mb-4 text-[14px] font-semibold">
+        {isEn ? 'Changelog' : <>更新日志 <span className="ml-1 text-[12px] font-normal text-[var(--text-tertiary)]">Changelog</span></>}
+      </h3>
+      {!s?.changelog.length && <p className="pb-3 text-[13px] text-[var(--text-secondary)]">{phase === 'checking' ? t('正在验证发布记录…', 'Verifying release notes…') : t('暂无已验证的发布记录。', 'No verified release notes yet.')}</p>}
       {s?.changelog.map((entry, i) => <article key={entry.seq} className="relative ml-1.5 border-l border-[var(--border-default)] pb-5 pl-5 last:border-transparent last:pb-1">
         <span className={`absolute top-1.5 -left-[4.5px] size-2 rounded-full ${i === 0 ? 'bg-[var(--accent)]' : 'bg-[var(--text-tertiary)]'}`} />
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <strong>v{entry.version}</strong>
-          {entry.version === s.currentVersion && <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] text-[var(--accent)]">当前版本</span>}
-          <time className="ml-auto text-[11.5px] text-[var(--text-tertiary)]">{formatDate(entry.pubDate)}</time>
+          {entry.version === s.currentVersion && <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] text-[var(--accent)]">{t('当前版本', 'Current')}</span>}
+          <time className="ml-auto text-[11.5px] text-[var(--text-tertiary)]">{formatDate(entry.pubDate, isEn)}</time>
         </div>
-        <ReleaseNotes notes={entry.notes} />
+        <ChangelogEntryNotes version={entry.version} notes={entry.notes} lang={lang} />
       </article>)}
     </section>
   </div>
 }
 
 export function UpdateModal({ updater }: { updater: Updater }) {
+  const { t } = useDesktopI18n()
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = ref.current!
@@ -218,8 +267,8 @@ export function UpdateModal({ updater }: { updater: Updater }) {
     className="animate-modal m-auto max-h-[88vh] w-[580px] max-w-[94vw] overflow-hidden rounded-[16px] bg-[var(--bg-app)] text-[var(--text-primary)] shadow-[var(--shadow-modal)] backdrop:bg-[var(--scrim)] backdrop:backdrop-blur-[2px]">
     <div className="flex max-h-[88vh] flex-col">
       <header className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
-        <h2 id="update-title" className="text-[14px] font-semibold">版本更新与更新日志</h2>
-        <button className="hs-icon-btn" aria-label="关闭更新窗口" onClick={() => updater.setOpen(false)}><X size={16} /></button>
+        <h2 id="update-title" className="text-[14px] font-semibold">{t('版本更新与更新日志', 'Updates & Changelog')}</h2>
+        <button className="hs-icon-btn" aria-label={t('关闭更新窗口', 'Close update dialog')} onClick={() => updater.setOpen(false)}><X size={16} /></button>
       </header>
       <div className="overflow-y-auto p-5"><UpdatePanel updater={updater} /></div>
     </div>

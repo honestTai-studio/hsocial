@@ -1,0 +1,160 @@
+[
+  {
+    "version": "0.7.4",
+    "date": "2026-12-25",
+    "title": "市场插件自动更新 · 对话外链直达 · macOS 灵动岛视觉精修",
+    "enTitle": "Automatic Marketplace Plugin Updates · Clickable External Links · macOS Dynamic Island Polish",
+    "summary": "官方市场插件现已支持后台静默检测、自动更新与失败自动回滚，并修复了 macOS 灵动岛浮窗白边问题与会话内链接可点击体验。",
+    "enSummary": "Official marketplace plugins now auto-update in the background with safe rollback, alongside clickable inline links and a borderless macOS Dynamic Island fix.",
+    "items": [
+      "MarketplaceManager 自动检测官方市场插件新版本与同版本 SHA-256 热修，启动及每 6 小时静默更新已启用插件，失败自动回滚并保留旧版本（支持关闭开关与市场页一键「全部更新」）",
+      "会话气泡、助理消息与移动端 Markdown 支持自动识别 HTTP(S) 裸链、www. 链接与代码包裹链接，点击安全在系统浏览器中打开",
+      "彻底修复 macOS 灵动岛 HUD 浮窗白边与圆角溢色：从首帧清空背景、对齐整数像素尺寸并在 Rust 原生窗体锁定纯透明无边框样式",
+      "修复 MarketplaceManager 异步落盘竞态，重启后稳定保留自定义市场源与插件自动更新偏好"
+    ],
+    "enItems": [
+      "Background auto-updates for official marketplace plugins on startup and every 6 hours (with SHA-256 hotfix detection, automatic rollback on failure, opt-out switch, and one-click Update All)",
+      "Clickable external links in inline Markdown across Desktop, Assistants, and Mobile for bare HTTP(S), autolinks, www., and standalone code-wrapped URLs",
+      "Eliminated macOS Dynamic Island HUD white border & corner bleed from frame 0 with transparent native WebView and integer-point geometry",
+      "Fixed async persistence race in MarketplaceManager so custom registry URLs and auto-update preferences reliably survive restarts"
+    ]
+  },
+  {
+    "version": "0.7.3",
+    "date": "2026-12-25",
+    "title": "一键安装更新 Antigravity CLI · 官方账号状态识别 · Windows 路径加固",
+    "enTitle": "One-Click Antigravity CLI Install · Signed-In Account Display · Windows Path Hardening",
+    "summary": "支持在应用内一键安装与更新 Google Antigravity CLI（严格校验 SHA-512），清晰展示官方已登录账号名并修复 Windows GUI PATH 发现问题。",
+    "enSummary": "Install and update Google Antigravity CLI directly inside hsocial with SHA-512 verification, clear signed-in account labels, and hardened Windows binary discovery.",
+    "items": [
+      "AgentManager 支持从官方清单一键安装/更新 Google Antigravity CLI（严格限制 storage.googleapis.com、SHA-512 校验与原子替换，不干扰系统自带 agy）",
+      "官方账号区清晰显示 Antigravity、Claude Code、Codex 的本地非敏账号标识与「切换账号」入口",
+      "修复 Windows 打包端在最小 GUI PATH 下检测 agy.exe 失败的问题，更新托管二进制前自动释放空闲进程"
+    ],
+    "enItems": [
+      "One-click install and update for Google Antigravity CLI directly from official manifests with storage.googleapis.com allowlisting and SHA-512 verification",
+      "Displays local non-secret account labels and Switch Account actions for Antigravity, Claude Code, and Codex",
+      "Fixed Windows agy.exe discovery under minimal GUI PATH and safe idle-process shutdown before replacing managed binaries"
+    ]
+  },
+  {
+    "version": "0.7.2",
+    "date": "2026-12-25",
+    "title": "内置独立 Node.js · 应用内崩溃诊断 · 用量会话账本 · 供应商升级",
+    "enTitle": "Bundled Node.js · In-App Crash Diagnostics · Usage Session Ledger · Provider Upgrades",
+    "summary": "桌面端开箱内置独立 Node.js + npm/npx（同时优先尊重外部已安装的 Node.js），新增本地脱敏崩溃诊断与一键 GitHub Issue 反馈、全新用量分析与分页会话账本、供应商行内额度条与 Codex 快速模式。",
+    "enSummary": "Bundles standalone Node.js + npm/npx (preserving externally installed Node precedence), adds redacted in-app crash diagnostics & GitHub Issue feedback, redesigned Usage Analytics with session ledger, inline provider quota bars, and Codex Fast Mode.",
+    "items": [
+      "macOS / Windows 安装包内置独立 Node.js v24 + npm/npx，新机开箱免装 Node；外部 nvm / fnm / Volta / Homebrew 等已有 Node 环境保持优先",
+      "新增应用内崩溃诊断与一键反馈（BugFeedbackModal）：统一捕获 UI、Bridge 与 Rust 原生崩溃日志（0600 权限 + O_NOFOLLOW + 256 KiB 轮转），严格本地脱敏后支持预览、导出 .md 或经确认提交 Issue",
+      "全新用量分析页与分页会话账本（usage.sessions）：支持搜索筛选、30 天与按小时消耗趋势、缓存读写 Token 构成及跨设备远端用量对等展示",
+      "模型供应商页升级：官方账号与当前路由汇总条、行内 OAuth 实时额度进度条、本地 CC Switch 只读预览与按需勾选导入",
+      "支持按会话开关 Codex 快速模式（serviceTier），修复 Finder 最小 PATH 下找不到 agy 与 gh CLI 的问题"
+    ],
+    "enItems": [
+      "macOS & Windows installers bundle standalone Node.js v24 + npm/npx while keeping externally installed nvm/fnm/Volta/Homebrew Node preferred",
+      "In-app crash diagnostics capturing UI, Bridge, and Rust native panics locally (0600, symlink-safe) with strict local secret/path redaction and one-click GitHub Issue feedback",
+      "Redesigned Usage Analytics & paginated Session Ledger with 30-day & hourly breakdowns, cache token composition, and remote device parity",
+      "Model Provider Switcher upgrades with unified official-account summary bar, inline OAuth quota bars, and selective read-only CC Switch import",
+      "Per-session Codex Fast Mode (serviceTier) toggle plus Finder/Dock minimal-PATH fixes for agy quota and gh CLI"
+    ]
+  },
+  {
+    "version": "0.7.1",
+    "date": "2026-12-24",
+    "title": "修复桌面端自动更新重启与安装清理",
+    "enTitle": "Fix Desktop Auto-Update Restart on macOS & Windows",
+    "summary": "修复自动更新点击「重启更新」后桌面主进程未退出的问题，并加固 Rust 主进程退出保护与 macOS 临时目录清理。",
+    "enSummary": "Fixes desktop host exit during auto-update restart on macOS and Windows with Rust host exit guards and staging cleanup.",
+    "items": [
+      "修复 bridge/server.mjs 在退出前丢弃最后一条 updater:status (restarting) 事件的问题",
+      "Rust 宿主在收到 restarting 事件或 updater.install 响应时立即锁定 closing 并退出",
+      "macOS 更新交换脚本在中断或超时后自动清理临时 .hsocial-update-* 暂存目录"
+    ],
+    "enItems": [
+      "Fixed emitEvent() dropping the final updater:status (restarting) event during desktop auto-update",
+      "Rust BridgeClient locks closing and exits on both restarting events and updater.install replies",
+      "macOS updater swapScript cleans up temporary .hsocial-update-* staging directories on abort or timeout"
+    ]
+  },
+  {
+    "version": "0.7.0",
+    "date": "2026-12-24",
+    "title": "Windows 原生硬件远程桌面 · 云端助理 · 全设备 Mesh · 双语安装包",
+    "enTitle": "Windows Native Remote Desktop · Cloud Assistants · Device Mesh · Bilingual Installers",
+    "summary": "新增 Windows 原生 Rust 4K/60fps 硬件远程桌面被控端、7×24 云端个人助理、一键 VPS 部署、Google 官方 Workspace MCP、全设备 Mesh 组网、手机投屏与实时硬件监控。",
+    "enSummary": "Adds native Rust Windows 4K/60fps Remote Desktop host, 24/7 server personal assistants, one-step VPS deploy, Google Workspace MCP, device mesh, iPhone screen mirroring, and live hardware telemetry.",
+    "items": [
+      "新增 Windows 原生 Rust 远程桌面被控端（DXGI + GPU NV12 + Media Foundation H.264，免装额外运行库），支持 Mac / Windows / iPhone 互控与 iPhone 投屏到电脑",
+      "新增 7×24 云端个人助理与一键部署 Linux 服务器（自动安装同版本节点、内置中继、HTTPS 与自动配对），支持 Google 官方 Workspace MCP 与定时任务",
+      "一次配对自动互相引荐连成全设备 Mesh，优先局域网/Tailscale 直连并在最多 4 个自建中继间自动故障切换；服务器永不可反控个人电脑",
+      "侧边栏实时展示每台设备的 CPU / 内存 / 磁盘占用；支持设置页官方登录、跨智能体共享记忆与同机共享 MCP 自动去重",
+      "全新设计双语 macOS Retina .dmg 与 Windows NSIS / WiX 品牌安装包"
+    ],
+    "enItems": [
+      "Native Rust Windows 4K/60fps Remote Desktop host (DXGI + GPU NV12 + Media Foundation H.264) plus iPhone-to-Desktop screen mirroring",
+      "24/7 server personal assistants and one-step VPS deployment (matching node, built-in relay, HTTPS, auto-pair) with Google official Workspace MCP support",
+      "Pair-once multi-device Mesh with LAN/Tailscale direct-first routing and failover across up to 4 self-hosted relays; servers never control your personal computers",
+      "Live CPU, memory, and disk telemetry in the sidebar; in-app official sign-in, cross-agent local memory, and machine-wide shared MCP servers",
+      "Redesigned bilingual Retina macOS .dmg and branded Windows NSIS / WiX installers"
+    ]
+  },
+  {
+    "version": "0.6.0",
+    "date": "2026-12-23",
+    "title": "AGPL-3.0 开源首发 · 4K 远程桌面 · 本地语音 · 插件市场",
+    "enTitle": "AGPL-3.0 Open-Source Release · 4K Remote Desktop · Local Voice · Plugin SDK",
+    "summary": "纯开源核心全面解耦，内置 4K/60fps 硬件远程桌面、本地隐私语音输入、后台静默电脑操控与 30+ 模型供应商一键切换。",
+    "enSummary": "Pure platform-agnostic open-source core with 4K/60fps hardware Remote Desktop, local Voice Input, silent macOS Computer Control, and 30+ Model Provider Switcher.",
+    "items": [
+      "开源核心与平台插件彻底解耦（~/.hsocial/plugins/ 热加载 + 26 工具 stdio MCP）",
+      "macOS 原生 ScreenCaptureKit + VideoToolbox 4K/60fps 硬件 H.264 远程桌面与 RTT 自适应码率",
+      "本地隐私语音输入（macOS AVAudioEngine + SFSpeechRecognizer，Win/Linux Web Speech 回落）",
+      "macOS 后台静默电脑操控（Accessibility + Vision，不抢鼠标焦点，硬编码拦截密码库与系统授权）",
+      "彻底移除云账号体系、卡密授权与托管中继，全面转向局域网 / Tailscale 直连与自建零知识中继"
+    ],
+    "enItems": [
+      "Decoupled pure open-source core with hot-loadable plugins (~/.hsocial/plugins/) & 26-tool stdio MCP",
+      "Native macOS 4K/60fps hardware H.264 Remote Desktop (ScreenCaptureKit + VideoToolbox) with adaptive RTT rate control",
+      "Privacy-first local Voice Input (AVAudioEngine + SFSpeechRecognizer; Web Speech fallback on Windows & Linux)",
+      "Silent macOS background Computer Control (Accessibility + Vision) with hardcoded vault blocklist",
+      "Zero cloud accounts, zero license keys, zero hosted relays — LAN/Tailscale first + optional self-hosted relay"
+    ]
+  },
+  {
+    "version": "0.5.0",
+    "date": "2026-12-21",
+    "title": "多设备互联、Linux 无头节点与跨机协作",
+    "enTitle": "Multi-Device Mesh, Headless Linux Node & Cross-Host Delegation",
+    "summary": "上线 Noise IK 端到端加密设备互联、7×24 Linux 无头执行节点、常驻个人助理与跨设备加密文件互传。",
+    "enSummary": "Noise IK end-to-end encrypted device pairing, 24/7 headless Linux execution node, persistent assistants, and chunked file transfer.",
+    "items": [
+      "多电脑、Linux 服务器与 iPhone 采用 Noise IK / IKpsk1 端到端加密配对",
+      "新增 deploy/linux-node Docker Compose 与 systemd 无头守护进程",
+      "新增内置项目终端、内置浏览器与 64 MiB 分块加密文件互传"
+    ],
+    "enItems": [
+      "Noise IK / IKpsk1 end-to-end encrypted pairing across desktops, Linux servers, and mobile",
+      "Headless Linux execution node via Docker Compose and systemd",
+      "Integrated project PTY terminal, embedded browser, and 64 MiB chunked SHA-256 file transfers"
+    ]
+  },
+  {
+    "version": "0.4.0",
+    "date": "2026-12-16",
+    "title": "Artifact 实时预览与 Chrome CDP 采集",
+    "enTitle": "Live Artifact Preview & Chrome CDP Capture",
+    "summary": "对话旁实时预览 HTML、Word、Excel、PDF 与 PPTX 产物，支持 Chrome 144+ autoConnect 隔离采集。",
+    "enSummary": "Side-by-side preview for HTML, DOCX, XLSX, PDF, and PPTX Artifacts plus isolated Chrome CDP capture.",
+    "items": [
+      "右侧栏原生预览 HTML 看板、Word、Excel、PDF、PPTX 与 Markdown",
+      "支持 Chrome 144+ autoConnect 后台隔离采集与会话防互踢标记",
+      "新增跨 Agent 会话上下文无缝接力与 Ed25519 签名更新验证"
+    ],
+    "enItems": [
+      "Side-by-side live preview for HTML dashboards, DOCX, XLSX, PDF, PPTX, and Markdown",
+      "Chrome 144+ autoConnect isolated capture with session isolation tags",
+      "Cross-agent session handoff and Ed25519 signed update verification"
+    ]
+  }
+]
