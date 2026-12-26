@@ -286,7 +286,7 @@ hsocial 完全免费开源，无云端会员墙与卡密限制。**品牌方与�
   <tbody>
     <tr>
       <td align="center">
-        <strong><a href="https://hrouter.net">⚡ HRouter</a></strong><br/>
+        <strong><a href="https://hrouter.net/?s=hsocial_github-readme">⚡ HRouter</a></strong><br/>
         <sub>可靠的 AI 编程模型路由</sub>
       </td>
       <td align="center">
@@ -296,8 +296,8 @@ hsocial 完全免费开源，无云端会员墙与卡密限制。**品牌方与�
         <strong>可靠的 AI 编程模型路由</strong> —— 24 小时自动 <b>Claude Opus / Sonnet 100% 官方指纹验真</b>，全面支持 <b>Claude Code（Claude Max）</b>、<b>Codex / GPT Pro</b>、<b>DeepSeek</b>、<b>MiniMax</b> 及 <b>Gemini / GPT 生图</b>。原生适配 hsocial「模型供应商切换」与 CC Switch，30 秒一键接入。
       </td>
       <td align="center">
-        <a href="https://hrouter.net"><strong>hrouter.net ↗</strong></a><br/>
-        <a href="https://hrouter.net/keys?connect=latest"><sub>快速接入</sub></a>
+        <a href="https://hrouter.net/?s=hsocial_github-readme"><strong>hrouter.net ↗</strong></a><br/>
+        <a href="https://hrouter.net/keys?connect=latest&s=hsocial_github-readme"><sub>快速接入</sub></a>
       </td>
     </tr>
     <tr>

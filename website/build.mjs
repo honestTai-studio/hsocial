@@ -14,7 +14,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, 'src');
 const dist = join(here, 'dist');
 
-const copy = JSON.parse(readFileSync(join(src, 'copy.json'), 'utf8'));
+const defaultChangelog = JSON.parse(readFileSync(join(src, 'changelog.json'), 'utf8'));
+const copy = {
+  ...JSON.parse(readFileSync(join(src, 'copy.json'), 'utf8')),
+  defaultChangelog,
+};
 const github = existsSync(join(src, 'github.json'))
   ? JSON.parse(readFileSync(join(src, 'github.json'), 'utf8'))
   : { release: copy.version, commits: 0, days: [] };
@@ -145,7 +149,7 @@ const llmsTxt = `# hsocial
 - **Noise IK Multi-Device Mesh & 24/7 Cloud Assistants**: Pair once with 6-digit verification for LAN/Tailscale direct links and auto-failover across up to 4 self-hosted zero-knowledge relays. One-step Linux VPS + HTTPS deploy and 24/7 cloud personal assistants (servers never control personal computers).
 
 ## Premier Sponsor
-- **HRouter** (${copy.defaultSponsors[0].websiteUrl}): ${copy.defaultSponsors[0].enTagline}
+- **HRouter** (${String(copy.defaultSponsors[0].websiteUrl || '').split('?')[0]}): ${copy.defaultSponsors[0].enTagline}
 - Sponsorship inquiries: ${SITE_URL}/ or ${copy.sponsorEmail}
 `;
 

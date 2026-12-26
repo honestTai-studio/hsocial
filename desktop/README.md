@@ -12,7 +12,7 @@
 
 The hsocial desktop application connects your macOS/Windows computers, headless Linux servers, and mobile devices into one private, **Noise IK / IKpsk1** end-to-end encrypted AI Agent workbench — with zero cloud accounts and zero hosted relays.
 
-> 🏆 **Premier Sponsor**: [**HRouter**](https://hrouter.net) — Reliable AI Coding Model Router (Claude Max / Codex / DeepSeek / Gemini). Configure in 30 seconds under **Settings → Model Providers**. Interested in sponsoring? Apply at [hsocial.app/#sponsor](https://hsocial.app/#sponsor) or email [sponsor@hsocial.app](mailto:sponsor@hsocial.app).
+> 🏆 **Premier Sponsor**: [**HRouter**](https://hrouter.net/?s=hsocial_github-readme) — Reliable AI Coding Model Router (Claude Max / Codex / DeepSeek / Gemini). Configure in 30 seconds under **Settings → Model Providers**. Interested in sponsoring? Apply at [hsocial.app/#sponsor](https://hsocial.app/#sponsor) or email [sponsor@hsocial.app](mailto:sponsor@hsocial.app).
 
 ---
 
@@ -40,7 +40,7 @@ The hsocial desktop application connects your macOS/Windows computers, headless 
 - **7+ AI Engines & Official Sign-In**: Run **Claude Code, Codex, Antigravity, Gemini, Kimi Code, Qwen Code, and OpenCode** with in-app official sign-in (local & servers), per-agent default models and mid-run steering (including Codex), machine-wide shared MCP servers (auto-deduplicated), and cross-agent local memory (refuses secrets).
 - **24/7 Server Personal Assistants & One-Step VPS Deploy**: Enter an address and password to deploy a matching headless Linux node with built-in relay, HTTPS, and automatic pairing. Cloud assistants keep running while your laptop is off, with one-click Google official Workspace MCP sign-in (Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts, Chat), scheduled routines, and mail confirmation cards.
 - **Multi-Device Mesh & Live Hardware Telemetry**: Pair once so your computers introduce your devices directly; auto-connect via LAN/Tailscale or the fastest of up to 4 self-hosted relays with automatic failover. The unified sidebar lists all devices with live **CPU / memory / disk** readouts (hover for full hardware specs), and the Usage view leads with remaining quota per device.
-- **One-Click Model Provider Switcher**: Switch third-party API providers per Agent under **Settings** across 30+ presets (including [**HRouter**](https://hrouter.net), Anthropic, OpenAI, DeepSeek, Kimi, Zhipu, MiniMax, Qwen, OpenRouter, Ollama, LM Studio, vLLM), connect custom relays by URL + key, import from CC Switch, and preserve default models when copying providers to other devices. API keys stay `0600` on disk and are never returned to the frontend.
+- **One-Click Model Provider Switcher**: Switch third-party API providers per Agent under **Settings** across 30+ presets (including [**HRouter**](https://hrouter.net/?s=hsocial_github-readme), Anthropic, OpenAI, DeepSeek, Kimi, Zhipu, MiniMax, Qwen, OpenRouter, Ollama, LM Studio, vLLM), connect custom relays by URL + key, import from CC Switch, and preserve default models when copying providers to other devices. API keys stay `0600` on disk and are never returned to the frontend.
 
 ### 🛠️ Coding, Browser, Artifacts & Encrypted File Transfer
 - **Git & Branches**: Open local or remote repos without copying code, inspect working-tree and staged diffs, switch/create worktree branches, and optionally share tracked Git diffs per project.

@@ -286,7 +286,7 @@ hsocial is free, open-source software maintained independently with no cloud pay
   <tbody>
     <tr>
       <td align="center">
-        <strong><a href="https://hrouter.net">⚡ HRouter</a></strong><br/>
+        <strong><a href="https://hrouter.net/?s=hsocial_github-readme">⚡ HRouter</a></strong><br/>
         <sub>AI Coding Model Router</sub>
       </td>
       <td align="center">
@@ -296,8 +296,8 @@ hsocial is free, open-source software maintained independently with no cloud pay
         <strong>Reliable AI Coding Model Router</strong> — 24h automated 100% Claude Opus/Sonnet fingerprint verification, full support for <b>Claude Code (Claude Max)</b>, <b>Codex / GPT Pro</b>, <b>DeepSeek</b>, <b>MiniMax</b>, and <b>Gemini / GPT Image</b>. Works natively in hsocial's Model Provider Switcher in 30 seconds.
       </td>
       <td align="center">
-        <a href="https://hrouter.net"><strong>hrouter.net ↗</strong></a><br/>
-        <a href="https://hrouter.net/keys?connect=latest"><sub>Quick Connect</sub></a>
+        <a href="https://hrouter.net/?s=hsocial_github-readme"><strong>hrouter.net ↗</strong></a><br/>
+        <a href="https://hrouter.net/keys?connect=latest&s=hsocial_github-readme"><sub>Quick Connect</sub></a>
       </td>
     </tr>
     <tr>

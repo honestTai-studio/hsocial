@@ -83,7 +83,7 @@ function buildJsonLd(route, copy, siteUrl) {
       sponsor: (copy.defaultSponsors || []).map((s) => ({
         '@type': 'Organization',
         name: s.name,
-        url: s.websiteUrl,
+        url: String(s.websiteUrl || '').split('?')[0],
         description: s.enTagline || s.tagline,
       })),
       featureList: [
@@ -1120,7 +1120,7 @@ export function renderPageHtml(route, copy, github, safeSiteDataJson) {
           <h4 data-i18n="footer.cols.eco">${esc(zh.footer.cols.eco)}</h4>
           <ul>
             <li><a href="/security" data-i18n="footer.links.security">${esc(zh.footer.links.security)}</a></li>
-            <li><a href="https://hrouter.net" data-partner-footer-link target="_blank" rel="noopener noreferrer" data-i18n="footer.links.hrouter">${esc(zh.footer.links.hrouter)}</a></li>
+            <li><a href="${esc(copy.defaultSponsors[0].websiteUrl)}" data-partner-footer-link target="_blank" rel="noopener noreferrer" data-i18n="footer.links.hrouter">${esc(zh.footer.links.hrouter)}</a></li>
             <li><button type="button" data-open-sponsor data-i18n="footer.links.sponsor">${esc(zh.footer.links.sponsor)}</button></li>
           </ul>
         </div>

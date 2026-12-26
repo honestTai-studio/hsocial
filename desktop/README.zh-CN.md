@@ -12,7 +12,7 @@
 
 hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器与移动端连成一套私密的 **Noise IK / IKpsk1** 端到端加密个人 AI Agent 工作台 —— 零云端账号、零官方托管中继。
 
-> 🏆 **首席赞助商**：[**HRouter**](https://hrouter.net) · 可靠的 AI 编程模型路由（Claude Max / Codex / DeepSeek / Gemini）。在桌面端「**设置 → 模型供应商**」30 秒一键配置接入。赞助合作欢迎在线提交 [hsocial.app/#sponsor](https://hsocial.app/#sponsor) 或发邮件至 [sponsor@hsocial.app](mailto:sponsor@hsocial.app)。
+> 🏆 **首席赞助商**：[**HRouter**](https://hrouter.net/?s=hsocial_github-readme) · 可靠的 AI 编程模型路由（Claude Max / Codex / DeepSeek / Gemini）。在桌面端「**设置 → 模型供应商**」30 秒一键配置接入。赞助合作欢迎在线提交 [hsocial.app/#sponsor](https://hsocial.app/#sponsor) 或发邮件至 [sponsor@hsocial.app](mailto:sponsor@hsocial.app)。
 
 ---
 
@@ -40,7 +40,7 @@ hsocial 桌面客户端将你的 macOS / Windows 电脑、Linux 无头服务器�
 - **7+ 主流 AI 引擎 & 官方登录**：统一调度 **Claude Code、Codex、Antigravity、Gemini、Kimi Code、Qwen Code 和 OpenCode**，支持在设置页直接调起官方登录（含远端服务器）、按智能体指定默认启动模型及运行中插话引导（支持引导 Codex）、同机共享 MCP（自动去重）与跨智能体本地共享记忆（自动拒写密钥）。
 - **云端常驻个人助理 & 一键部署服务器**：填地址和密码即可一键在 Linux 服务器部署同版本无头节点、自建中继、HTTPS 与自动配对。个人助理常驻服务器 7×24 运行，支持一键登录 Google 官方 Workspace MCP（Gmail / Calendar / Drive / Docs / Sheets / Slides / Tasks / Contacts / Chat）、定时任务与发信卡片确认。
 - **全设备 Mesh & 实时硬件监控**：一次配对自动互相引荐直连所有设备，最多 4 个自建中继自动择优与故障切换；左侧侧边栏统一列出所有设备会话并实时显示各设备的 **CPU / 内存 / 磁盘** 占用（悬停查看完整硬件规格）；用量页按设备优先展示剩余配额。
-- **一键模型供应商切换**：在「**设置**」中按智能体管理 30+ 供应商预设（原生适配 [**HRouter**](https://hrouter.net)、Anthropic、OpenAI、DeepSeek、Kimi、智谱、MiniMax、千问、OpenRouter、Ollama、LM Studio、vLLM 等），支持中转地址 + Key 一键接入、CC Switch 导入，以及跨设备复制时同步保留默认主模型。API Key 以 `0600` 权限落盘本机，绝不回传前端。
+- **一键模型供应商切换**：在「**设置**」中按智能体管理 30+ 供应商预设（原生适配 [**HRouter**](https://hrouter.net/?s=hsocial_github-readme)、Anthropic、OpenAI、DeepSeek、Kimi、智谱、MiniMax、千问、OpenRouter、Ollama、LM Studio、vLLM 等），支持中转地址 + Key 一键接入、CC Switch 导入，以及跨设备复制时同步保留默认主模型。API Key 以 `0600` 权限落盘本机，绝不回传前端。
 
 ### 🛠️ 编程、内置浏览器、Artifact 预览与加密文件互传
 - **Git 差异审查与分支管理**：直接操作本机或远端仓库（不复制代码），查看工作区与暂存区差异、切换或新建工作树分支，并可按项目开启 Git 差异共享。
