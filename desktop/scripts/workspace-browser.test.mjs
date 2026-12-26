@@ -284,35 +284,38 @@ test('The live picture is fast, and pointer, keys, dropdowns and dragging reach 
 
 test("In the user's own Chrome the agent sees only shared tabs and its own, and leaves the rest alone", { skip }, async (t) => {
   const { agent, user, url, browser } = await setup(t, { headlessOnly: false })
-  // A separate Chrome stands in for the user's.
+  // A separate Chrome stands in for the user's. Close it in finally before setup()'s t.after removes `home` (Windows NTFS).
   const theirs = new BrowserManager('', false)
   await theirs.launch({ sessionId: 'theirs', profile: 'theirs', headless: true })
-  t.after(() => theirs.closeAll())
-  const session = theirs.getSession('theirs')
-  await session.cdp.send('Page.navigate', { url: `${url}/two` }, { sessionId: session.cdp_session_id })
-  await session.cdp.send('Target.createTarget', { url: `${url}/cover` })
-  await sleep(300)
   const real = BrowserManager.prototype.connect
-  t.after(() => { BrowserManager.prototype.connect = real })
-  BrowserManager.prototype.connect = function (o) { return real.call(this, { sessionId: o.sessionId, cdpUrl: session.cdp_url, newTab: false }) }
+  try {
+    const session = theirs.getSession('theirs')
+    await session.cdp.send('Page.navigate', { url: `${url}/two` }, { sessionId: session.cdp_session_id })
+    await session.cdp.send('Target.createTarget', { url: `${url}/cover` })
+    await sleep(300)
+    BrowserManager.prototype.connect = function (o) { return real.call(this, { sessionId: o.sessionId, cdpUrl: session.cdp_url, newTab: false }) }
 
-  const state = await user('connectDesktop', { channel: 'stable' })
-  assert.equal(state.tabs.length, 2)
-  await assert.rejects(agent('tabs'), /没有共享|还没有共享/)
-  await user('switchTab', { targetId: state.tabs.find((x) => x.url.endsWith('/two')).targetId })
-  await user('release')
-  assert.deepEqual((await agent('tabs')).tabs.map((x) => x.title), ['Two'])
-  await assert.rejects(agent('switchTab', { targetId: state.tabs.find((x) => x.url.endsWith('/cover')).targetId }), /不存在/)
-  await agent('newTab', { url: `${url}/` })
-  assert.equal((await agent('tabs')).tabs.length, 2)
-  assert.equal((await agent('snapshot')).title, 'Shop')
-  await agent('close')
-  await user('close')
-  assert.equal(browser.pages.size, 0)
-  // Chrome answers a close request before the tab is gone.
-  const left = async () => (await session.cdp.send('Target.getTargets')).targetInfos.filter((x) => x.type === 'page').map((x) => new URL(x.url).pathname).sort()
-  await until(async () => (await left()).length <= 2)
-  assert.deepEqual(await left(), ['/cover', '/two'], 'their tabs are still open')
+    const state = await user('connectDesktop', { channel: 'stable' })
+    assert.equal(state.tabs.length, 2)
+    await assert.rejects(agent('tabs'), /没有共享|还没有共享/)
+    await user('switchTab', { targetId: state.tabs.find((x) => x.url.endsWith('/two')).targetId })
+    await user('release')
+    assert.deepEqual((await agent('tabs')).tabs.map((x) => x.title), ['Two'])
+    await assert.rejects(agent('switchTab', { targetId: state.tabs.find((x) => x.url.endsWith('/cover')).targetId }), /不存在/)
+    await agent('newTab', { url: `${url}/` })
+    assert.equal((await agent('tabs')).tabs.length, 2)
+    assert.equal((await agent('snapshot')).title, 'Shop')
+    await agent('close')
+    await user('close')
+    assert.equal(browser.pages.size, 0)
+    // Chrome answers a close request before the tab is gone.
+    const left = async () => (await session.cdp.send('Target.getTargets')).targetInfos.filter((x) => x.type === 'page').map((x) => new URL(x.url).pathname).sort()
+    await until(async () => (await left()).length <= 2)
+    assert.deepEqual(await left(), ['/cover', '/two'], 'their tabs are still open')
+  } finally {
+    BrowserManager.prototype.connect = real
+    await theirs.closeAll()
+  }
 })
 
 test('reapOrphanedWorkspaceBrowsers reaps dead-owner headless workspace browsers and preserves live/user browsers', async () => {
@@ -482,42 +485,44 @@ test('Auto mode shares desktop Chrome, preserves personal tabs and isolates fall
   // 3) Desktop OS with real Chrome reachable: auto mode shares it without spawning headless Chrome
   const theirs = new BrowserManager('', false)
   await theirs.launch({ sessionId: 'auto-real', profile: 'auto-real', headless: true })
-  t.after(() => theirs.closeAll())
-  const session = theirs.getSession('auto-real')
-  await session.cdp.send('Page.navigate', { url: `${cloud.url}/cover` }, { sessionId: session.cdp_session_id })
-  await sleep(250)
-
   const realConnect = BrowserManager.prototype.connect
   const realLaunch = BrowserManager.prototype.launch
-  let managedLaunches = 0
-  t.after(() => {
+  try {
+    const session = theirs.getSession('auto-real')
+    await session.cdp.send('Page.navigate', { url: `${cloud.url}/cover` }, { sessionId: session.cdp_session_id })
+    await sleep(250)
+
+    let managedLaunches = 0
+    BrowserManager.prototype.connect = function (o) {
+      return realConnect.call(this, { sessionId: o.sessionId, cdpUrl: session.cdp_url, newTab: false })
+    }
+    BrowserManager.prototype.launch = function (o) {
+      managedLaunches++
+      return realLaunch.call(this, o)
+    }
+
+    const shared = await setup(t, {
+      browserMode: 'auto',
+      headlessOnly: false,
+      probeDesktop: async (ch) => (ch === 'stable' ? { wsUrl: session.cdp_url, userDataDir: '' } : Promise.reject(new Error('nope'))),
+    })
+    const agentOut = await shared.agent('navigate', { url: `${shared.url}/two` })
+    assert.equal(agentOut.title, 'Two')
+    assert.equal(managedLaunches, 0, 'auto mode must not spawn a headless browser when real Chrome is reachable')
+    assert.equal([...shared.browser.pages.values()][0].mode, 'desktop')
+    // Agent only sees its own newly opened tab, never the user's pre-existing /cover tab
+    assert.deepEqual((await shared.agent('tabs')).tabs.map((x) => x.title), ['Two'])
+    await shared.agent('close')
+    const remaining = async () =>
+      (await session.cdp.send('Target.getTargets')).targetInfos
+        .filter((x) => x.type === 'page')
+        .map((x) => new URL(x.url).pathname)
+    await until(async () => (await remaining()).length === 1)
+    assert.deepEqual(await remaining(), ['/cover'], 'user pre-existing tab remains untouched after agent closes its tab')
+    await shared.browser.dispose()
+  } finally {
     BrowserManager.prototype.connect = realConnect
     BrowserManager.prototype.launch = realLaunch
-  })
-  BrowserManager.prototype.connect = function (o) {
-    return realConnect.call(this, { sessionId: o.sessionId, cdpUrl: session.cdp_url, newTab: false })
+    await theirs.closeAll()
   }
-  BrowserManager.prototype.launch = function (o) {
-    managedLaunches++
-    return realLaunch.call(this, o)
-  }
-
-  const shared = await setup(t, {
-    browserMode: 'auto',
-    headlessOnly: false,
-    probeDesktop: async (ch) => (ch === 'stable' ? { wsUrl: session.cdp_url, userDataDir: '' } : Promise.reject(new Error('nope'))),
-  })
-  const agentOut = await shared.agent('navigate', { url: `${shared.url}/two` })
-  assert.equal(agentOut.title, 'Two')
-  assert.equal(managedLaunches, 0, 'auto mode must not spawn a headless browser when real Chrome is reachable')
-  assert.equal([...shared.browser.pages.values()][0].mode, 'desktop')
-  // Agent only sees its own newly opened tab, never the user's pre-existing /cover tab
-  assert.deepEqual((await shared.agent('tabs')).tabs.map((x) => x.title), ['Two'])
-  await shared.agent('close')
-  const remaining = async () =>
-    (await session.cdp.send('Target.getTargets')).targetInfos
-      .filter((x) => x.type === 'page')
-      .map((x) => new URL(x.url).pathname)
-  await until(async () => (await remaining()).length === 1)
-  assert.deepEqual(await remaining(), ['/cover'], 'user pre-existing tab remains untouched after agent closes its tab')
 })
