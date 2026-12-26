@@ -73,12 +73,15 @@ async function listSystemProcesses(targetPlatform = process.platform) {
 
 function killSystemProcess(pid, sig, targetPlatform = process.platform) {
   if (targetPlatform === 'win32') {
+    const args = sig === 'SIGKILL' ? ['/PID', String(pid), '/T', '/F'] : ['/PID', String(pid), '/T']
+    try {
+      const child = execFile('taskkill.exe', args, { windowsHide: true, timeout: 4000 }, () => {})
+      child.unref?.()
+      return
+    } catch {}
     if (sig === 'SIGKILL') {
-      try {
-        execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {})
-      } catch {}
+      try { process.kill(pid, sig) } catch {}
     }
-    try { process.kill(pid, sig) } catch {}
     return
   }
   try { process.kill(-pid, sig) } catch {}

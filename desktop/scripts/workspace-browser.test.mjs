@@ -43,7 +43,7 @@ async function setup(t, { full = true, browserMode = 'managed', headlessOnly = t
   })
   http.listen(0, '127.0.0.1')
   await once(http, 'listening')
-  const browser = new WorkspaceBrowser([], { browserMode, headlessOnly, probeDesktop })
+  const browser = new WorkspaceBrowser([], { autoReap: false, browserMode, headlessOnly, probeDesktop })
   browser.waitMs = 300
   const state = { run: {}, asked: [], allow: true }
   const base = {
@@ -57,7 +57,7 @@ async function setup(t, { full = true, browserMode = 'managed', headlessOnly = t
     http.close()
     if (previous === undefined) delete process.env.HSOCIAL_HOME
     else process.env.HSOCIAL_HOME = previous
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
   })
   return {
     browser, state, home, url: `http://127.0.0.1:${http.address().port}`,

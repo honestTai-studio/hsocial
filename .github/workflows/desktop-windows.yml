@@ -51,6 +51,6 @@ jobs:
         run: |
           failed=0
           for t in bundle-node diagnostics agent-setup introductions remote-desktop remote-manage provider-switch workspace-tools workspace-browser agent-manager device-link bot-routines scheduler system-stats vps-deployer; do
-            echo "::group::$t"; node --test "scripts/$t.test.mjs" || { failed=1; echo "::error::$t failed on Windows"; }; echo "::endgroup::"
+            echo "::group::$t"; timeout 180 node --test "scripts/$t.test.mjs" || { failed=1; echo "::error::$t failed on Windows"; }; echo "::endgroup::"
           done
           exit $failed

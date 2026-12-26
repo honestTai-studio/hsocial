@@ -1864,7 +1864,15 @@ export class BrowserManager {
   }
 
   private async terminateProcess(proc: ManagedProcess, fast = false): Promise<void> {
-    if (proc.pid == null || proc.exitCode !== null || proc.signalCode !== null) return
+    const closeStderr = () => {
+      try {
+        proc.stderr?.destroy()
+      } catch {}
+    }
+    if (proc.pid == null || proc.exitCode !== null || proc.signalCode !== null) {
+      closeStderr()
+      return
+    }
     const waitExit = (ms: number) =>
       new Promise<boolean>((resolveExit) => {
         if (proc.exitCode !== null || proc.signalCode !== null) return resolveExit(true)
@@ -1872,14 +1880,41 @@ export class BrowserManager {
           proc.off('exit', onExit)
           resolveExit(false)
         }, ms)
+        timer.unref?.()
         const onExit = () => {
           clearTimeout(timer)
           resolveExit(true)
         }
         proc.once('exit', onExit)
       })
-    const signalTree = (sig: NodeJS.Signals) => {
-      if (process.platform !== 'win32') {
+    try {
+      if (process.platform === 'win32') {
+        // Browser.close over CDP already initiated graceful exit; give Chrome a short window to flush
+        // profile locks cleanly before terminating the entire process tree with taskkill /T /F.
+        // Never call proc.kill('SIGTERM') before taskkill /T on Windows: libuv maps SIGTERM to
+        // TerminateProcess on the parent PID only, orphaning GPU/renderer/crashpad children.
+        if (await waitExit(fast ? 600 : 2_000)) return
+        await new Promise<void>((resolveKill) => {
+          try {
+            const child = execFile(
+              'taskkill.exe',
+              ['/PID', String(proc.pid!), '/T', '/F'],
+              { windowsHide: true, timeout: 4000 },
+              () => resolveKill(),
+            )
+            child.unref?.()
+          } catch {
+            resolveKill()
+          }
+        })
+        if (await waitExit(fast ? 400 : 1_000)) return
+        try {
+          proc.kill('SIGKILL')
+        } catch {}
+        await waitExit(300)
+        return
+      }
+      const signalTree = (sig: NodeJS.Signals) => {
         let sentGroup = false
         try {
           process.kill(-proc.pid!, sig)
@@ -1890,23 +1925,16 @@ export class BrowserManager {
             proc.kill(sig)
           } catch {}
         }
-      } else {
-        if (sig === 'SIGKILL') {
-          try {
-            execFile('taskkill.exe', ['/PID', String(proc.pid!), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {})
-          } catch {}
-        }
-        try {
-          proc.kill(sig)
-        } catch {}
       }
+      signalTree('SIGTERM')
+      if (await waitExit(fast ? 450 : 3_000)) return
+      signalTree('SIGKILL')
+      try {
+        proc.kill('SIGKILL')
+      } catch {}
+      await waitExit(fast ? 300 : 1_000)
+    } finally {
+      closeStderr()
     }
-    signalTree('SIGTERM')
-    if (await waitExit(fast ? 450 : 3_000)) return
-    signalTree('SIGKILL')
-    try {
-      proc.kill('SIGKILL')
-    } catch {}
-    await waitExit(fast ? 300 : 1_000)
   }
 }
